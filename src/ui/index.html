@@ -1,0 +1,319 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Clone PC pages.dev — Siêu Ứng Dụng Treo Clone & Dồn Tài Nguyên</title>
+  <style>
+    :root {
+      --bg: #0b101b;
+      --panel: #131b2e;
+      --panel-2: #19233c;
+      --border: #283554;
+      --text: #e6ecf8;
+      --muted: #8b9bb8;
+      --accent: #f59e0b;
+      --green: #10b981;
+      --red: #ef4444;
+      --blue: #3b82f6;
+      --purple: #a855f7;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      font-size: 13px;
+      line-height: 1.45;
+    }
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 12px 20px;
+      background: #0f1626;
+      border-bottom: 1px solid var(--border);
+      position: sticky;
+      top: 0;
+      z-index: 20;
+    }
+    .brand { display: flex; align-items: center; gap: 10px; }
+    .brand h1 { margin: 0; font-size: 17px; color: var(--accent); letter-spacing: .2px; }
+    .brand span { font-size: 11px; color: var(--muted); background: var(--panel-2); padding: 2px 8px; border-radius: 99px; border: 1px solid var(--border); }
+    .actions { display: flex; flex-wrap: wrap; gap: 8px; }
+    button {
+      cursor: pointer;
+      border: 1px solid var(--border);
+      background: var(--panel-2);
+      color: var(--text);
+      padding: 6px 12px;
+      border-radius: 6px;
+      font-size: 12px;
+      font-weight: 600;
+      transition: .15s;
+    }
+    button:hover { filter: brightness(1.15); }
+    button.primary { background: #b45309; border-color: var(--accent); color: #fff; }
+    button.success { background: #047857; border-color: var(--green); color: #fff; }
+    button.danger { background: #991b1b; border-color: var(--red); color: #fff; }
+    button.info { background: #1d4ed8; border-color: var(--blue); color: #fff; }
+    button.sm { padding: 4px 8px; font-size: 11px; }
+
+    .wrap { padding: 16px 20px; max-width: 1520px; margin: 0 auto; display: flex; flex-direction: column; gap: 14px; }
+    .stats-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 10px; }
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px 14px;
+    }
+    .stat-label { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .5px; }
+    .stat-val { font-size: 20px; font-weight: 700; margin-top: 4px; color: #fff; }
+    .stat-sub { font-size: 11px; color: var(--muted); margin-top: 2px; }
+
+    .section-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; flex-wrap: wrap; gap: 8px; }
+    .section-head h2 { margin: 0; font-size: 14px; color: #f8fafc; }
+
+    .proxy-strip { display: flex; flex-wrap: wrap; gap: 10px; }
+    .proxy-chip {
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px 12px;
+      min-width: 240px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+    }
+    .proxy-chip.full { border-color: var(--accent); }
+
+    table { width: 100%; border-collapse: collapse; }
+    th, td { text-align: left; padding: 9px 10px; border-bottom: 1px solid var(--border); vertical-align: middle; }
+    th { color: var(--muted); font-size: 11px; text-transform: uppercase; background: #101728; position: sticky; top: 0; }
+    tr:hover td { background: rgba(255,255,255,0.02); }
+    .table-wrap { overflow-x: auto; max-height: 460px; border: 1px solid var(--border); border-radius: 8px; }
+
+    .badge { display: inline-block; padding: 2px 7px; border-radius: 5px; font-size: 11px; font-weight: 700; }
+    .b-main { background: rgba(245,158,11,.2); color: #fbbf24; border: 1px solid rgba(245,158,11,.5); }
+    .b-clone { background: rgba(59,130,246,.2); color: #93c5fd; border: 1px solid rgba(59,130,246,.4); }
+    .b-run { background: rgba(16,185,129,.2); color: #34d399; }
+    .b-warn { background: rgba(245,158,11,.2); color: #fcd34d; }
+    .b-err { background: rgba(239,68,68,.2); color: #fca5a5; }
+    .b-off { background: rgba(148,163,184,.15); color: #94a3b8; }
+
+    .logs-box {
+      background: #070b14;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      height: 210px;
+      overflow-y: auto;
+      padding: 8px 10px;
+      font-family: Consolas, monospace;
+      font-size: 12px;
+    }
+    .log-line { margin-bottom: 3px; word-break: break-word; }
+    .log-time { color: #64748b; margin-right: 6px; }
+    .log-tag { color: var(--accent); font-weight: 700; margin-right: 6px; }
+    .log-success { color: #34d399; }
+    .log-warn { color: #fbbf24; }
+    .log-error { color: #f87171; }
+
+    dialog {
+      background: var(--panel);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 0;
+      width: min(740px, 95vw);
+      max-height: 90vh;
+    }
+    dialog::backdrop { background: rgba(0,0,0,0.72); }
+    .dlg-head { padding: 12px 16px; border-bottom: 1px solid var(--border); display: flex; justify-content: space-between; align-items: center; }
+    .dlg-head h3 { margin: 0; font-size: 15px; }
+    .dlg-body { padding: 14px 16px; overflow-y: auto; max-height: 70vh; }
+    .dlg-foot { padding: 10px 16px; border-top: 1px solid var(--border); display: flex; justify-content: flex-end; gap: 8px; }
+
+    .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; }
+    .field { display: flex; flex-direction: column; gap: 4px; margin-bottom: 8px; }
+    .field label { font-size: 11px; color: var(--muted); font-weight: 600; }
+    input[type="text"], input[type="password"], input[type="number"], select, textarea {
+      background: #0b1120;
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 7px 9px;
+      font-size: 12px;
+      width: 100%;
+    }
+    .checks { display: grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); gap: 6px; margin: 8px 0; }
+    .chk { display: flex; align-items: center; gap: 6px; font-size: 12px; cursor: pointer; background: var(--panel-2); padding: 6px 8px; border-radius: 6px; border: 1px solid var(--border); }
+    .sep { border: 0; border-top: 1px solid var(--border); margin: 12px 0; }
+    .muted { color: var(--muted); font-size: 11px; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <h1>Clone PC pages.dev</h1>
+      <span>Headless CDP • Tốc độ 1.0x • Max 8 acc/IP</span>
+    </div>
+    <div class="actions">
+      <button class="success" id="btnStartAll">▶ Chạy Tất Cả (Theo Ca ≤8/IP)</button>
+      <button class="danger" id="btnStopAll">■ Dừng Tất Cả</button>
+      <button class="info" id="btnClaimAll">📬 Nick Chính Nhận Thư</button>
+      <button class="primary" id="btnAddAcc">+ Thêm Tài Khoản</button>
+      <button id="btnBulkImport">☰ Nhập Hàng Loạt</button>
+      <button id="btnClonePreset">⚙ Preset Toàn Bộ Clone</button>
+      <button id="btnProxyMgr">🌐 Proxy / IP</button>
+      <button id="btnSettings">🛠 Cài Đặt PC</button>
+    </div>
+  </header>
+
+  <div class="wrap">
+    <div class="stats-grid" id="statsGrid"></div>
+
+    <div class="card">
+      <div class="section-head">
+        <h2>Trạng thái Nhóm IP / Proxy & Xoay Ca (Giới hạn an toàn ≤ 8 acc / 1 IP)</h2>
+        <span class="muted">Nếu 1 IP có &gt; 8 acc, hệ thống tự chia Ca và luân phiên chạy ngày + dồn tài nguyên rồi đăng xuất sạch.</span>
+      </div>
+      <div class="proxy-strip" id="proxyStrip"></div>
+    </div>
+
+    <div class="card">
+      <div class="section-head">
+        <h2>Danh sách Tài Khoản (Main &amp; Clone)</h2>
+        <span class="muted" id="accCountHint"></span>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Vai trò</th>
+              <th>Tài khoản / Nhân vật</th>
+              <th>IP / Proxy</th>
+              <th>Trạng thái</th>
+              <th>Bạc / KNB</th>
+              <th>Tiến độ Auto</th>
+              <th>Đã dồn về Main</th>
+              <th>RAM</th>
+              <th>Thao tác</th>
+            </tr>
+          </thead>
+          <tbody id="accountsTbody"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="section-head">
+        <h2>Nhật ký Hoạt Động &amp; Dồn Tài Nguyên Trực Tiếp</h2>
+        <button class="sm" id="btnClearLogUi">Xóa hiển thị</button>
+      </div>
+      <div class="logs-box" id="logsBox"></div>
+    </div>
+  </div>
+
+  <!-- Add/Edit Single Account or Clone Preset Dialog -->
+  <dialog id="dlgAccount">
+    <div class="dlg-head">
+      <h3 id="dlgAccTitle">Cấu hình Tài khoản</h3>
+      <button class="sm" onclick="document.getElementById('dlgAccount').close()">✕</button>
+    </div>
+    <div class="dlg-body" id="dlgAccBody"></div>
+    <div class="dlg-foot">
+      <button onclick="document.getElementById('dlgAccount').close()">Hủy</button>
+      <button class="primary" id="btnSaveAccount">Lưu cấu hình</button>
+    </div>
+  </dialog>
+
+  <!-- Bulk Import Dialog -->
+  <dialog id="dlgBulk">
+    <div class="dlg-head">
+      <h3>Nhập hàng loạt tài khoản</h3>
+      <button class="sm" onclick="document.getElementById('dlgBulk').close()">✕</button>
+    </div>
+    <div class="dlg-body">
+      <p class="muted">Mỗi dòng 1 tài khoản theo định dạng: <code>username|password</code> hoặc <code>username|password|CLONE|direct|TenNhanVat</code></p>
+      <div class="grid-2">
+        <div class="field">
+          <label>Vai trò mặc định</label>
+          <select id="bulkRole">
+            <option value="CLONE">CLONE (Cày dồn tài nguyên)</option>
+            <option value="MAIN">MAIN (Nick Chính nhận đồ)</option>
+          </select>
+        </div>
+        <div class="field">
+          <label>Nhóm IP / Proxy mặc định</label>
+          <select id="bulkProxy"></select>
+        </div>
+      </div>
+      <div class="field">
+        <label>Danh sách tài khoản</label>
+        <textarea id="bulkText" rows="8" placeholder="clone01|matkhau123&#10;clone02|matkhau123"></textarea>
+      </div>
+    </div>
+    <div class="dlg-foot">
+      <button onclick="document.getElementById('dlgBulk').close()">Hủy</button>
+      <button class="primary" id="btnRunBulk">Nhập ngay</button>
+    </div>
+  </dialog>
+
+  <!-- Proxy Manager Dialog -->
+  <dialog id="dlgProxy">
+    <div class="dlg-head">
+      <h3>Quản lý Proxy / Nhóm IP (Tối đa 8 acc/IP)</h3>
+      <button class="sm" onclick="document.getElementById('dlgProxy').close()">✕</button>
+    </div>
+    <div class="dlg-body">
+      <div id="proxyListEdit" style="margin-bottom:14px;"></div>
+      <hr class="sep" />
+      <h4 style="margin:0 0 8px 0;">Thêm Proxy mới</h4>
+      <div class="grid-2">
+        <div class="field"><label>Tên gợi nhớ</label><input type="text" id="pxName" placeholder="VD: Proxy VN #1" /></div>
+        <div class="field"><label>Chuỗi Proxy (http://user:pass@ip:port, socks5://ip:port, ip:port:user:pass)</label><input type="text" id="pxRaw" placeholder="103.1.2.3:8080:user:pass" /></div>
+        <div class="field"><label>Giới hạn acc/IP (1-8)</label><input type="number" id="pxMax" value="8" min="1" max="8" /></div>
+      </div>
+    </div>
+    <div class="dlg-foot">
+      <button onclick="document.getElementById('dlgProxy').close()">Đóng</button>
+      <button class="primary" id="btnAddProxy">+ Thêm Proxy</button>
+    </div>
+  </dialog>
+
+  <!-- PC Settings Dialog -->
+  <dialog id="dlgSettings">
+    <div class="dlg-head">
+      <h3>Cài đặt Tối ưu PC &amp; Xoay Ca</h3>
+      <button class="sm" onclick="document.getElementById('dlgSettings').close()">✕</button>
+    </div>
+    <div class="dlg-body">
+      <div class="grid-2">
+        <div class="field"><label>Link Game</label><input type="text" id="setUrl" /></div>
+        <div class="field"><label>Đường dẫn Edge/Chrome (bỏ trống = tự tìm)</label><input type="text" id="setBrowser" /></div>
+        <div class="field"><label>Nhịp Render Headless (ms, khuyến nghị 115ms ~ 8.7 FPS, luôn tốc độ 1.0x)</label><input type="number" id="setFps" min="50" max="500" /></div>
+        <div class="field"><label>Độ trễ mở tab nối tiếp (ms)</label><input type="number" id="setStagger" min="1000" max="30000" /></div>
+        <div class="field"><label>Tự làm mới RAM sau (phút)</label><input type="number" id="setReload" min="30" max="1440" /></div>
+        <div class="field"><label>Thời lượng mỗi Ca xoay (phút)</label><input type="number" id="setShiftMin" min="10" max="720" /></div>
+      </div>
+      <div class="checks">
+        <label class="chk"><input type="checkbox" id="setHeadless" /> Chạy ẩn siêu nhẹ (Headless)</label>
+        <label class="chk"><input type="checkbox" id="setBlockAssets" /> Chặn Ảnh &amp; Âm thanh tiết kiệm RAM</label>
+        <label class="chk"><input type="checkbox" id="setLightCanvas" /> Giảm hiệu ứng Canvas (Ultra-light)</label>
+        <label class="chk"><input type="checkbox" id="setShiftOn" /> Bật tự Xoay ca khi &gt; 8 acc/IP</label>
+        <label class="chk"><input type="checkbox" id="setShiftEarly" /> Đổi ca sớm khi xong Dã Tẩu &amp; đã dồn Thư</label>
+      </div>
+    </div>
+    <div class="dlg-foot">
+      <button onclick="document.getElementById('dlgSettings').close()">Hủy</button>
+      <button class="primary" id="btnSaveSettings">Lưu cài đặt</button>
+    </div>
+  </dialog>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

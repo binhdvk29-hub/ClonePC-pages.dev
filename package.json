@@ -1,0 +1,23 @@
+{
+  "name": "clone-pc-pages-dev",
+  "version": "1.0.0",
+  "description": "Ultra-lightweight 24/7 PC Multi-Clone Orchestrator & Resource Funnel for volamidle.pages.dev",
+  "type": "module",
+  "main": "src/main.js",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "start": "node src/main.js",
+    "test": "node --test tests/*.test.js",
+    "check": "node -e \"import('fs').then(async fs=>{const {execFileSync}=await import('child_process');const walk=(d)=>fs.readdirSync(d,{withFileTypes:true}).flatMap(e=>e.isDirectory()?walk(d+'/'+e.name):(e.name.endsWith('.js')?[d+'/'+e.name]:[]));for(const f of walk('src').concat(walk('tests')))execFileSync(process.execPath,['--check',f],{stdio:'inherit'});console.log('All JS files passed syntax check');})\""
+  },
+  "keywords": [
+    "volamidle",
+    "cdp",
+    "multi-account",
+    "headless",
+    "automation"
+  ],
+  "license": "UNLICENSED"
+}
