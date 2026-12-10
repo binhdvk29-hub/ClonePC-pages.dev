@@ -242,15 +242,25 @@ export function evaluateAccountFarmDone({ account, runtime, settings, vnDate, no
   }
 
   const ac = account.autoConfig || {};
-  const dtOk = ac.dt === false || tel.dtDone === true || String(tel.daTauQuest || '').includes('(Xong)');
+  const levelVal = typeof tel.level === 'number' && Number.isFinite(tel.level) ? tel.level : 0;
+  const lowLevel = levelVal > 0 && levelVal < 20;
+
+  const dtOk = ac.dt === false || lowLevel || tel.dtDone === true || String(tel.daTauQuest || '').includes('(Xong)');
   const pbOk = ac.pb === false || tel.pbDone === true;
 
   const knbCap = Math.min(1000, Math.max(0, Number(ac.knbMua) || 0));
+  const hasAffordableField = typeof tel.knbAffordable === 'number' && Number.isFinite(tel.knbAffordable);
+  const settledForAffordable = tel.knbSynced === true || (nowMs - runtime.startedAt) >= 120_000;
+  const cantAffordSynced = hasAffordableField
+    ? (tel.knbAffordable <= 0 && settledForAffordable)
+    : (typeof tel.goldNow === 'number' && tel.goldNow < 10000);
   const knbOk =
     knbCap === 0 ||
+    lowLevel ||
+    tel.knbFlagDone === true ||
     Number(tel.knbDone || 0) >= knbCap ||
     tel.knbRem === 0 ||
-    (typeof tel.goldNow === 'number' && tel.goldNow < 10000);
+    cantAffordSynced;
 
   const needsDhb =
     Array.isArray(ac.doiNguyenLieu) &&
@@ -258,6 +268,8 @@ export function evaluateAccountFarmDone({ account, runtime, settings, vnDate, no
   const dhbExchangedOk =
     !needsDhb ||
     Number(tel.dhbDone || 0) >= 1 ||
+    tel.evAllDone === true ||
+    tel.dhbUnavailable === true ||
     String(tel.daiHongBao || '').startsWith('1/');
 
   const dhbOpenedOk = ac.dungDaiHongBao === false || Number(tel.dhbInBag || 0) === 0;

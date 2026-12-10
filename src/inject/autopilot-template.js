@@ -201,9 +201,15 @@
       var dhbInBag = countDhbInBag(I);
       var activeBossSlot = (typeof getActiveBossHkSlot === 'function') ? (getActiveBossHkSlot() || '') : '';
       var clearedBossSlot = A.bossHkClearedSlot || ((typeof bossHkClearedGet === 'function') ? bossHkClearedGet() : '') || '';
-      var goldNow = (I && typeof I.luong === 'number')
-        ? (I.luong | 0)
-        : ((A.st && typeof A.st.luong === 'number') ? (A.st.luong | 0) : null);
+      var viNow = (typeof viKnb === 'function') ? viKnb(I) : null;
+      var knbAffordable = (viNow !== null) ? Math.max(0, Math.floor((viNow - sanKnb()) / KNB_GIA)) : null;
+      var goldNow = (viNow !== null)
+        ? viNow
+        : ((I && typeof I.luong === 'number')
+          ? (I.luong | 0)
+          : ((A.st && typeof A.st.luong === 'number') ? (A.st.luong | 0) : null));
+      var knbSyncedNow = (A.knbDomSyncedDay === vnDay()) ||
+        !!(I && typeof I.knbCon === 'number' && isFinite(I.knbCon));
 
       var payload = {
         daiHongBao: dhbDone + '/1',
@@ -217,9 +223,16 @@
         knbDone: knbDone,
         knbCap: knbCap,
         knbRem: (I && typeof I.knbCon === 'number') ? (I.knbCon | 0) : null,
+        knbSynced: knbSyncedNow,
+        knbFlagDone: dayGet('knbDone') > 0,
+        knbAffordable: knbAffordable,
         goldNow: goldNow,
         dhbDone: dhbDone,
         dhbInBag: dhbInBag,
+        evAllDone: dayGet('evAllDone') > 0,
+        dhbSynced: A.evDomSyncedDay === vnDay(),
+        dhbUnavailable: A.dhbMissingDay === vnDay(),
+        level: (I && typeof I.lvl === 'number') ? (I.lvl | 0) : null,
         bossHkSlot: activeBossSlot,
         bossHkClearedSlot: clearedBossSlot,
         bossHkKills: bossHkDone
@@ -3593,6 +3606,36 @@
         }
       }
 
+      var rowTheoTen = function (ten) {
+        if (!giftMo()) return null;
+        var want = cleanUiLabel(ten);
+        var rows = document.querySelectorAll('#mBody .qrow, #mBody .row, #mBody .item, #mBody li, #mBody tr');
+        for (var i = 0; i < rows.length; i++) {
+          var r = rows[i];
+          if (!r) continue;
+          var rt = noAccent(r.textContent || '');
+          if (rt.length > 260) continue;
+          if (tenCuaHang(r) === want) return r;
+        }
+        return null;
+      };
+
+      var demFromRow = function (row) {
+        if (!row) return null;
+        var s = row.querySelector('small');
+        var rawTxt = noAccent((s && s.textContent) || '') || noAccent(row.textContent || '');
+        var m = /(\d+)\s*\/\s*(\d+)\s+hom\s+nay/i.exec(rawTxt) || /(\d+)\s*\/\s*(\d+)/i.exec(rawTxt);
+        if (m) {
+          var n = Number(m[1]), mx = Number(m[2]);
+          if (isFinite(n) && isFinite(mx) && n >= 0 && n <= mx && mx > 0 && mx <= 1000) {
+            return { n: n, mx: mx };
+          }
+        }
+        if (/da\s*doi|het\s*luot|da\s*het/i.test(rawTxt)) return { n: 1, mx: 1 };
+        return null;
+      };
+
+      A.evDomSyncedDay = vnDay();
       var evSeen = 0;
       var evAllMax = true;
       var blockedByDaiHongBao = false;
@@ -3602,7 +3645,38 @@
 
         var b = nutTheoTen(ten);
         var info0 = dem(b);
-        if (!b || info0 === null) continue;
+        if (!b || info0 === null) {
+          var rowFb = rowTheoTen(ten);
+          var dFb = demFromRow(rowFb);
+          if (dFb !== null) {
+            if (isDaiHongBao(ten)) {
+              daySet('evDhb', dFb.n);
+              A.dhbMissingDay = '';
+            } else if (cleanUiLabel(ten) === 'hong bao') {
+              daySet('evHb', dFb.n);
+            }
+            evSeen++;
+            if (dFb.n < dFb.mx) {
+              evAllMax = false;
+              if (isDaiHongBao(ten)) {
+                blockedByDaiHongBao = true;
+                note('[SuKien] Uu tien giu nguyen lieu doi du Dai Hong Bao (' + dFb.n + '/' + dFb.mx + ') truoc khi doi loai khac');
+                break;
+              }
+            }
+          } else {
+            evAllMax = false;
+            if (isDaiHongBao(ten) && rowFb === null) {
+              A.dhbMissCount = (A.dhbMissCount | 0) + 1;
+              if (A.dhbMissCount >= 2) A.dhbMissingDay = vnDay();
+            }
+          }
+          continue;
+        }
+        if (isDaiHongBao(ten)) {
+          A.dhbMissCount = 0;
+          A.dhbMissingDay = '';
+        }
 
         var count = 0;
         while (b && !b.disabled && canChay() && count < 500) {
@@ -3674,6 +3748,7 @@
       await closeModalCleanly(md);
       stealthObj().leave();
       unlockModal();
+      publishLiveTelemetry();
     }
   }
 
@@ -3920,17 +3995,50 @@
   }
 
   function ngayKnb(b) {
-    var row = b && b.closest ? b.closest('.kc, .shoprow, .qrow, .item, tr') : null;
+    var row = b && b.closest ? b.closest('.kc, .shoprow, .qrow, .item, tr, li, div') : null;
     var s = row && (row.querySelector('.kc-s') || row.querySelector('small'));
-    var text = (s && s.textContent) || (row && row.textContent) || '';
-    var m = /Hôm nay đã đổi\s+(\d+)(?![\d.])/i.exec(text) || /(?:^|[^\d.\-+])(\d+)\s*\/\s*1000\s+hôm nay/i.exec(text) || /(\d+)\s*\/\s*1000/i.exec(text);
-    var n = m ? Number(m[1]) : NaN;
-    return (isFinite(n) && n === Math.floor(n) && n >= 0 && n <= KNB_NGAY) ? n : null;
+    var rawText = (s && s.textContent) || (row && row.textContent) || '';
+    if (!rawText) {
+      var mb = document.getElementById('mBody');
+      if (mb) {
+        var mbRows = mb.querySelectorAll('.kc, .shoprow, .qrow, .item, tr, li, div');
+        for (var ri = 0; ri < mbRows.length; ri++) {
+          var rt = noAccent(mbRows[ri].textContent || '');
+          if (rt.indexOf('kim nguyen bao') >= 0 && rt.length <= 240) {
+            rawText = mbRows[ri].textContent || '';
+            row = mbRows[ri];
+            break;
+          }
+        }
+      }
+    }
+    var text = noAccent(rawText);
+    var m = /hom\s+nay\s+da\s+doi\s+(\d+)(?![\d.])/i.exec(text) ||
+      /da\s+(?:doi|mua)\s+(\d+)(?![\d.])/i.exec(text) ||
+      /(?:^|[^\d.\-+])(\d+)\s*\/\s*1000\s*(?:hom\s+nay)?/i.exec(text) ||
+      /(\d+)\s*\/\s*1000/i.exec(text);
+    if (m) {
+      var n = Number(m[1]);
+      if (isFinite(n) && n === Math.floor(n) && n >= 0 && n <= KNB_NGAY) return n;
+    }
+    var mRem = /con(?:\s+lai)?\s*(\d+)\s*(?:\/\s*1000|knb)/i.exec(text);
+    if (mRem) {
+      var rem = Number(mRem[1]);
+      if (isFinite(rem) && rem >= 0 && rem <= KNB_NGAY) return Math.max(0, KNB_NGAY - Math.floor(rem));
+    }
+    if (/het\s*luot|da\s*dat\s*gioi\s*han|da\s*het|da\s*du\s*1000/i.test(text)) {
+      return KNB_NGAY;
+    }
+    if (b && b.disabled && text.indexOf('khong du') < 0 && text.indexOf('thieu bac') < 0 && text.indexOf('thieu luong') < 0) {
+      return KNB_NGAY;
+    }
+    return null;
   }
 
   function khopNgayKnb(b) {
     var n = ngayKnb(b);
     if (n === null) return true;
+    A.knbDomSyncedDay = vnDay();
     return dongBoKnb(n);
   }
 
@@ -3986,8 +4094,9 @@
     if (!md || md.classList.contains('hidden')) return 0;
 
     var mot = await moBangKnb();
-    if (!mot || mot.disabled) return 0;
     if (!khopNgayKnb(mot)) return 0;
+    if (mot || document.getElementById('mBody')) A.knbDomSyncedDay = vnDay();
+    if (!mot || mot.disabled) return 0;
 
     var truocRaw = ngayKnb(mot);
     var truoc = truocRaw !== null ? truocRaw : demKnb();
@@ -4264,13 +4373,54 @@
 
     var daMua = demKnb();
     var con = Math.min(cap - daMua, KNB_NGAY - daMua, KNB_NGAY);
-    if (typeof I.knbCon === 'number' && isFinite(I.knbCon)) con = Math.min(con, Math.max(0, I.knbCon | 0));
-    if (con <= 0) { dayAdd('knbDone', 1); return; }
+    if (typeof I.knbCon === 'number' && isFinite(I.knbCon)) {
+      con = Math.min(con, Math.max(0, I.knbCon | 0));
+      A.knbDomSyncedDay = vnDay();
+      if (I.knbCon <= 0) {
+        dongBoKnb(Math.max(daMua, Math.min(cap, KNB_NGAY)));
+        dayAdd('knbDone', 1);
+        publishLiveTelemetry();
+        return;
+      }
+    }
+    if (con <= 0) {
+      dayAdd('knbDone', 1);
+      publishLiveTelemetry();
+      return;
+    }
 
     var vi = viKnb(I);
     if (vi === null) return;
-    con = Math.min(con, Math.floor((vi - sanKnb()) / KNB_GIA));
-    if (con <= 0) return;
+    var affordable = Math.floor((vi - sanKnb()) / KNB_GIA);
+    con = Math.min(con, affordable);
+    if (con <= 0) {
+      // Even when out of silver (or manual buy spent it), probe KTC DOM once today to sync real daily KNB count!
+      if (A.knbDomSyncedDay !== vnDay() && ranh() && !isModalLocked() && ready('knbSyncProbe', 45000)) {
+        var mdProbeCheck = document.getElementById('modal');
+        if (mdProbeCheck && mdProbeCheck.classList.contains('hidden')) {
+          lockModal(15000);
+          stealthObj().enter();
+          try {
+            var mdP = await moKtc();
+            if (mdP) {
+              var motP = await moBangKnb();
+              khopNgayKnb(motP);
+              A.knbDomSyncedDay = vnDay();
+            }
+          } finally {
+            await closeModalCleanly(document.getElementById('modal'));
+            stealthObj().leave();
+            unlockModal();
+          }
+          if (demKnb() >= Math.min(cap, KNB_NGAY)) {
+            dayAdd('knbDone', 1);
+            note('Kỳ Trân Các: phát hiện KNB hôm nay đã đủ (' + demKnb() + '/' + Math.min(cap, KNB_NGAY) + ')');
+          }
+          publishLiveTelemetry();
+        }
+      }
+      return;
+    }
     if (!ready('knb', 45000)) return;
 
     var n = con;
@@ -4302,6 +4452,11 @@
       stealthObj().leave();
       unlockModal();
     }
+
+    if (demKnb() >= Math.min(cap, KNB_NGAY)) {
+      dayAdd('knbDone', 1);
+    }
+    publishLiveTelemetry();
 
     if (knbGhiLoi || got <= 0) return;
 
@@ -6797,6 +6952,18 @@
     } else if (A.cfg.pb && !pbXong()) {
       var pbApi = getPbApiRem(I);
       var pbHetApi = pbApi.hasZero || isDungeonListExhaustedInDom();
+      if (!pbHetApi && !I.dg && A.pbInitProbedDay !== vnDay() && ready('pb_init_probe', 25000)) {
+        var pbInitRes = await probeDungeonInQuestTab();
+        if (pbInitRes && pbInitRes.checked) {
+          A.pbInitProbedDay = vnDay();
+          if (pbInitRes.exhausted) {
+            pbHetApi = true;
+            A.pbxDomVerifiedToday = vnDay();
+            A.pbxApiBaseline = pbApi.maxPos;
+            note('Quét đầu phiên: Phó bản đã hết lượt hôm nay (' + pbInitRes.summary + ')');
+          }
+        }
+      }
       if (pbHetApi) {
         dayAdd('pbx', 1);
         A.pbOut = 0;

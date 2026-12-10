@@ -287,6 +287,55 @@ test('evaluateAccountFarmDone handles settle delay, DHB bag, insufficient gold, 
   assert.equal(resDoneAll.done, true);
   assert.deepEqual(resDoneAll.waitingFor, []);
 
+  // Manual/other-app KNB completion flag + evAllDone
+  const resManualFlag = evaluateAccountFarmDone({
+    account,
+    runtime: { status: 'RUNNING', autoInstalled: true, startedAt: now - 70_000, telemetry: { dtDone: true, pbDone: true, knbDone: 0, knbFlagDone: true, dhbDone: 0, evAllDone: true, dhbInBag: 0 } },
+    settings,
+    vnDate,
+    nowMs: now
+  });
+  assert.equal(resManualFlag.done, true);
+
+  // knbAffordable > 0 does NOT falsely finish, while knbAffordable === 0 waits for knbSynced before 120s
+  const resCanAfford = evaluateAccountFarmDone({
+    account,
+    runtime: { status: 'RUNNING', autoInstalled: true, startedAt: now - 70_000, telemetry: { dtDone: true, pbDone: true, knbDone: 0, knbAffordable: 50, knbSynced: false, dhbDone: 1, dhbInBag: 0 } },
+    settings,
+    vnDate,
+    nowMs: now
+  });
+  assert.equal(resCanAfford.done, false);
+  assert.deepEqual(resCanAfford.waitingFor, ['KNB']);
+
+  const resCantAffordUnsynced = evaluateAccountFarmDone({
+    account,
+    runtime: { status: 'RUNNING', autoInstalled: true, startedAt: now - 70_000, telemetry: { dtDone: true, pbDone: true, knbDone: 0, knbAffordable: 0, knbSynced: false, dhbDone: 1, dhbInBag: 0 } },
+    settings,
+    vnDate,
+    nowMs: now
+  });
+  assert.equal(resCantAffordUnsynced.done, false);
+
+  const resCantAffordSynced = evaluateAccountFarmDone({
+    account,
+    runtime: { status: 'RUNNING', autoInstalled: true, startedAt: now - 70_000, telemetry: { dtDone: true, pbDone: true, knbDone: 0, knbAffordable: 0, knbSynced: true, dhbDone: 0, dhbUnavailable: true, dhbInBag: 0 } },
+    settings,
+    vnDate,
+    nowMs: now
+  });
+  assert.equal(resCantAffordSynced.done, true);
+
+  // Level < 20 exempts DT and KNB
+  const resLowLevel = evaluateAccountFarmDone({
+    account,
+    runtime: { status: 'RUNNING', autoInstalled: true, startedAt: now - 70_000, telemetry: { level: 15, dtDone: false, pbDone: true, knbDone: 0, knbAffordable: 10, dhbDone: 1, dhbInBag: 0 } },
+    settings,
+    vnDate,
+    nowMs: now
+  });
+  assert.equal(resLowLevel.done, true);
+
   // Timeout override after 120m
   const resTimeout = evaluateAccountFarmDone({
     account,
