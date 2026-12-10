@@ -263,6 +263,29 @@ test('evaluateAccountFarmDone handles settle delay, DHB bag, insufficient gold, 
   });
   assert.equal(resLowGold.done, true);
   assert.equal(resLowGold.reason, 'COMPLETE');
+  assert.deepEqual(resLowGold.waitingFor, []);
+
+  // Waiting for PB only
+  const resWaitPb = evaluateAccountFarmDone({
+    account,
+    runtime: { status: 'RUNNING', autoInstalled: true, startedAt: now - 120_000, telemetry: { dtDone: true, pbDone: false, knbDone: 1000, dhbDone: 1, dhbInBag: 0 } },
+    settings,
+    vnDate,
+    nowMs: now
+  });
+  assert.equal(resWaitPb.done, false);
+  assert.deepEqual(resWaitPb.waitingFor, ['PB']);
+
+  // Complete when dtDone + pbDone + knbDone + dhbDone + dhbInBag===0
+  const resDoneAll = evaluateAccountFarmDone({
+    account,
+    runtime: { status: 'RUNNING', autoInstalled: true, startedAt: now - 120_000, telemetry: { dtDone: true, pbDone: true, knbDone: 1000, dhbDone: 1, dhbInBag: 0 } },
+    settings,
+    vnDate,
+    nowMs: now
+  });
+  assert.equal(resDoneAll.done, true);
+  assert.deepEqual(resDoneAll.waitingFor, []);
 
   // Timeout override after 120m
   const resTimeout = evaluateAccountFarmDone({

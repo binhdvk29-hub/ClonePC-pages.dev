@@ -177,7 +177,19 @@
       var dt = I.dt || {};
       var dtToday = (dt.today !== undefined) ? (dt.today | 0) : 0;
       var dtMax = (dt.max !== undefined && (dt.max | 0) > 0) ? (dt.max | 0) : 200;
-      var dtStr = dt.du ? (dtMax + '/' + dtMax + ' (Xong)') : (dtToday + '/' + dtMax);
+      var dtRemZero = (typeof dt.con === 'number' && dt.con <= 0);
+      var dtConNow = !!(I && I.ok && I.dt) && !dt.du && !dtRemZero &&
+        ((dtToday < dtMax) || (((I.ldt | 0) > 0) && ((dt.con | 0) > 0)));
+      var dtDoneNow = !!(I && I.ok && I.dt) && !dtConNow;
+      var dtStr = dtDoneNow ? (dtToday + '/' + dtMax + ' (Xong)') : (dtToday + '/' + dtMax);
+
+      var pbApiNow = (typeof getPbApiRem === 'function') ? getPbApiRem(I) : { hasPos: false, hasZero: false };
+      var pbSoftSkipNow = !!(A.cool && A.cool.pb_soft_skip && Date.now() < A.cool.pb_soft_skip);
+      var pbDoneNow = !(I && I.dg) && (
+        ((typeof pbXong === 'function') && !!pbXong()) ||
+        !!pbApiNow.hasZero ||
+        (pbSoftSkipNow && !A.pbSoftSkipConfirmedHasTurns)
+      );
 
       var knbCap = Math.min(KNB_NGAY, Math.max(0, A.cfg.knbMua | 0));
       var knbDone = demKnb();
@@ -200,8 +212,8 @@
         daTauQuest: dtStr,
         knbSummary: knbStr,
         actionStatus: extraStatus ? String(extraStatus) : '',
-        dtDone: !!dt.du,
-        pbDone: (typeof pbXong === 'function') ? !!pbXong() : false,
+        dtDone: dtDoneNow,
+        pbDone: pbDoneNow,
         knbDone: knbDone,
         knbCap: knbCap,
         knbRem: (I && typeof I.knbCon === 'number') ? (I.knbCon | 0) : null,
@@ -832,6 +844,7 @@
         A.bossHkCountedSlot = slotId;
         addBossHkKillCountToday();
       }
+      publishLiveTelemetry();
       return 'dead';
     }
     return 'active';
@@ -6824,6 +6837,7 @@
               A.pbxDomVerifiedToday = vnDay();
               A.pbxApiBaseline = pbApi.maxPos;
               delete A.cool.pb_soft_skip;
+              A.pbSoftSkipConfirmedHasTurns = false;
               A.pbSoftSkipCount = 0;
               A.pbOut = 0;
               A.pbLiveHetHits = 0;
@@ -6832,11 +6846,13 @@
               A.pbStartedAt = 0;
               A.pendingTick = true;
               note('Xác minh Nhiệm vụ -> Phó bản hết lượt (' + pbProbeRes.summary + ') -> chuyển tiếp hoạt động');
+              publishLiveTelemetry();
             } else if (liveHet && (!pbProbeRes || !pbProbeRes.checked) && (A.pbLiveHetHits >= 2) && (now - A.pbLiveHetFirstAt >= 4000)) {
               dayAdd('pbx', 1);
               A.pbxDomVerifiedToday = vnDay();
               A.pbxApiBaseline = pbApi.maxPos;
               delete A.cool.pb_soft_skip;
+              A.pbSoftSkipConfirmedHasTurns = false;
               A.pbSoftSkipCount = 0;
               A.pbOut = 0;
               A.pbLiveHetHits = 0;
@@ -6845,9 +6861,11 @@
               A.pbStartedAt = 0;
               A.pendingTick = true;
               note('Thông báo game: Hết lượt Phó bản -> chuyển tiếp hoạt động');
+              publishLiveTelemetry();
             } else if (pbProbeRes && pbProbeRes.checked && !pbProbeRes.exhausted && (outElapsed > devTiming.pbSecondProbeMs)) {
               A.pbSoftSkipCount = (A.pbSoftSkipCount | 0) + 1;
               var pbSkipMin = (A.pbSoftSkipCount >= 2) ? 15 : 5;
+              A.pbSoftSkipConfirmedHasTurns = true;
               A.cool.pb_soft_skip = now + pbSkipMin * 60000;
               A.pbOut = 0;
               A.pbLiveHetHits = 0;
@@ -6864,6 +6882,7 @@
               A.pbxDomVerifiedToday = vnDay();
               A.pbxApiBaseline = pbApi.maxPos;
               delete A.cool.pb_soft_skip;
+              A.pbSoftSkipConfirmedHasTurns = false;
               A.pbSoftSkipCount = 0;
               A.pbOut = 0;
               A.pbLiveHetHits = 0;
@@ -6872,11 +6891,13 @@
               A.pbStartedAt = 0;
               A.pendingTick = true;
               note('Xác minh Nhiệm vụ -> Phó bản hết lượt hôm nay (' + pbProbeFinal.summary + ') -> chuyển tiếp hoạt động');
+              publishLiveTelemetry();
             } else if (liveHet && (!pbProbeFinal || !pbProbeFinal.checked) && (A.pbLiveHetHits >= 2) && (now - A.pbLiveHetFirstAt >= 4000)) {
               dayAdd('pbx', 1);
               A.pbxDomVerifiedToday = vnDay();
               A.pbxApiBaseline = pbApi.maxPos;
               delete A.cool.pb_soft_skip;
+              A.pbSoftSkipConfirmedHasTurns = false;
               A.pbSoftSkipCount = 0;
               A.pbOut = 0;
               A.pbLiveHetHits = 0;
@@ -6885,9 +6906,11 @@
               A.pbStartedAt = 0;
               A.pendingTick = true;
               note('Thông báo game: Hết lượt Phó bản -> chuyển tiếp hoạt động');
+              publishLiveTelemetry();
             } else {
               A.pbSoftSkipCount = (A.pbSoftSkipCount | 0) + 1;
               var pbSkipMinF = (A.pbSoftSkipCount >= 2) ? 15 : 5;
+              A.pbSoftSkipConfirmedHasTurns = false;
               A.cool.pb_soft_skip = now + pbSkipMinF * 60000;
               A.pbOut = 0;
               A.pbLiveHetHits = 0;
@@ -6896,6 +6919,7 @@
               A.pbStartedAt = 0;
               A.pendingTick = true;
               note('Chưa xác nhận hết lượt Phó Bản sau ' + Math.round(outElapsed / 1000) + 's -> tạm bỏ qua ' + pbSkipMinF + 'p để quét lại (không khóa cả ngày)');
+              publishLiveTelemetry();
             }
           }
         }

@@ -1365,9 +1365,15 @@ export class Coordinator extends EventEmitter {
     const proxyGroups = this.store.listProxyGroups();
     const settings = this.store.getSettings();
     const plan = buildShiftPlan(accounts, proxyGroups, settings);
+    const { vnDate } = getVnClock();
 
     const enrichedAccounts = accounts.map((acc) => {
       const rt = this._getRuntime(acc.id);
+      let waitingFor = [];
+      if (rt.status === 'RUNNING') {
+        const evalRes = evaluateAccountFarmDone({ account: acc, runtime: rt, settings, vnDate });
+        if (Array.isArray(evalRes.waitingFor)) waitingFor = evalRes.waitingFor;
+      }
       return {
         ...acc,
         password: acc.password ? '••••••' : '',
@@ -1382,6 +1388,7 @@ export class Coordinator extends EventEmitter {
           mapName: rt.mapName,
           actionStatus: rt.actionStatus,
           telemetry: rt.telemetry,
+          waitingFor,
           heapMb: rt.heapMb,
           startedAt: rt.startedAt,
           lastSeenAt: rt.lastSeenAt,
@@ -1411,7 +1418,6 @@ export class Coordinator extends EventEmitter {
       });
     }
 
-    const { vnDate } = getVnClock();
     const enabledAccounts = accounts.filter((a) => a.enabled);
     const farmDoneCount = enabledAccounts.filter((a) => a.dailyProgress?.farmDoneDate === vnDate).length;
     const bossWin = getBossHkWindow(Date.now(), {

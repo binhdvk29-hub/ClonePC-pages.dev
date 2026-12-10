@@ -259,13 +259,21 @@ export function evaluateAccountFarmDone({ account, runtime, settings, vnDate, no
 
   const dhbOpenedOk = ac.dungDaiHongBao === false || Number(tel.dhbInBag || 0) === 0;
 
-  if (dtOk && pbOk && knbOk && dhbExchangedOk && dhbOpenedOk) {
-    return { done: true, reason: 'COMPLETE', checks: { dtOk, pbOk, knbOk, dhbExchangedOk, dhbOpenedOk } };
+  const waitingFor = [];
+  if (!dtOk) waitingFor.push('DT');
+  if (!pbOk) waitingFor.push('PB');
+  if (!knbOk) waitingFor.push('KNB');
+  if (!dhbExchangedOk) waitingFor.push('ĐHB');
+  if (!dhbOpenedOk) waitingFor.push('Mở ĐHB');
+
+  if (waitingFor.length === 0) {
+    return { done: true, reason: 'COMPLETE', checks: { dtOk, pbOk, knbOk, dhbExchangedOk, dhbOpenedOk }, waitingFor };
   }
   return {
     done: false,
     reason: 'IN_PROGRESS',
-    checks: { dtOk, pbOk, knbOk, dhbExchangedOk, dhbOpenedOk }
+    checks: { dtOk, pbOk, knbOk, dhbExchangedOk, dhbOpenedOk },
+    waitingFor
   };
 }
 

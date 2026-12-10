@@ -135,8 +135,12 @@ function renderAll() {
     const knbTxt = tel.knbSummary ? ` | KNB: ${esc(tel.knbSummary)}` : '';
     const dhbTxt = tel.daiHongBao ? ` | ĐHB: ${esc(tel.daiHongBao)}` : '';
     const hkTxt = tel.bossHoangKim ? ` | HK: ${esc(tel.bossHoangKim)}` : '';
+    const waitList = Array.isArray(rt.waitingFor) ? rt.waitingFor : [];
+    const waitTxt = rt.status === 'RUNNING' && waitList.length > 0
+      ? `<span class="muted">⏳ Chờ để out: ${esc(waitList.join(', '))}</span>`
+      : '';
     const doneTag = isDoneToday ? `<span class="badge b-run" style="margin-right:4px">✅ Xong ngày</span>` : '';
-    const progress = [doneTag + (rt.actionStatus || rt.phase || ''), dtTxt + pbTxt + knbTxt + dhbTxt + hkTxt].filter(Boolean).join('<br>');
+    const progress = [doneTag + (rt.actionStatus || rt.phase || ''), dtTxt + pbTxt + knbTxt + dhbTxt + hkTxt, waitTxt].filter(Boolean).join('<br>');
     const targetPrefix = acc.role === 'MAIN' ? 'Dồn đi' : 'Về';
 
     return `
