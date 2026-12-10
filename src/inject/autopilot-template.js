@@ -150,6 +150,26 @@
     } catch (eB2) { return 0; }
   }
 
+  function countDhbInBag(I) {
+    var total = 0;
+    try {
+      var tui = (I && I.tui && typeof I.tui === 'object') ? I.tui : null;
+      if (tui) {
+        var keys = Object.keys(tui);
+        for (var i = 0; i < keys.length; i++) {
+          var k = keys[i];
+          var qty = tui[k] | 0;
+          if (qty <= 0) continue;
+          var kLow = noAccent(k).toLowerCase();
+          if (kLow === 'dhb' || kLow.indexOf('daihongbao') >= 0 || kLow.indexOf('dai_hong_bao') >= 0) {
+            total += qty;
+          }
+        }
+      }
+    } catch (eBag) {}
+    return total;
+  }
+
   function publishLiveTelemetry(extraStatus) {
     try {
       if (!window.AndroidBridge || !window.AndroidBridge.onLiveTelemetry) return;
@@ -166,6 +186,12 @@
       var dhbDone = dayGet('evDhb');
       var hbDone = dayGet('evHb');
       var bossHkDone = getBossHkKillCountToday();
+      var dhbInBag = countDhbInBag(I);
+      var activeBossSlot = (typeof getActiveBossHkSlot === 'function') ? (getActiveBossHkSlot() || '') : '';
+      var clearedBossSlot = A.bossHkClearedSlot || ((typeof bossHkClearedGet === 'function') ? bossHkClearedGet() : '') || '';
+      var goldNow = (I && typeof I.luong === 'number')
+        ? (I.luong | 0)
+        : ((A.st && typeof A.st.luong === 'number') ? (A.st.luong | 0) : null);
 
       var payload = {
         daiHongBao: dhbDone + '/1',
@@ -173,7 +199,18 @@
         bossHoangKim: bossHkDone + '/4 lượt',
         daTauQuest: dtStr,
         knbSummary: knbStr,
-        actionStatus: extraStatus ? String(extraStatus) : ''
+        actionStatus: extraStatus ? String(extraStatus) : '',
+        dtDone: !!dt.du,
+        pbDone: (typeof pbXong === 'function') ? !!pbXong() : false,
+        knbDone: knbDone,
+        knbCap: knbCap,
+        knbRem: (I && typeof I.knbCon === 'number') ? (I.knbCon | 0) : null,
+        goldNow: goldNow,
+        dhbDone: dhbDone,
+        dhbInBag: dhbInBag,
+        bossHkSlot: activeBossSlot,
+        bossHkClearedSlot: clearedBossSlot,
+        bossHkKills: bossHkDone
       };
       window.AndroidBridge.onLiveTelemetry(TAB, JSON.stringify(payload));
     } catch (eTel) {}
@@ -1866,6 +1903,7 @@
     if (kind === 'tt2') return rtNA.indexOf('tien thao lo dac biet') >= 0 || (rtNA.indexOf('tien thao') >= 0 && rtNA.indexOf('dac biet') >= 0);
     if (kind === 'qht') return rtNA.indexOf('que hoa tuu') >= 0 || rtNA.indexOf('que hoa') >= 0 || rtNA.indexOf('quehoa') >= 0;
     if (kind === 'tbktv') return rtNA.indexOf('tin vat thien bao kho') >= 0 || (rtNA.indexOf('tin vat') >= 0 && rtNA.indexOf('bao kho') >= 0);
+    if (kind === 'dhb') return rtNA.indexOf('dai hong bao') >= 0;
     return false;
   }
 
@@ -2270,6 +2308,7 @@
       if (!txt || txt.length < 6) continue;
       if (txt.indexOf('dung 1') >= 0 || txt.indexOf('dung het') >= 0 || txt.indexOf('tach ra') >= 0 ||
           txt.indexOf('que hoa') >= 0 || txt.indexOf('tien thao') >= 0 || txt.indexOf('tin vat') >= 0 ||
+          txt.indexOf('dai hong bao') >= 0 || txt.indexOf('mo het') >= 0 ||
           txt.indexOf('su dung') >= 0 || txt.indexOf('gia ky tran cac') >= 0) {
         return sc;
       }
@@ -2361,9 +2400,13 @@
 
       var isUseBtnLabel = function (bTxt) {
         var t = cleanUiLabel(bTxt || '');
-        if (!t || t.indexOf('het') >= 0 || t.indexOf('tat ca') >= 0 || t.indexOf('ban') >= 0 ||
+        if (!t || t.indexOf('ban') >= 0 ||
             t.indexOf('bo') >= 0 || t.indexOf('vut') >= 0 || t.indexOf('tach') >= 0 ||
             t.indexOf('cho') >= 0 || t.indexOf('thu') >= 0 || t.indexOf('kho') >= 0) return false;
+        if (kind === 'dhb') {
+          if (t === 'dung het' || t === 'mo het' || t === 'su dung tat ca' || t === 'mo tat ca') return true;
+        }
+        if (t.indexOf('het') >= 0 || t.indexOf('tat ca') >= 0) return false;
         return t === 'dung 1' || t === 'dung' || t === 'dung ngay' ||
           t === 'su dung' || t === 'su dung 1' || t === 'an' || t === 'uong' || t === 'mo';
       };
@@ -2372,6 +2415,7 @@
         if (kind === 'qht') return txtNA.indexOf('tien thao') >= 0;
         if (kind === 'ttl') return txtNA.indexOf('que hoa') >= 0 || txtNA.indexOf('dac biet') >= 0;
         if (kind === 'tt2') return txtNA.indexOf('que hoa') >= 0;
+        if (kind === 'dhb') return txtNA.indexOf('dai hong bao') < 0 && txtNA.indexOf('hong bao') >= 0;
         return false;
       };
 
@@ -2382,6 +2426,9 @@
         for (var j = 0; j < btns.length; j++) {
           if (!isVis(btns[j]) || btns[j].disabled) continue;
           var lbl = cleanUiLabel(btns[j].textContent || '');
+          if (kind === 'dhb' && (lbl === 'dung het' || lbl === 'mo het' || lbl === 'su dung tat ca' || lbl === 'mo tat ca')) {
+            return btns[j];
+          }
           if (lbl === 'dung 1' || lbl === 'su dung 1') return btns[j];
           if (!fallback && isUseBtnLabel(btns[j].textContent || '')) fallback = btns[j];
         }
@@ -3187,7 +3234,7 @@
     return bought;
   }
 
-  async function daTau(I) {
+  async function daTau(I) {
     if (A.cfg.thapNeDon || !I || I._fallback) return;
     if ((I.lvl | 0) < 20) return;
     if ((I.ldtMax | 0) > 0) {
@@ -3312,8 +3359,27 @@
   }
 
   async function doiNguyenLieuThua(I) {
-    var items = A.cfg.doiNguyenLieu || [];
-    if (items.length === 0 || dayGet('evAllDone') > 0) return;
+    var isDaiHongBao = function (name) {
+      var lbl = cleanUiLabel(name || '');
+      return lbl === 'dai hong bao' || lbl.indexOf('dai hong bao') >= 0;
+    };
+    var rawItems = Array.isArray(A.cfg.doiNguyenLieu) ? A.cfg.doiNguyenLieu : [];
+    var items = [];
+    var seenEv = {};
+    var hasAllOthers = false;
+    for (var ri = 0; ri < rawItems.length; ri++) {
+      var rawName = String(rawItems[ri] || '').trim();
+      if (rawName === '__ALL_OTHERS__' || rawName === '*') {
+        hasAllOthers = true;
+        continue;
+      }
+      var rawKey = cleanUiLabel(rawName);
+      if (!rawName || seenEv[rawKey]) continue;
+      seenEv[rawKey] = true;
+      if (isDaiHongBao(rawName)) items.unshift(rawName);
+      else items.push(rawName);
+    }
+    if ((items.length === 0 && !hasAllOthers) || dayGet('evAllDone') > 0) return;
 
     var canChay = function () {
       if (!A.cfg.on || !ranh()) return false;
@@ -3436,10 +3502,38 @@
       return { n: n, mx: mx };
     };
 
+    var discoverAllExchangeNames = function () {
+      if (!giftMo()) return [];
+      var found = [];
+      var seen = {};
+      var addRow = function (row) {
+        var nm = tenCuaHang(row);
+        if (!nm || seen[nm]) return;
+        seen[nm] = true;
+        found.push(nm);
+      };
+      var rows = document.querySelectorAll('#mBody .qrow');
+      for (var i = 0; i < rows.length; i++) {
+        if (findExchangeBtnInRow(rows[i])) addRow(rows[i]);
+      }
+      var allBtns = document.querySelectorAll('#mBody button');
+      for (var k = 0; k < allBtns.length; k++) {
+        var bk = allBtns[k];
+        if (cleanUiLabel(bk.textContent || '') !== 'doi') continue;
+        var parentRow = bk.closest ? (bk.closest('.qrow, .row, .item, li, tr') || bk.parentElement) : bk.parentElement;
+        if (!parentRow) continue;
+        var pTxt = noAccent(parentRow.textContent || '');
+        if (!/\d+\s*\/\s*\d+\s+hom\s+nay/i.test(pTxt)) continue;
+        addRow(parentRow);
+      }
+      return found;
+    };
+
     var anyNut = function () {
       for (var i = 0; i < items.length; i++) {
         if (nutTheoTen(items[i])) return true;
       }
+      if (hasAllOthers && discoverAllExchangeNames().length > 0) return true;
       return false;
     };
 
@@ -3469,10 +3563,28 @@
         return;
       }
 
+      var execItems = items.slice();
+      if (hasAllOthers) {
+        var allShopNames = discoverAllExchangeNames();
+        var execSeen = {};
+        for (var ei = 0; ei < execItems.length; ei++) {
+          execSeen[cleanUiLabel(execItems[ei])] = true;
+        }
+        for (var si = 0; si < allShopNames.length; si++) {
+          var sn = allShopNames[si];
+          var sk = cleanUiLabel(sn);
+          if (!sk || execSeen[sk]) continue;
+          execSeen[sk] = true;
+          if (isDaiHongBao(sn)) execItems.unshift(sn);
+          else execItems.push(sn);
+        }
+      }
+
       var evSeen = 0;
       var evAllMax = true;
-      for (var q = 0; q < items.length; q++) {
-        var ten = items[q];
+      var blockedByDaiHongBao = false;
+      for (var q = 0; q < execItems.length; q++) {
+        var ten = execItems[q];
         if (!canChay()) break;
 
         var b = nutTheoTen(ten);
@@ -3518,19 +3630,30 @@
           await sleep(120);
         }
         if (count > 0) {
+          if (isDaiHongBao(ten)) A.cool.use_dhb = 0;
           note('Da doi ' + count + ' ' + ten + ' (Su kien Giang Sinh)');
         }
         var dAfter = dem(nutTheoTen(ten));
         if (dAfter !== null) {
+          if (isDaiHongBao(ten)) daySet('evDhb', dAfter.n);
+          else if (cleanUiLabel(ten) === 'hong bao') daySet('evHb', dAfter.n);
           evSeen++;
           if (dAfter.n < dAfter.mx) evAllMax = false;
         } else {
           evAllMax = false;
         }
+        if (isDaiHongBao(ten) && dAfter !== null && dAfter.n < dAfter.mx) {
+          evAllMax = false;
+          blockedByDaiHongBao = true;
+          note('[SuKien] Uu tien giu nguyen lieu doi du Dai Hong Bao (' + dAfter.n + '/' + dAfter.mx + ') truoc khi doi loai khac');
+          break;
+        }
       }
-      if (evSeen === items.length && evAllMax) {
+      if (evSeen === execItems.length && evAllMax) {
         dayAdd('evAllDone', 1);
         note('[SuKien] Da doi du 100% cac muc da chon hom nay -> bo qua toi 00:00');
+      } else if (blockedByDaiHongBao) {
+        A.cool.evHongBao = Date.now() + 3 * 60000;
       } else if (evSeen > 0) {
         A.cool.evHongBao = Date.now() + 8 * 60000;
       }
@@ -3539,6 +3662,60 @@
       stealthObj().leave();
       unlockModal();
     }
+  }
+
+  async function suDungDaiHongBao(I) {
+    if (A.cfg.dungDaiHongBao === false) return;
+    if (!A.cfg.on || !ranh()) return;
+    if (I && (I.dg || I.tower || I.sat || I.dead)) return;
+    if (A.st && ['phoban', 'bosstuan', 'thap', 'tbk', 'baokho'].indexOf(A.st.noi) >= 0) return;
+    if (isModalLocked()) return;
+
+    var bagDhbCount = countDhbInBag(I);
+    if (bagDhbCount > 0) {
+      if (!ready('use_dhb_tui', 15000)) return;
+    } else {
+      if (!ready('use_dhb', 150000)) return;
+    }
+
+    var usedTotal = 0;
+    try {
+      var tui = (I && I.tui && typeof I.tui === 'object') ? I.tui : null;
+      if (tui) {
+        var keys = Object.keys(tui);
+        for (var i = 0; i < keys.length; i++) {
+          var k = keys[i];
+          var qty = tui[k] | 0;
+          if (qty <= 0) continue;
+          var kLow = noAccent(k).toLowerCase();
+          if (kLow === 'dhb' || kLow.indexOf('daihongbao') >= 0 || kLow.indexOf('dai_hong_bao') >= 0) {
+            var r = await api('dungTui', { k: k, n: qty }, 4000);
+            if (r && r.ok && (r.n | 0) > 0) usedTotal += (r.n | 0);
+          }
+        }
+      }
+      if (usedTotal > 0) {
+        note('🧧 Đã dùng ' + usedTotal + ' Đại Hồng Bao (nhận KNB không khóa)');
+        publishLiveTelemetry();
+        return;
+      }
+
+      if (canRunHiddenConsumable()) {
+        for (var step = 0; step < 5 && A.cfg.on && !isModalLocked(); step++) {
+          var bagRes = await scanAndUseOneFromHiddenBagDom('dhb');
+          if (bagRes && bagRes.used) {
+            usedTotal++;
+            await sleep(350);
+          } else {
+            break;
+          }
+        }
+        if (usedTotal > 0) {
+          note('🧧 Đã mở Đại Hồng Bao trong hành trang (nhận KNB không khóa)');
+          publishLiveTelemetry();
+        }
+      }
+    } catch (eDhb) {}
   }
 
   var KNB_GIA = 1e4, KNB_NGAY = 1000;
@@ -7673,6 +7850,7 @@
         return;
       }
       syncDailyDoneFlags(I0);
+      if (ready('tel_hb', 10000)) publishLiveTelemetry();
       logDailyChecklist(I0, !!(A.saveGraceUntil && Date.now() < A.saveGraceUntil));
 
       var runSeq = (A.cfgSeq | 0);
@@ -7712,14 +7890,16 @@
           [muaVaDungTinVatThienBaoKho, 'bangHoi'],
           [muaTheGiaoDich, 'theGd'],
           [muaKnb, 'knb'],
-          [doiNguyenLieuThua, 'suKien']
+          [doiNguyenLieuThua, 'suKien'],
+          [suDungDaiHongBao, 'daiHongBao']
         ] : [
           [suDungVatPhamTieuHao, 'buff'],
           [khan, 'khan'],
           [muaVaDungTinVatThienBaoKho, 'bangHoi'],
           [muaTheGiaoDich, 'theGd'],
           [muaKnb, 'knb'],
-          [doiNguyenLieuThua, 'suKien']
+          [doiNguyenLieuThua, 'suKien'],
+          [suDungDaiHongBao, 'daiHongBao']
         ];
         for (var mi = 0; mi < modalTasks.length; mi++) {
           if (isModalLocked()) await waitModalLockFree(getCloudSafeDomTiming().modalLockWaitMs);

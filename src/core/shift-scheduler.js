@@ -133,3 +133,326 @@ export function canStartAccountOnIp({ targetAccount, runningAccounts, proxyGroup
   }
   return { allowed: true, current: onlineSameIp.length, cap };
 }
+
+export const BOSS_HK_SLOTS_MIN = [12 * 60, 15 * 60 + 30, 19 * 60 + 30, 22 * 60];
+
+function normNoAccent(s) {
+  return String(s || '')
+    .trim()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[đĐ]/g, 'd')
+    .toLowerCase()
+    .replace(/\s+/g, ' ');
+}
+
+function formatHHMM(totalMin) {
+  const m = ((Number(totalMin) || 0) % (24 * 60) + 24 * 60) % (24 * 60);
+  const hh = String(Math.floor(m / 60)).padStart(2, '0');
+  const mm = String(m % 60).padStart(2, '0');
+  return `${hh}:${mm}`;
+}
+
+export function getVnClock(nowMs = Date.now()) {
+  const v = new Date(Number(nowMs) + 7 * 3600_000);
+  const year = v.getUTCFullYear();
+  const month = v.getUTCMonth() + 1;
+  const day = v.getUTCDate();
+  const hour = v.getUTCHours();
+  const minute = v.getUTCMinutes();
+  return {
+    vnDate: `${year}-${month}-${day}`,
+    curMin: hour * 60 + minute,
+    hour,
+    minute
+  };
+}
+
+export function normalizeSlotId(slotId) {
+  const raw = String(slotId || '').trim();
+  if (!raw) return '';
+  const parts = raw.split('_');
+  if (parts.length !== 2) return raw;
+  const dateSegs = parts[0].split('-').map((n) => String(Number(n)));
+  const minVal = Number(parts[1]);
+  if (dateSegs.length === 3 && dateSegs.every((x) => x !== 'NaN') && Number.isFinite(minVal)) {
+    return `${dateSegs.join('-')}_${minVal}`;
+  }
+  return raw;
+}
+
+export function getBossHkWindow(nowMs = Date.now(), { prepMinutes = 3, durationMinutes = 20 } = {}) {
+  const prep = Math.max(0, Number(prepMinutes) || 0);
+  const dur = Math.max(1, Number(durationMinutes) || 20);
+  const { vnDate, curMin } = getVnClock(nowMs);
+
+  for (const slotMin of BOSS_HK_SLOTS_MIN) {
+    const prepStart = slotMin - prep;
+    const end = slotMin + dur;
+    if (curMin >= prepStart && curMin < end) {
+      return {
+        active: true,
+        phase: curMin < slotMin ? 'PREP' : 'FIGHT',
+        slotMin,
+        slotId: `${vnDate}_${slotMin}`,
+        label: formatHHMM(slotMin),
+        minutesRemaining: end - curMin
+      };
+    }
+  }
+
+  let nextSlotMin = BOSS_HK_SLOTS_MIN.find((s) => s > curMin);
+  let minutesUntilNext = 0;
+  if (nextSlotMin !== undefined) {
+    minutesUntilNext = nextSlotMin - curMin;
+  } else {
+    nextSlotMin = BOSS_HK_SLOTS_MIN[0];
+    minutesUntilNext = (24 * 60 - curMin) + nextSlotMin;
+  }
+
+  return {
+    active: false,
+    phase: 'IDLE',
+    slotId: '',
+    nextSlotMin,
+    nextLabel: formatHHMM(nextSlotMin),
+    minutesUntilNext
+  };
+}
+
+export function evaluateAccountFarmDone({ account, runtime, settings, vnDate, nowMs = Date.now() }) {
+  if (account?.dailyProgress?.farmDoneDate && account.dailyProgress.farmDoneDate === vnDate) {
+    return { done: true, reason: 'ALREADY_DONE' };
+  }
+  if (!runtime || runtime.status !== 'RUNNING' || !runtime.autoInstalled) {
+    return { done: false, reason: 'NOT_READY' };
+  }
+
+  const maxMs = Math.max(15, Number(settings?.maxMinutesPerAccount || 120)) * 60_000;
+  if (runtime.startedAt && (nowMs - runtime.startedAt) >= maxMs) {
+    return { done: true, reason: 'TIMEOUT' };
+  }
+
+  const tel = runtime.telemetry || {};
+  if (!runtime.startedAt || (nowMs - runtime.startedAt) < 60_000 || typeof tel.dtDone !== 'boolean') {
+    return { done: false, reason: 'SETTLING' };
+  }
+
+  const ac = account.autoConfig || {};
+  const dtOk = ac.dt === false || tel.dtDone === true || String(tel.daTauQuest || '').includes('(Xong)');
+  const pbOk = ac.pb === false || tel.pbDone === true;
+
+  const knbCap = Math.min(1000, Math.max(0, Number(ac.knbMua) || 0));
+  const knbOk =
+    knbCap === 0 ||
+    Number(tel.knbDone || 0) >= knbCap ||
+    tel.knbRem === 0 ||
+    (typeof tel.goldNow === 'number' && tel.goldNow < 10000);
+
+  const needsDhb =
+    Array.isArray(ac.doiNguyenLieu) &&
+    ac.doiNguyenLieu.some((x) => normNoAccent(x).includes('dai hong bao'));
+  const dhbExchangedOk =
+    !needsDhb ||
+    Number(tel.dhbDone || 0) >= 1 ||
+    String(tel.daiHongBao || '').startsWith('1/');
+
+  const dhbOpenedOk = ac.dungDaiHongBao === false || Number(tel.dhbInBag || 0) === 0;
+
+  if (dtOk && pbOk && knbOk && dhbExchangedOk && dhbOpenedOk) {
+    return { done: true, reason: 'COMPLETE', checks: { dtOk, pbOk, knbOk, dhbExchangedOk, dhbOpenedOk } };
+  }
+  return {
+    done: false,
+    reason: 'IN_PROGRESS',
+    checks: { dtOk, pbOk, knbOk, dhbExchangedOk, dhbOpenedOk }
+  };
+}
+
+export function selectNextAccountsForDynamicQueue({
+  accounts = [],
+  runningIds = new Set(),
+  pausedIds = new Set(),
+  proxyGroups = [],
+  settings = {},
+  vnDate = '',
+  pendingMainMailSweep = false
+}) {
+  const globalMaxPerIp = Math.max(1, Math.min(MAX_ACCOUNTS_PER_IP, Number(settings.maxAccountsPerIp) || MAX_ACCOUNTS_PER_IP));
+  const globalCap = Number(settings.maxConcurrentTabs) > 0 ? Number(settings.maxConcurrentTabs) : Infinity;
+  const groupsById = new Map(proxyGroups.map((g) => [g.id, g]));
+
+  const activeIds = new Set([...runningIds, ...pausedIds]);
+  const onlineByGroup = new Map();
+  let totalOnline = 0;
+
+  for (const acc of accounts) {
+    if (!activeIds.has(acc.id)) continue;
+    totalOnline++;
+    const pid = groupsById.has(acc.proxyGroupId) ? acc.proxyGroupId : 'direct';
+    onlineByGroup.set(pid, (onlineByGroup.get(pid) || 0) + 1);
+  }
+
+  const remainingTodayCount = accounts.filter(
+    (a) => a.enabled && a.dailyProgress?.farmDoneDate !== vnDate
+  ).length;
+
+  const eligibleIdle = accounts.filter((a) => a.enabled && !activeIds.has(a.id));
+  const seenCandidate = new Set();
+  const orderedCandidates = [];
+
+  // 1. MAIN accounts missing charName & not done today first
+  for (const acc of eligibleIdle) {
+    if (acc.role === 'MAIN' && !acc.charName && acc.dailyProgress?.farmDoneDate !== vnDate) {
+      seenCandidate.add(acc.id);
+      orderedCandidates.push({ account: acc, mailSweepOnly: false });
+    }
+  }
+  // 2. Accounts that still need to complete daily farm today
+  for (const acc of eligibleIdle) {
+    if (seenCandidate.has(acc.id)) continue;
+    if (acc.dailyProgress?.farmDoneDate !== vnDate) {
+      seenCandidate.add(acc.id);
+      orderedCandidates.push({ account: acc, mailSweepOnly: false });
+    }
+  }
+  // 3. Pending MAIN mail sweep if requested (after Clones finish & send mail)
+  if (pendingMainMailSweep) {
+    for (const acc of eligibleIdle) {
+      if (seenCandidate.has(acc.id)) continue;
+      if (acc.role === 'MAIN') {
+        seenCandidate.add(acc.id);
+        orderedCandidates.push({ account: acc, mailSweepOnly: true });
+      }
+    }
+  }
+
+  const toStart = [];
+  for (const item of orderedCandidates) {
+    if (totalOnline >= globalCap) break;
+    const pid = groupsById.has(item.account.proxyGroupId) ? item.account.proxyGroupId : 'direct';
+    const group = groupsById.get(pid) || { id: pid, maxOnline: globalMaxPerIp };
+    const groupCap = Math.max(1, Math.min(globalMaxPerIp, Number(group.maxOnline) || globalMaxPerIp, MAX_ACCOUNTS_PER_IP));
+    const curGroupCount = onlineByGroup.get(pid) || 0;
+    if (curGroupCount >= groupCap) continue;
+
+    toStart.push(item);
+    totalOnline++;
+    onlineByGroup.set(pid, curGroupCount + 1);
+  }
+
+  return { toStart, remainingTodayCount };
+}
+
+export function selectBossHkWavePlan({
+  accounts = [],
+  runningAccounts = [],
+  pausedIds = new Set(),
+  proxyGroups = [],
+  settings = {},
+  bossWindow = { active: false, slotId: '' },
+  vnDate = ''
+}) {
+  const groupsById = new Map(proxyGroups.map((g) => [g.id, g]));
+  const enabledAccounts = accounts.filter((a) => a.enabled);
+  const activeGroupIds = new Set(
+    enabledAccounts.map((a) => (groupsById.has(a.proxyGroupId) ? a.proxyGroupId : 'direct'))
+  );
+  const activeGroupCount = activeGroupIds.size;
+
+  const modeSetting = settings?.bossHkMode || 'AUTO';
+  const effectiveMode = modeSetting === 'AUTO'
+    ? (activeGroupCount > 1 ? 'ALL_GROUPS_BURST' : 'RELAY_WAVE')
+    : (['RELAY_WAVE', 'ALL_GROUPS_BURST'].includes(modeSetting) ? modeSetting : 'RELAY_WAVE');
+
+  const baseMaxTabs = Number(settings?.maxConcurrentTabs || 0);
+  const burstMaxTabs = Math.max(8, Number(settings?.bossHkBurstMaxTabs || 16));
+  const globalBossCap = effectiveMode === 'ALL_GROUPS_BURST'
+    ? Math.max(baseMaxTabs || MAX_ACCOUNTS_PER_IP, burstMaxTabs)
+    : (baseMaxTabs > 0 ? baseMaxTabs : MAX_ACCOUNTS_PER_IP);
+
+  const targetSlotId = normalizeSlotId(bossWindow?.slotId || '');
+  const hasClearedSlot = (acc) => {
+    if (!targetSlotId) return false;
+    if (acc.dailyProgress?.bossHkKillsDate !== vnDate) return false;
+    const list = acc.dailyProgress?.bossHkSlotsDone || [];
+    return list.some((s) => normalizeSlotId(s) === targetSlotId);
+  };
+  const killsToday = (acc) => (
+    acc.dailyProgress?.bossHkKillsDate === vnDate
+      ? (Number(acc.dailyProgress?.bossHkKillsToday) || 0)
+      : 0
+  );
+
+  let doneCount = 0;
+  let pendingCount = 0;
+  for (const acc of enabledAccounts) {
+    if (hasClearedSlot(acc)) doneCount++;
+    else pendingCount++;
+  }
+
+  const runningIds = new Set(runningAccounts.map((a) => a.id));
+  const activeIds = new Set([...runningIds, ...pausedIds]);
+
+  // Sort pending idle accounts by fewest kills today (fair rotation across all 4 slots), keeping original order on ties
+  const pendingIdle = enabledAccounts
+    .map((acc, idx) => ({ acc, idx }))
+    .filter(({ acc }) => !activeIds.has(acc.id) && !hasClearedSlot(acc))
+    .sort((a, b) => {
+      const kDiff = killsToday(a.acc) - killsToday(b.acc);
+      return kDiff !== 0 ? kDiff : a.idx - b.idx;
+    })
+    .map((x) => x.acc);
+
+  const pendingGroupsNeedSlot = new Set(
+    pendingIdle.map((a) => (groupsById.has(a.proxyGroupId) ? a.proxyGroupId : 'direct'))
+  );
+
+  const totalCurrentOnline = runningAccounts.length + accounts.filter((a) => !runningIds.has(a.id) && pausedIds.has(a.id)).length;
+  const globalNeedSlots = pendingIdle.length > 0 && totalCurrentOnline >= globalBossCap;
+
+  const toStop = [];
+  if (pendingIdle.length > 0) {
+    for (const rAcc of runningAccounts) {
+      if (pausedIds.has(rAcc.id)) continue;
+      if (!hasClearedSlot(rAcc)) continue;
+      const pid = groupsById.has(rAcc.proxyGroupId) ? rAcc.proxyGroupId : 'direct';
+      if (pendingGroupsNeedSlot.has(pid) || globalNeedSlots) {
+        toStop.push(rAcc);
+      }
+    }
+  }
+
+  const stopIds = new Set(toStop.map((a) => a.id));
+  const simulatedOnline = [];
+  for (const acc of accounts) {
+    if (stopIds.has(acc.id)) continue;
+    if (runningIds.has(acc.id) || pausedIds.has(acc.id)) {
+      simulatedOnline.push(acc);
+    }
+  }
+
+  const toStart = [];
+  for (const acc of pendingIdle) {
+    if (simulatedOnline.length >= globalBossCap) break;
+    const guard = canStartAccountOnIp({
+      targetAccount: acc,
+      runningAccounts: simulatedOnline,
+      proxyGroups,
+      settings
+    });
+    if (!guard.allowed) continue;
+    toStart.push(acc);
+    simulatedOnline.push(acc);
+  }
+
+  return {
+    effectiveMode,
+    globalBossCap,
+    doneCount,
+    pendingCount,
+    totalEnabled: enabledAccounts.length,
+    toStop,
+    toStart
+  };
+}

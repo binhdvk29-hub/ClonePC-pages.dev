@@ -9,8 +9,15 @@
   },
   "scripts": {
     "start": "node src/main.js",
+    "build": "node build/build-app.mjs",
+    "package:share": "node build/package-share.mjs",
+    "release": "node build/publish-release.mjs",
     "test": "node --test tests/*.test.js",
-    "check": "node -e \"import('fs').then(async fs=>{const {execFileSync}=await import('child_process');const walk=(d)=>fs.readdirSync(d,{withFileTypes:true}).flatMap(e=>e.isDirectory()?walk(d+'/'+e.name):(e.name.endsWith('.js')?[d+'/'+e.name]:[]));for(const f of walk('src').concat(walk('tests')))execFileSync(process.execPath,['--check',f],{stdio:'inherit'});console.log('All JS files passed syntax check');})\""
+    "check": "node -e \"import('fs').then(async fs=>{const {execFileSync}=await import('child_process');const walk=(d)=>fs.existsSync(d)?fs.readdirSync(d,{withFileTypes:true}).flatMap(e=>e.isDirectory()?walk(d+'/'+e.name):(e.name.endsWith('.js')||e.name.endsWith('.mjs')?[d+'/'+e.name]:[])):[];for(const f of walk('src').concat(walk('tests')).concat(walk('build')))execFileSync(process.execPath,['--check',f],{stdio:'inherit'});console.log('All JS/MJS files passed syntax check');})\""
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/binhdvk29-hub/ClonePC-pages.dev"
   },
   "keywords": [
     "volamidle",

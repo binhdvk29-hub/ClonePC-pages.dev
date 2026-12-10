@@ -80,6 +80,45 @@ export function buildPreloadScript({
     }
   };
 
+  // 3b. Capture live game state broadcast (vlm: 'st') immediately for charName, KNB, and Gold
+  try {
+    window.__pcGameState = null;
+    window.__pcCharName = '';
+    var lastStateEmitAt = 0;
+    var lastEmitGold = null;
+    var lastEmitKnb = null;
+    window.addEventListener('message', function (e) {
+      try {
+        var d = e && e.data;
+        if (!d || typeof d !== 'object' || e.source !== window) return;
+        if (d.vlm === 'st' && d.st && typeof d.st === 'object') {
+          window.__pcGameState = d.st;
+          var nm = String(d.st.ten || d.st.name || '').trim();
+          if (nm && nm.toLowerCase() !== 'võ lâm idle' && nm !== window.__pcCharName) {
+            window.__pcCharName = nm;
+            emitToHost('charName', nm);
+          }
+          var curKnb = typeof d.st.knb === 'number' ? d.st.knb : null;
+          var curGold = typeof d.st.luong === 'number' ? d.st.luong : null;
+          var changedCur = (curKnb !== lastEmitKnb || curGold !== lastEmitGold);
+          var now = Date.now();
+          if ((changedCur && now - lastStateEmitAt >= 400) || (now - lastStateEmitAt >= 2000)) {
+            lastStateEmitAt = now;
+            lastEmitKnb = curKnb;
+            lastEmitGold = curGold;
+            emitToHost('gameState', {
+              ten: nm || window.__pcCharName || '',
+              knb: curKnb,
+              knbk: typeof d.st.knbk === 'number' ? d.st.knbk : null,
+              luong: curGold,
+              cap: typeof d.st.cap === 'number' ? d.st.cap : null
+            });
+          }
+        }
+      } catch (eSt) {}
+    });
+  } catch (eMsg) {}
+
   // 4. Keep page logically visible in headless browser
   try {
     Object.defineProperty(document, 'hidden', { configurable: true, get: function () { return false; } });
@@ -149,7 +188,8 @@ export function buildPreloadScript({
     window.__pcOrigRaf = origRaf;
   } catch (eRaf) {}
 
-  // 6. Optional light canvas paint optimization for ultra-low CPU
+  // 6. Optional light canvas paint optimization for ultra-low CPU & RAM
+  // Preserves fillText/strokeText (used by enemy/player observer) and minimap <= 240px (used by Tower Orbit)
   if (${disableCanvasRender ? 'true' : 'false'}) {
     try {
       var origGetCtx = HTMLCanvasElement.prototype.getContext;
@@ -160,6 +200,11 @@ export function buildPreloadScript({
           try {
             Object.defineProperty(ctx, 'shadowBlur', { configurable: true, get: function () { return 0; }, set: function () {} });
             ctx.imageSmoothingEnabled = false;
+            var cv = ctx.canvas;
+            if (cv && (cv.width > 240 || cv.height > 240)) {
+              ctx.drawImage = function () {};
+              ctx.putImageData = function () {};
+            }
           } catch (eProp) {}
         }
         return ctx;

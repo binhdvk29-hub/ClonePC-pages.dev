@@ -1,17 +1,43 @@
 /**
  * Automation helpers for Clone -> Main resource funneling via In-Game Mail (`Y0("mail")`).
- * Uses real DOM selectors verified against volam-free-idle-main/src/client/online/auth-chat-and-market-03.js:
- *  - #netBtn -> #netTabs [data-nt="mail"]
- *  - #nmTo, #nmGold, #nmNote, #nmInv [data-uid], #nmSend, confirmation modal button "Gửi"
+ * Transfers ONLY Unbound KNB (`Kim Nguyên Bảo không khóa`) and unlocked matching items.
+ * Real DOM selectors verified against volamidle.pages.dev v1041:
+ *  - #u20mail (or #netBtn) -> #netTabs [data-nt="mail"]
+ *  - Unbound KNB display: #knbTop ("222k 🔒1700") and .ml-have ("có 2000 KNB")
+ *  - Mail form: #nmTo, #nmGold, #nmNote, #nmGdOn (must stay UNCHECKED), #nmInv [data-uid], #nmSend
  *  - Main claim: #nmAll ("Nhận tất cả")
  */
 
 const DEFAULT_CATEGORIES = ['vlmt', 'ttk', 'rngua', 'hkmp', 'hk', 'bk', 'dophotim'];
 
 /**
- * Classifies an item DOM node's display text/HTML into transfer funnel categories.
+ * Parses unbound KNB text such as "222k 🔒1700", "1.5M 🔒500", "12.5 vạn 🔒99", "0 🔒1698", "3500".
+ * Locked KNB after `🔒` is strictly ignored.
  */
-export function matchTransferCategory(rawText, rawClassName = '', categories = DEFAULT_CATEGORIES) {
+export function parseUnboundKnbText(rawText) {
+  const left = String(rawText || '').split('🔒')[0].trim();
+  if (!left) return 0;
+  const m = left.match(/([\d.,]+)\s*(v[ạa]n|[kmb])?/i);
+  if (!m) return 0;
+  const numStr = m[1];
+  const unit = (m[2] || '').toLowerCase();
+  let val = 0;
+  if (unit) {
+    val = parseFloat(numStr.replace(/,/g, '.')) || 0;
+    if (unit === 'k') val *= 1e3;
+    else if (unit === 'm') val *= 1e6;
+    else if (unit === 'b') val *= 1e9;
+    else val *= 1e4; // vạn
+  } else {
+    val = parseInt(numStr.replace(/[.,]/g, ''), 10) || 0;
+  }
+  return Math.max(0, Math.floor(val));
+}
+
+/**
+ * Classifies an item display text / image path / CSS class into transfer funnel categories.
+ */
+export function matchTransferCategory(rawText, rawClassName = '', categories = DEFAULT_CATEGORIES, rawImgSrc = '') {
   const cats = new Set((categories || DEFAULT_CATEGORIES).map((c) => String(c).toLowerCase()));
   if (cats.has('all')) return 'all';
 
@@ -20,24 +46,30 @@ export function matchTransferCategory(rawText, rawClassName = '', categories = D
     .replace(/[\u0300-\u036f]/g, '')
     .replace(/đ/g, 'd');
   const cls = String(rawClassName || '').toLowerCase();
+  const img = String(rawImgSrc || '').toLowerCase();
 
-  if (cats.has('vlmt') && (txt.includes('vo lam mat tich') || /\bvlmt\b/.test(txt))) return 'vlmt';
-  if (cats.has('ttk') && (txt.includes('tay tuy kinh') || /\bttk\b/.test(txt))) return 'ttk';
-  if (cats.has('rngua') && (txt.includes('ruong ngua') || txt.includes('ruong chien ma') || txt.includes('tuong ma'))) return 'rngua';
+  if (cats.has('vlmt') && (txt.includes('vo lam mat tich') || /\bvlmt\b/.test(txt) || /\/vlmt\./i.test(img))) return 'vlmt';
+  if (cats.has('ttk') && (txt.includes('tay tuy kinh') || /\bttk\b/.test(txt) || /\/ttk\./i.test(img))) return 'ttk';
+  if (cats.has('rngua') && (txt.includes('ruong ngua') || txt.includes('ruong chien ma') || txt.includes('tuong ma') || /rngua|horse/i.test(img))) return 'rngua';
   if (cats.has('hkmp') && (txt.includes('hoang kim mon phai') || /\bhkmp\b/.test(txt) || cls.includes('hkmp'))) return 'hkmp';
-  if (cats.has('hk') && (txt.includes('hoang kim') || cls.includes('r-hk') || cls.includes('rar-gold'))) return 'hk';
-  if (cats.has('bk') && (txt.includes('bach kim') || cls.includes('r-bk') || cls.includes('platina'))) return 'bk';
-  if (cats.has('dophotim') && (txt.includes('do pho') || txt.includes('huyen tinh') || txt.includes('thuy tinh') || txt.includes('tinh hong bao thach'))) return 'dophotim';
+  if (cats.has('hk') && (txt.includes('hoang kim') || cls.includes('r-hk') || cls.includes('rar-gold') || /\br4\b/.test(cls))) return 'hk';
+  if (cats.has('bk') && (txt.includes('bach kim') || cls.includes('r-bk') || cls.includes('platina') || /\br5\b/.test(cls))) return 'bk';
+  if (cats.has('dophotim') && (
+    txt.includes('do pho') || txt.includes('huyen tinh') || txt.includes('thuy tinh') ||
+    txt.includes('tinh hong bao thach') || txt.includes('bao thach') ||
+    /\/(thbt|dtbk|dp|ht|ttsp)\./i.test(img) || /\/mt\d+\./i.test(img)
+  )) return 'dophotim';
   return null;
 }
 
 /**
- * Builds an in-page script to send Gold and up to 10 matching unlocked items per Mail batch from Clone -> Main.
+ * Builds an in-page script to send Unbound KNB and up to 10 matching unlocked items per Mail batch from Clone -> Main.
+ * Strictly verifies post-send balance/inventory reduction before reporting success.
  */
 export function buildCloneSendMailScript({
   targetMainCharName,
-  keepGold = 500000,
-  sendGoldThreshold = 1000000,
+  keepKnb = 0,
+  sendKnbThreshold = 1000,
   categories = DEFAULT_CATEGORIES,
   note = 'Auto PC'
 }) {
@@ -47,27 +79,110 @@ export function buildCloneSendMailScript({
   function noAccent(s) {
     return String(s || '').toLowerCase().normalize('NFD').replace(/[\\u0300-\\u036f]/g, '').replace(/đ/g, 'd').trim();
   }
+  function parseUnboundKnb(raw) {
+    var left = String(raw || '').split('🔒')[0].trim();
+    if (!left) return 0;
+    var m = left.match(/([\\d.,]+)\\s*(v[ạa]n|[kmb])?/i);
+    if (!m) return 0;
+    var numStr = m[1];
+    var unit = (m[2] || '').toLowerCase();
+    var val = 0;
+    if (unit) {
+      val = parseFloat(numStr.replace(/,/g, '.')) || 0;
+      if (unit === 'k') val *= 1e3;
+      else if (unit === 'm') val *= 1e6;
+      else if (unit === 'b') val *= 1e9;
+      else val *= 1e4;
+    } else {
+      val = parseInt(numStr.replace(/[.,]/g, ''), 10) || 0;
+    }
+    return Math.max(0, Math.floor(val));
+  }
+  function setInputVal(el, val) {
+    if (!el) return;
+    try {
+      var proto = window.HTMLInputElement && window.HTMLInputElement.prototype;
+      var desc = proto ? Object.getOwnPropertyDescriptor(proto, 'value') : null;
+      if (desc && desc.set) desc.set.call(el, val);
+      else el.value = val;
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+      el.dispatchEvent(new Event('change', { bubbles: true }));
+    } catch (e) { el.value = val; }
+  }
+  function isVis(el) {
+    if (!el) return false;
+    try {
+      var cur = el;
+      while (cur && cur !== document.body && cur !== document.documentElement) {
+        if (cur.hidden) return false;
+        if (cur.classList && cur.classList.contains('hidden')) return false;
+        var st = window.getComputedStyle ? getComputedStyle(cur) : null;
+        if (st && (st.display === 'none' || st.visibility === 'hidden' || Number(st.opacity) === 0)) return false;
+        cur = cur.parentElement;
+      }
+      return !!(el.offsetWidth || el.offsetHeight || (el.getClientRects && el.getClientRects().length));
+    } catch (e) {
+      return !!(el.offsetWidth || el.offsetHeight);
+    }
+  }
   function isLockedEl(el) {
     var html = el.innerHTML || '';
     var txt = el.textContent || '';
     return txt.indexOf('🔒') >= 0 || html.indexOf('lock') >= 0 || el.dataset.lock === '1';
   }
-  function matchCat(el, cats) {
+  function matchCat(labelText, imgSrc, clsRaw, cats) {
     if (!cats || !cats.length) return null;
     if (cats.indexOf('all') >= 0) return 'all';
-    var txt = noAccent(el.textContent || '');
-    var cls = String(el.className || '').toLowerCase();
+    var txt = noAccent(labelText || '');
+    var cls = String(clsRaw || '').toLowerCase();
+    var img = String(imgSrc || '').toLowerCase();
     for (var i = 0; i < cats.length; i++) {
       var c = String(cats[i]).toLowerCase();
-      if (c === 'vlmt' && (txt.indexOf('vo lam mat tich') >= 0 || /\\bvlmt\\b/.test(txt))) return 'vlmt';
-      if (c === 'ttk' && (txt.indexOf('tay tuy kinh') >= 0 || /\\bttk\\b/.test(txt))) return 'ttk';
-      if (c === 'rngua' && (txt.indexOf('ruong ngua') >= 0 || txt.indexOf('chien ma') >= 0)) return 'rngua';
-      if (c === 'hkmp' && (txt.indexOf('hoang kim mon phai') >= 0 || /\\bhkmp\\b/.test(txt))) return 'hkmp';
-      if (c === 'hk' && (txt.indexOf('hoang kim') >= 0 || cls.indexOf('gold') >= 0)) return 'hk';
-      if (c === 'bk' && (txt.indexOf('bach kim') >= 0 || cls.indexOf('plat') >= 0)) return 'bk';
-      if (c === 'dophotim' && (txt.indexOf('do pho') >= 0 || txt.indexOf('huyen tinh') >= 0 || txt.indexOf('thuy tinh') >= 0 || txt.indexOf('bao thach') >= 0)) return 'dophotim';
+      if (c === 'vlmt' && (txt.indexOf('vo lam mat tich') >= 0 || /\\bvlmt\\b/.test(txt) || /\\/vlmt\\./i.test(img))) return 'vlmt';
+      if (c === 'ttk' && (txt.indexOf('tay tuy kinh') >= 0 || /\\bttk\\b/.test(txt) || /\\/ttk\\./i.test(img))) return 'ttk';
+      if (c === 'rngua' && (txt.indexOf('ruong ngua') >= 0 || txt.indexOf('chien ma') >= 0 || /rngua|horse/i.test(img))) return 'rngua';
+      if (c === 'hkmp' && (txt.indexOf('hoang kim mon phai') >= 0 || /\\bhkmp\\b/.test(txt) || cls.indexOf('hkmp') >= 0)) return 'hkmp';
+      if (c === 'hk' && (txt.indexOf('hoang kim') >= 0 || cls.indexOf('gold') >= 0 || cls.indexOf('r-hk') >= 0 || /\\br4\\b/.test(cls))) return 'hk';
+      if (c === 'bk' && (txt.indexOf('bach kim') >= 0 || cls.indexOf('plat') >= 0 || cls.indexOf('r-bk') >= 0 || /\\br5\\b/.test(cls))) return 'bk';
+      if (c === 'dophotim' && (
+        txt.indexOf('do pho') >= 0 || txt.indexOf('huyen tinh') >= 0 || txt.indexOf('thuy tinh') >= 0 || txt.indexOf('bao thach') >= 0 ||
+        /\\/(thbt|dtbk|dp|ht)\\./i.test(img) || /\\/mt\\d+\\./i.test(img)
+      )) return 'dophotim';
     }
     return null;
+  }
+  function readMailUnboundKnb() {
+    if (window.__pcGameState && typeof window.__pcGameState.knb === 'number' && isFinite(window.__pcGameState.knb)) {
+      return Math.max(0, Math.floor(window.__pcGameState.knb));
+    }
+    var haveEl = document.querySelector('#modal .ml-have, .ml-have');
+    if (haveEl) {
+      return parseUnboundKnb(haveEl.textContent || '');
+    }
+    var knbEl = document.getElementById('knbTop');
+    if (knbEl) return parseUnboundKnb(knbEl.textContent || '');
+    var topEl = document.getElementById('top');
+    if (topEl) {
+      var mTop = (topEl.innerText || '').match(/([\\d.,]+\\s*(?:v[ạa]n|[kmb])?)\\s*🔒/i);
+      if (mTop) return parseUnboundKnb(mTop[1]);
+    }
+    return 0;
+  }
+  function readDomHaveKnb() {
+    var haveEl = document.querySelector('#modal .ml-have, .ml-have');
+    if (haveEl) return parseUnboundKnb(haveEl.textContent || '');
+    return null;
+  }
+  function readMailError() {
+    var els = document.querySelectorAll('#toast, .toast, #nmMsg, #nmErr, .err, .msg-err, #modal .err, #modal .warn');
+    for (var i = 0; i < els.length; i++) {
+      if (!isVis(els[i])) continue;
+      var t = String(els[i].textContent || '').replace(/\\s+/g, ' ').trim();
+      if (t && /lỗi|không|cần|thiếu|thẻ giao dịch|tối thiểu|chưa|quá|tự gửi|sai/i.test(t)) {
+        return t.slice(0, 160);
+      }
+    }
+    return '';
   }
   function closeModals() {
     var btns = document.querySelectorAll('#mClose, .mclose, [data-close-modal], .modal .close');
@@ -80,12 +195,12 @@ export function buildCloneSendMailScript({
   var target = ${JSON.stringify(String(targetMainCharName || '').trim())};
   if (!target) return { ok: false, error: 'Chưa cấu hình tên nhân vật Chính nhận Thư' };
 
-  var netBtn = document.getElementById('netBtn');
-  if (!netBtn) return { ok: false, error: 'Chưa vào game (#netBtn không tồn tại)' };
-  netBtn.click();
+  var onlineBtn = document.getElementById('u20mail') || document.getElementById('netBtn');
+  if (!onlineBtn) return { ok: false, error: 'Chưa vào game (#u20mail/#netBtn không tồn tại)' };
+  onlineBtn.click();
   await sleep(750);
 
-  var mailTab = document.querySelector('#netTabs [data-nt="mail"]');
+  var mailTab = document.querySelector('#netTabs [data-nt="mail"], [data-nt="mail"]');
   if (mailTab) {
     mailTab.click();
     await sleep(900);
@@ -95,76 +210,154 @@ export function buildCloneSendMailScript({
   var nmGold = document.getElementById('nmGold');
   var nmNote = document.getElementById('nmNote');
   var nmSend = document.getElementById('nmSend');
+  var nmGdOn = document.getElementById('nmGdOn');
   if (!nmTo || !nmSend) {
     closeModals();
     return { ok: false, error: 'Không mở được khung gửi Thư (#nmTo/#nmSend thiếu)' };
   }
 
-  // Parse current gold from HUD/body text
-  var curGold = 0;
-  try {
-    var hudText = (document.getElementById('hud') || document.body).innerText || '';
-    var mg = hudText.match(/B[ạa]c[:\\s]*([\\d.,]+)\\s*([KMB])?/i);
-    if (mg) {
-      var v = parseFloat(mg[1].replace(/,/g, '')) || 0;
-      var u = (mg[2] || '').toUpperCase();
-      if (u === 'K') v *= 1e3; else if (u === 'M') v *= 1e6; else if (u === 'B') v *= 1e9;
-      curGold = Math.floor(v);
-    }
-  } catch (eG) {}
-
-  var keepG = ${Math.max(0, Number(keepGold) || 0)};
-  var thresholdG = ${Math.max(0, Number(sendGoldThreshold) || 0)};
-  var goldToSend = 0;
-  if (curGold > Math.max(keepG, thresholdG)) {
-    goldToSend = curGold - keepG;
+  // Ensure COD checkbox is UNCHECKED so Main receives free with 0% tax
+  if (nmGdOn && nmGdOn.checked) {
+    try { nmGdOn.click(); } catch (eGd) { nmGdOn.checked = false; }
+    await sleep(80);
   }
 
+  var knbBefore = readMailUnboundKnb();
+  var domHaveBefore = readDomHaveKnb();
+  if (domHaveBefore !== null && domHaveBefore < knbBefore) knbBefore = domHaveBefore;
+
+  var keepK = ${Math.max(0, Number(keepKnb) || 0)};
+  var thresholdK = ${Math.max(0, Number(sendKnbThreshold) || 0)};
+  var knbToSend = 0;
+  if (knbBefore > Math.max(keepK, thresholdK)) {
+    knbToSend = knbBefore - keepK;
+  }
+
+  // Inspect #nmInv [data-uid] items using selection summary box + tooltip + image/class hints
   var cats = ${safeCats};
+  var nmInv = document.getElementById('nmInv');
+  var selBox = document.getElementById('nmSel') || (nmInv ? nmInv.nextElementSibling : null);
+  function getSelText() {
+    return selBox ? String(selBox.textContent || '').replace(/\\s+/g, ' ').trim() : '';
+  }
+  function getTipText() {
+    var tip = document.querySelector('#tip, .tip, .tooltip');
+    return (tip && isVis(tip)) ? String(tip.textContent || '').replace(/\\s+/g, ' ').trim() : '';
+  }
+
   var invNodes = Array.prototype.slice.call(document.querySelectorAll('#nmInv [data-uid]'));
+  var invCountBefore = invNodes.length;
   var selected = [];
+
   for (var i = 0; i < invNodes.length && selected.length < 10; i++) {
     var node = invNodes[i];
     if (isLockedEl(node)) continue;
-    if (matchCat(node, cats)) {
+    var imgEl = node.querySelector('img');
+    var imgSrc = imgEl ? (imgEl.getAttribute('src') || '') : '';
+    var titleTxt = node.getAttribute('title') || '';
+    var beforeSel = getSelText();
+
+    // Click to preview selection label in selBox/tooltip
+    node.click();
+    await sleep(70);
+    var afterSel = getSelText();
+    var addedLabel = titleTxt || getTipText();
+    if (afterSel && afterSel !== beforeSel && afterSel.indexOf('Chưa chọn món nào') < 0) {
+      if (beforeSel.indexOf('Chưa chọn món nào') >= 0 || !beforeSel) {
+        addedLabel = afterSel;
+      } else if (afterSel.length > beforeSel.length) {
+        addedLabel = afterSel.slice(beforeSel.length).replace(/^[,·\\s]+/, '').trim();
+      }
+    }
+    var combinedLabel = [addedLabel, node.textContent || ''].join(' ').trim();
+    if (matchCat(combinedLabel, imgSrc, node.className, cats)) {
+      selected.push({ uid: node.dataset.uid, label: (addedLabel || imgSrc || node.dataset.uid).slice(0, 60) });
+    } else {
+      // Deselect non-matching item
       node.click();
-      selected.push({ uid: node.dataset.uid, label: (node.textContent || '').trim().slice(0, 48) });
-      await sleep(80);
+      await sleep(50);
     }
   }
 
-  if (goldToSend <= 0 && selected.length === 0) {
+  if (knbToSend <= 0 && selected.length === 0) {
     closeModals();
-    return { ok: true, skipped: true, reason: 'Không có Bạc dư hoặc vật phẩm cần dồn', sentGold: 0, sentItems: 0 };
+    return {
+      ok: true,
+      skipped: true,
+      reason: 'Không có KNB không khóa dư hoặc vật phẩm cần dồn',
+      sentKnb: 0,
+      sentItems: 0,
+      knbAfter: knbBefore
+    };
   }
 
-  nmTo.value = target;
-  if (nmGold) nmGold.value = goldToSend > 0 ? String(goldToSend) : '';
-  if (nmNote) nmNote.value = ${JSON.stringify(String(note || 'Auto PC'))};
+  setInputVal(nmTo, target);
+  if (nmGold) setInputVal(nmGold, knbToSend > 0 ? String(knbToSend) : '');
+  if (nmNote) setInputVal(nmNote, ${JSON.stringify(String(note || 'Auto PC'))});
+  await sleep(100);
   nmSend.click();
-  await sleep(650);
+  await sleep(500);
 
-  // If items were selected, game pops X1 confirmation modal with button "Gửi"
-  if (selected.length > 0) {
+  // ALWAYS check for confirmation modal (both for KNB-only and item transfers)
+  var cfBtn = document.querySelector('#cfY, #cfOk, #x1Ok, #mOk');
+  if (cfBtn && isVis(cfBtn) && !cfBtn.disabled) {
+    cfBtn.click();
+  } else {
     var modalBtns = document.querySelectorAll('button, .btn');
     for (var b = 0; b < modalBtns.length; b++) {
-      var bt = (modalBtns[b].textContent || '').trim();
-      if (modalBtns[b] !== nmSend && (bt === 'Gửi' || bt === 'Xác nhận' || bt === 'Đồng ý')) {
+      var bt = (modalBtns[b].textContent || '').replace(/\\s+/g, ' ').trim();
+      if (modalBtns[b] !== nmSend && isVis(modalBtns[b]) && !modalBtns[b].disabled &&
+          /^(gửi|gửi thư|xác nhận|đồng ý|ok)$/i.test(bt)) {
         modalBtns[b].click();
-        await sleep(900);
         break;
       }
     }
-  } else {
-    await sleep(900);
+  }
+
+  // Strictly verify post-send balance/inventory reduction up to 3.2s
+  var knbNow = knbBefore;
+  var invCountNow = invCountBefore;
+  var errMsg = '';
+  var formCleared = false;
+  var waitDeadline = Date.now() + 3200;
+  while (Date.now() < waitDeadline) {
+    await sleep(250);
+    var curStateKnb = readMailUnboundKnb();
+    var curDomKnb = readDomHaveKnb();
+    knbNow = (curDomKnb !== null && curDomKnb < curStateKnb) ? curDomKnb : curStateKnb;
+    invCountNow = document.querySelectorAll('#nmInv [data-uid]').length;
+    formCleared = (nmGold && nmGold.value === '') || (nmTo && nmTo.value === '');
+    errMsg = readMailError();
+    if (errMsg || (knbToSend > 0 && knbNow < knbBefore) || (selected.length > 0 && invCountNow < invCountBefore)) {
+      break;
+    }
+  }
+
+  var actualSentKnb = knbToSend > 0 ? Math.max(0, knbBefore - knbNow) : 0;
+  var actualSentItems = selected.length > 0 ? Math.max(0, Math.min(selected.length, invCountBefore - invCountNow)) : 0;
+  if (actualSentItems === 0 && selected.length > 0 && formCleared && !errMsg && (knbToSend === 0 || actualSentKnb > 0)) {
+    actualSentItems = selected.length;
   }
 
   closeModals();
+
+  if (actualSentKnb === 0 && actualSentItems === 0) {
+    return {
+      ok: false,
+      skipped: false,
+      error: errMsg || 'Gửi thư không thành công (KNB & vật phẩm không giảm — kiểm tra Thẻ Giao Dịch hoặc tên nhân vật nhận)',
+      sentKnb: 0,
+      sentItems: 0,
+      knbAfter: knbNow
+    };
+  }
+
   return {
     ok: true,
     skipped: false,
-    sentGold: goldToSend,
-    sentItems: selected.length,
+    sentKnb: actualSentKnb,
+    sentItems: actualSentItems,
+    knbAfter: knbNow,
     items: selected
   };
 })();
@@ -183,12 +376,12 @@ export function buildMainClaimMailScript() {
     try { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); } catch (e2) {}
   }
 
-  var netBtn = document.getElementById('netBtn');
-  if (!netBtn) return { ok: false, error: 'Chưa vào game (#netBtn thiếu)' };
-  netBtn.click();
+  var onlineBtn = document.getElementById('u20mail') || document.getElementById('netBtn');
+  if (!onlineBtn) return { ok: false, error: 'Chưa vào game (#u20mail/#netBtn thiếu)' };
+  onlineBtn.click();
   await sleep(750);
 
-  var mailTab = document.querySelector('#netTabs [data-nt="mail"]');
+  var mailTab = document.querySelector('#netTabs [data-nt="mail"], [data-nt="mail"]');
   if (mailTab) {
     mailTab.click();
     await sleep(900);

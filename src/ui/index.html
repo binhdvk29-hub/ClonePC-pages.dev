@@ -4,6 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Clone PC pages.dev — Siêu Ứng Dụng Treo Clone & Dồn Tài Nguyên</title>
+  <link rel="icon" type="image/x-icon" href="/favicon.ico" />
   <style>
     :root {
       --bg: #0b101b;
@@ -159,17 +160,22 @@
   <header>
     <div class="brand">
       <h1>Clone PC pages.dev</h1>
-      <span>Headless CDP • Tốc độ 1.0x • Max 8 acc/IP</span>
+      <span id="buildBadge">Headless CDP • Tốc độ 1.0x • Max 8 acc/IP</span>
     </div>
     <div class="actions">
-      <button class="success" id="btnStartAll">▶ Chạy Tất Cả (Theo Ca ≤8/IP)</button>
+      <button class="success" id="btnStartAll">▶ Chạy Tất Cả (Cuốn chiếu ≤8/IP)</button>
       <button class="danger" id="btnStopAll">■ Dừng Tất Cả</button>
+      <button class="success" id="btnCompactPreset" title="Áp dụng cấu hình Farm Gọn (DT + Phó Bản + Mua KNB không khóa + Train/Đổi/Mở Đại Hồng Bao + Boss HK + Dồn Thư) cho tất cả acc và bật Cuốn chiếu">⚡ Preset Farm Gọn KNB</button>
+      <button id="btnResetDailyQueue" title="Đặt lại trạng thái Đã xong ngày để chạy lại vòng hàng chờ">🔄 Reset Hàng Chờ Ngày</button>
       <button class="info" id="btnClaimAll">📬 Nick Chính Nhận Thư</button>
       <button class="primary" id="btnAddAcc">+ Thêm Tài Khoản</button>
       <button id="btnBulkImport">☰ Nhập Hàng Loạt</button>
       <button id="btnClonePreset">⚙ Preset Toàn Bộ Clone</button>
       <button id="btnProxyMgr">🌐 Proxy / IP</button>
       <button id="btnSettings">🛠 Cài Đặt PC</button>
+      <button id="btnFreeRam" title="Ép giải phóng RAM tất cả tab đang chạy ngay lập tức">🧹 Dọn RAM</button>
+      <button id="btnUpdateApp" title="Cập nhật bản build mới nhất trực tiếp trong App">🔄 Cập nhật App</button>
+      <button class="danger" id="btnExitApp" title="Lưu phiên, tắt toàn bộ trình duyệt ảo & thoát hẳn ứng dụng để giải phóng 100% RAM">⏻ Thoát App</button>
     </div>
   </header>
 
@@ -200,7 +206,7 @@
               <th>Bạc / KNB</th>
               <th>Tiến độ Auto</th>
               <th>Đã dồn về Main</th>
-              <th>RAM</th>
+              <th>JS Heap</th>
               <th>Thao tác</th>
             </tr>
           </thead>
@@ -227,6 +233,7 @@
     <div class="dlg-body" id="dlgAccBody"></div>
     <div class="dlg-foot">
       <button onclick="document.getElementById('dlgAccount').close()">Hủy</button>
+      <button class="info" id="btnSaveAutoAllTabs" title="Lưu &amp; áp dụng tùy chọn Auto này cho toàn bộ tài khoản (cả Chính &amp; Clone + mọi tab đang chạy)">💾 Lưu Auto cho TẤT CẢ Tab</button>
       <button class="primary" id="btnSaveAccount">Lưu cấu hình</button>
     </div>
   </dialog>
@@ -299,13 +306,45 @@
         <div class="field"><label>Độ trễ mở tab nối tiếp (ms)</label><input type="number" id="setStagger" min="1000" max="30000" /></div>
         <div class="field"><label>Tự làm mới RAM sau (phút)</label><input type="number" id="setReload" min="30" max="1440" /></div>
         <div class="field"><label>Thời lượng mỗi Ca xoay (phút)</label><input type="number" id="setShiftMin" min="10" max="720" /></div>
+        <div class="field"><label>Giới hạn V8 Heap mỗi tab (MB, 64-512)</label><input type="number" id="setV8Heap" min="64" max="512" /></div>
+        <div class="field"><label>Ngưỡng tự dọn/reload RAM tab (MB, 80-1024)</label><input type="number" id="setTabHeapLimit" min="80" max="1024" /></div>
+        <div class="field"><label>Số tab chạy đồng thời tối đa (0 = theo nhóm IP)</label><input type="number" id="setMaxTabs" min="0" max="64" /></div>
+        <div class="field"><label>Chế độ Điều phối Hàng chờ</label>
+          <select id="setSchedulerMode">
+            <option value="DYNAMIC_QUEUE">Cuốn chiếu từng acc xong là out</option>
+            <option value="FIXED_SHIFT">Xoay ca cứng theo phút</option>
+          </select>
+        </div>
+        <div class="field"><label>Giới hạn phút tối đa/acc khi Farm Gọn (15-720)</label><input type="number" id="setMaxAccMin" min="15" max="720" /></div>
+        <div class="field"><label>Chế độ đánh Boss Hoàng Kim</label>
+          <select id="setBossHkMode">
+            <option value="AUTO">Tự động (1 IP: Tiếp sức / Nhiều Proxy: Bung full)</option>
+            <option value="RELAY_WAVE">Phương án A: Tiếp sức 2 đợt (1 IP)</option>
+            <option value="ALL_GROUPS_BURST">Phương án B: Bung song song mọi nhóm IP</option>
+          </select>
+        </div>
+        <div class="field"><label>Vào chờ Boss HK trước (phút, 1-10)</label><input type="number" id="setBossHkPrep" min="1" max="10" /></div>
+        <div class="field"><label>Tối đa phút/đợt tiếp sức Boss HK (2-20)</label><input type="number" id="setBossHkMaxFight" min="2" max="20" /></div>
+        <div class="field"><label>Số tab tối đa khi bung Boss HK đa Proxy (8-64)</label><input type="number" id="setBossHkBurstTabs" min="8" max="64" /></div>
       </div>
       <div class="checks">
         <label class="chk"><input type="checkbox" id="setHeadless" /> Chạy ẩn siêu nhẹ (Headless)</label>
+        <label class="chk"><input type="checkbox" id="setPreferShell" /> Ưu tiên lõi chrome-headless-shell (giảm ~30–40% RAM)</label>
+        <label class="chk"><input type="checkbox" id="setLowRam" /> Chế độ Siêu tiết kiệm RAM (máy ≤ 16GB)</label>
         <label class="chk"><input type="checkbox" id="setBlockAssets" /> Chặn Ảnh &amp; Âm thanh tiết kiệm RAM</label>
         <label class="chk"><input type="checkbox" id="setLightCanvas" /> Giảm hiệu ứng Canvas (Ultra-light)</label>
         <label class="chk"><input type="checkbox" id="setShiftOn" /> Bật tự Xoay ca khi &gt; 8 acc/IP</label>
         <label class="chk"><input type="checkbox" id="setShiftEarly" /> Đổi ca sớm khi xong Dã Tẩu &amp; đã dồn Thư</label>
+        <label class="chk"><input type="checkbox" id="setMainYield" /> Tài khoản Main cũng tự out nhường slot khi xong</label>
+        <label class="chk"><input type="checkbox" id="setBossHkOn" /> Tự động ưu tiên Boss Hoàng Kim (12:00, 15:30, 19:30, 22:00)</label>
+      </div>
+      <hr class="sep" />
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;background:var(--panel-2);padding:10px 12px;border-radius:8px;border:1px solid var(--border);">
+        <div>
+          <div style="font-weight:700;">Lõi trình duyệt chạy nền (Headless Engine)</div>
+          <div class="muted" id="engineStatusText">Đang kiểm tra...</div>
+        </div>
+        <button type="button" class="info" id="btnInstallShell">⚡ Tải &amp; Cài chrome-headless-shell</button>
       </div>
     </div>
     <div class="dlg-foot">
@@ -313,6 +352,11 @@
       <button class="primary" id="btnSaveSettings">Lưu cài đặt</button>
     </div>
   </dialog>
+
+  <div id="updateOverlay" style="display:none;position:fixed;inset:0;background:rgba(11,16,27,0.88);z-index:9999;align-items:center;justify-content:center;flex-direction:column;gap:12px;text-align:center;padding:24px;">
+    <div style="font-size:20px;font-weight:700;color:var(--accent);">🔄 Đang cập nhật &amp; khởi động lại ứng dụng...</div>
+    <div id="updateOverlayMsg" class="muted" style="font-size:13px;max-width:460px;">Đang lưu phiên đăng nhập, thay thế mã nguồn mới và tự động kết nối lại. Vui lòng đợi vài giây...</div>
+  </div>
 
   <script type="module" src="/app.js"></script>
 </body>

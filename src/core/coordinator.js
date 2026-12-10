@@ -1,10 +1,23 @@
 import EventEmitter from 'node:events';
-import { BrowserPoolManager } from '../cdp/browser-pool.js';
+import os from 'node:os';
+import { execFile } from 'node:child_process';
+import { BrowserPoolManager, findBrowserExecutable, isHeadlessShellPath } from '../cdp/browser-pool.js';
+import { getHeadlessShellMeta, installChromeHeadlessShell } from '../cdp/browser-installer.js';
 import { buildPreloadScript } from '../inject/stealth-loop.js';
-import { buildLoginAndProbeScript, buildCleanLogoutScript } from '../inject/login-step.js';
+import { buildLoginAndProbeScript, buildCleanLogoutScript, buildScanCharNameScript } from '../inject/login-step.js';
 import { buildAutoPilotInjectScript, buildPushAutoConfigScript, SCRIPT_VER } from '../inject/autopilot-core.js';
 import { buildCloneSendMailScript, buildMainClaimMailScript } from '../inject/transfer-mail-market.js';
-import { buildShiftPlan, canStartAccountOnIp } from './shift-scheduler.js';
+import { compactFarmPreset } from '../config/store.js';
+import {
+  buildShiftPlan,
+  canStartAccountOnIp,
+  evaluateAccountFarmDone,
+  getBossHkWindow,
+  getVnClock,
+  normalizeSlotId,
+  selectBossHkWavePlan,
+  selectNextAccountsForDynamicQueue
+} from './shift-scheduler.js';
 
 export class Coordinator extends EventEmitter {
   constructor(store) {
@@ -12,9 +25,13 @@ export class Coordinator extends EventEmitter {
     this.store = store;
     this.pool = new BrowserPoolManager({
       profilesDir: store.profilesDir,
+      dataDir: store.dataDir,
       settingsGetter: () => store.getSettings(),
       maxTabsPerBrowser: 8
     });
+
+    this._cachedPoolMem = { totalPrivateMb: 0, totalWorkingSetMb: 0, processCount: 0 };
+    this._installingShell = false;
 
     // Runtime state per accountId
     this.workers = new Map();
@@ -22,9 +39,15 @@ export class Coordinator extends EventEmitter {
     this.shiftState = new Map();
     this.logs = [];
     this.schedulerRunning = false;
+    this.pendingMainMailSweep = false;
+    this._lastBossSlotId = '';
+    this._lastBossMode = '';
     this._tickTimer = null;
     this._snapshotTimer = null;
+    this._memTimer = null;
     this._loginQueue = Promise.resolve();
+    this._launchGen = 0;
+    this._visibleProcs = new Set();
     this._tabCounter = 0;
   }
 
@@ -67,7 +90,17 @@ export class Coordinator extends EventEmitter {
         lastTransferAt: null,
         lastAutoPushAt: 0,
         lastReloadAt: null,
+        lastGcAt: Date.now(),
+        loadingSince: null,
+        lastStuckReloadAt: 0,
+        overHeapStrikes: 0,
         autoInstalled: false,
+        launchGen: 0,
+        mailSweepOnly: false,
+        finishingOut: false,
+        bossSlotStartedAt: 0,
+        bossSlotTrackedId: '',
+        dhbDoneSeenAt: 0,
         page: null,
         closePage: null,
         tabIndex: 0
@@ -100,13 +133,33 @@ export class Coordinator extends EventEmitter {
     return next;
   }
 
-  _resolveTargetMainCharName(cloneAcc) {
-    if (cloneAcc.transferConfig?.targetMainCharName) {
-      return cloneAcc.transferConfig.targetMainCharName;
+  _normCharName(s) {
+    return String(s || '')
+      .trim()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/[đĐ]/g, 'd')
+      .toLowerCase()
+      .replace(/\s+/g, ' ');
+  }
+
+  _resolveTargetMainCharName(acc) {
+    if (!acc) return '';
+    if (acc.role === 'MAIN') {
+      const target = String(acc.transferConfig?.targetMainCharName || '').trim();
+      if (!target) return '';
+      const selfName = acc.charName || this.workers.get(acc.id)?.charName || '';
+      if (selfName && this._normCharName(target) === this._normCharName(selfName)) {
+        return '';
+      }
+      return target;
+    }
+    if (acc.transferConfig?.targetMainCharName) {
+      return acc.transferConfig.targetMainCharName;
     }
     const accounts = this.store.listAccounts();
-    if (cloneAcc.mainAccountId) {
-      const m = accounts.find((a) => a.id === cloneAcc.mainAccountId);
+    if (acc.mainAccountId) {
+      const m = accounts.find((a) => a.id === acc.mainAccountId);
       if (m) return m.charName || this.workers.get(m.id)?.charName || '';
     }
     const firstMain = accounts.find((a) => a.role === 'MAIN');
@@ -114,7 +167,7 @@ export class Coordinator extends EventEmitter {
     return '';
   }
 
-  async startAccount(accountId, { bypassStagger = false } = {}) {
+  async startAccount(accountId, { bypassStagger = false, maxTabsOverride = null, mailSweepOnly = false } = {}) {
     const acc = this.store.getAccount(accountId);
     if (!acc) throw new Error('Không tìm thấy tài khoản');
 
@@ -137,15 +190,78 @@ export class Coordinator extends EventEmitter {
       throw new Error(guard.reason);
     }
 
+    const maxTabs = maxTabsOverride !== null
+      ? Number(maxTabsOverride)
+      : Number(this.store.getSettings().maxConcurrentTabs || 0);
+    if (maxTabs > 0) {
+      const activeOthers = this.getRunningAccountsList().filter((a) => a.id !== accountId);
+      if (activeOthers.length >= maxTabs) {
+        const msg = `Đã đạt giới hạn tiết kiệm RAM (${maxTabs} tab đồng thời). Tăng trong Cài Đặt PC nếu muốn.`;
+        rt.status = 'ERROR';
+        rt.error = msg;
+        this._log(accountId, msg, 'warn');
+        this._emitState();
+        throw new Error(msg);
+      }
+    }
+
+    this._ensureLoops();
+
+    const globalGen = this._launchGen;
+    const accGen = (rt.launchGen || 0) + 1;
+    rt.launchGen = accGen;
+    rt.status = 'STARTING';
+    rt.phase = 'QUEUED';
+    rt.error = '';
+    rt.finishingOut = false;
+    rt.mailSweepOnly = Boolean(mailSweepOnly);
+    rt.dhbDoneSeenAt = 0;
+    rt.bossSlotStartedAt = 0;
+    rt.bossSlotTrackedId = '';
+    this._emitState();
+
     const launchFn = async () => {
       const freshAcc = this.store.getAccount(accountId);
       if (!freshAcc) return;
       const runtime = this._getRuntime(accountId);
-      runtime.status = 'STARTING';
+      if (this._launchGen !== globalGen || runtime.launchGen !== accGen || runtime.status !== 'STARTING') {
+        return;
+      }
+
+      const reGuard = canStartAccountOnIp({
+        targetAccount: freshAcc,
+        runningAccounts: this.getRunningAccountsList().filter((a) => a.id !== accountId),
+        proxyGroups: this.store.listProxyGroups(),
+        settings: this.store.getSettings()
+      });
+      if (!reGuard.allowed) {
+        runtime.status = 'STOPPED';
+        runtime.phase = 'OFFLINE';
+        this._emitState();
+        return;
+      }
+      if (maxTabs > 0) {
+        const activeOthersNow = this.getRunningAccountsList().filter((a) => a.id !== accountId);
+        if (activeOthersNow.length >= maxTabs) {
+          runtime.status = 'STOPPED';
+          runtime.phase = 'OFFLINE';
+          this._emitState();
+          return;
+        }
+      }
+
+      if (runtime.closePage) {
+        try { await runtime.closePage(); } catch {}
+        runtime.page = null;
+        runtime.closePage = null;
+      }
+
       runtime.phase = 'LAUNCHING_TAB';
       runtime.error = '';
       runtime.startedAt = Date.now();
       runtime.lastReloadAt = Date.now();
+      runtime.loadingSince = Date.now();
+      runtime.lastStuckReloadAt = 0;
       runtime.autoInstalled = false;
       runtime.tabIndex = this._tabCounter++;
       this._emitState();
@@ -170,6 +286,11 @@ export class Coordinator extends EventEmitter {
           blockHeavyAssets: settings.blockHeavyAssets !== false,
           onBridgeMessage: (raw) => this._handlePageBridge(accountId, raw)
         });
+
+        if (this._launchGen !== globalGen || runtime.launchGen !== accGen || runtime.status !== 'STARTING') {
+          await closePage().catch(() => {});
+          return;
+        }
 
         runtime.page = page;
         runtime.closePage = closePage;
@@ -203,6 +324,7 @@ export class Coordinator extends EventEmitter {
 
   async stopAccount(accountId, { gracefulLogout = false } = {}) {
     const rt = this._getRuntime(accountId);
+    rt.launchGen = (rt.launchGen || 0) + 1;
     if (rt.page) {
       try {
         const snap = await rt.page.evaluate('window.__pcSnapshotStorage ? window.__pcSnapshotStorage() : null');
@@ -235,12 +357,31 @@ export class Coordinator extends EventEmitter {
     if (!acc) throw new Error('Không tìm thấy tài khoản');
     const rt = this._getRuntime(accountId);
 
-    // Save snapshot & pause headless session first so server does not kick for dual-session!
+    const wasRunning = Boolean(rt.page && ['LOGGING_IN', 'RUNNING', 'TRANSFERRING'].includes(rt.status));
+    let cookies = [];
+    let sessionStorageSnapshot = null;
+
+    // Immediately pause polling/watchdog before tearing down the headless CDP page
+    rt.status = 'PAUSED_VISIBLE';
+    rt.phase = 'VISIBLE_INSPECT';
+    rt.error = '';
+
+    // Capture live cookies & sessionStorage before pausing headless so visible window enters straight into game!
     if (rt.page) {
+      try {
+        const cRes = await rt.page.send('Network.getAllCookies').catch(() => null);
+        if (Array.isArray(cRes?.cookies)) cookies = cRes.cookies;
+      } catch {}
+      try {
+        sessionStorageSnapshot = await rt.page.evaluate(
+          '(function(){var o={};try{for(var i=0;i<sessionStorage.length;i++){var k=sessionStorage.key(i);if(k)o[k]=sessionStorage.getItem(k);}}catch(e){}return o;})()'
+        ).catch(() => null);
+      } catch {}
       await this.stopAccount(accountId, { gracefulLogout: false });
     }
     rt.status = 'PAUSED_VISIBLE';
     rt.phase = 'VISIBLE_INSPECT';
+    rt.error = '';
     this._emitState();
 
     const settings = this.store.getSettings();
@@ -251,18 +392,141 @@ export class Coordinator extends EventEmitter {
       accountId,
       gameUrl: settings.gameUrl,
       proxyGroup,
-      sessionSnapshot: snap
+      sessionSnapshot: snap,
+      sessionStorageSnapshot,
+      cookies,
+      credentials: {
+        username: acc.username,
+        password: acc.password,
+        charName: acc.charName
+      },
+      onLog: (msg, level) => this._log(accountId, msg, level)
     });
-    this._log(accountId, 'Đã mở cửa sổ hiển thị (đã tạm dừng headless tránh đá sess_ok)');
+    this._visibleProcs.add(proc);
+    this._log(accountId, 'Đã mở cửa sổ hiển thị & tự đồng bộ phiên vào thẳng game (tạm dừng headless tránh đá sess_ok)');
 
     proc.once('exit', () => {
+      this._visibleProcs.delete(proc);
       if (rt.status === 'PAUSED_VISIBLE') {
         rt.status = 'STOPPED';
         rt.phase = 'OFFLINE';
-        this._log(accountId, 'Cửa sổ hiển thị đã đóng');
-        this._emitState();
+        if (wasRunning) {
+          this._log(accountId, 'Cửa sổ hiển thị đã đóng -> tự động chạy lại chế độ ẩn (Headless)');
+          this._emitState();
+          setTimeout(() => {
+            this.startAccount(accountId, { bypassStagger: true }).catch(() => {});
+          }, 1000);
+        } else {
+          this._log(accountId, 'Cửa sổ hiển thị đã đóng');
+          this._emitState();
+        }
       }
     });
+  }
+
+  _onCharNameDetected(accountId, rawName) {
+    const name = String(rawName || '').trim();
+    if (!name || name.toLowerCase() === 'võ lâm idle') return false;
+    const acc = this.store.getAccount(accountId);
+    if (!acc) return false;
+    const rt = this._getRuntime(accountId);
+    const isNew = acc.charName !== name;
+    rt.charName = name;
+    if (isNew) {
+      acc.charName = name;
+      this.store.upsertAccount(acc);
+    }
+    if (acc.role === 'MAIN') {
+      this.syncMainCharNameToClones(acc.id, name, isNew);
+    }
+    this._emitState();
+    return true;
+  }
+
+  syncMainCharNameToClones(mainAccId, charName, forceLog = false) {
+    const name = String(charName || '').trim();
+    if (!name || name.toLowerCase() === 'võ lâm idle') return 0;
+    const accounts = this.store.listAccounts();
+    const firstMain = accounts.find((a) => a.role === 'MAIN');
+    const isPrimaryMain = firstMain?.id === mainAccId;
+    let syncedCount = 0;
+    for (const acc of accounts) {
+      if (acc.role !== 'CLONE') continue;
+      const linked = acc.mainAccountId === mainAccId || (isPrimaryMain && !acc.mainAccountId);
+      if (!linked) continue;
+      if (acc.transferConfig?.targetMainCharName !== name) {
+        this.store.upsertAccount({
+          id: acc.id,
+          transferConfig: { ...acc.transferConfig, targetMainCharName: name }
+        });
+        syncedCount++;
+      }
+    }
+    if (forceLog || syncedCount > 0) {
+      this._log(
+        mainAccId,
+        `👑 Đã xác định tên Nick Chính (Main): [${name}]${syncedCount > 0 ? ` — tự đồng bộ dồn Thư cho ${syncedCount} Clone` : ''}`,
+        'success'
+      );
+      this._emitState();
+    }
+    return syncedCount;
+  }
+
+  async scanMainCharName(accountId) {
+    const acc = this.store.getAccount(accountId);
+    if (!acc) throw new Error('Không tìm thấy tài khoản');
+    const rt = this._getRuntime(accountId);
+
+    if (rt.page && rt.status === 'RUNNING') {
+      const res = await rt.page.evaluate(buildScanCharNameScript()).catch(() => null);
+      if (res?.charName) {
+        this._onCharNameDetected(accountId, res.charName);
+        return { charName: res.charName, source: res.source };
+      }
+      return { charName: acc.charName || rt.charName || '', pending: false };
+    }
+
+    if (rt.status === 'STOPPED' || rt.status === 'ERROR') {
+      const guard = canStartAccountOnIp({
+        targetAccount: acc,
+        runningAccounts: this.getRunningAccountsList(),
+        proxyGroups: this.store.listProxyGroups(),
+        settings: this.store.getSettings()
+      });
+      if (!guard.allowed) {
+        const msg = `IP đang đầy (${guard.reason}) — hãy dừng 1 Clone hoặc Đổi Ca để Nick Chính đăng nhập & tự quét tên nhân vật.`;
+        this._log(accountId, msg, 'warn');
+        return { charName: acc.charName || '', blocked: true, reason: guard.reason };
+      }
+
+      this._log(accountId, '🔍 Bắt đầu đăng nhập nhanh Nick Chính để quét tên nhân vật...');
+      await this.startAccount(accountId, { bypassStagger: true });
+
+      (async () => {
+        for (let i = 0; i < 14; i++) {
+          await new Promise((r) => setTimeout(r, 2000));
+          const curAcc = this.store.getAccount(accountId);
+          const curRt = this.workers.get(accountId);
+          if (!curAcc || !curRt || curRt.status === 'STOPPED' || curRt.status === 'ERROR') break;
+          if (curRt.charName && curAcc.charName) {
+            if (curAcc.role === 'MAIN') this.syncMainCharNameToClones(accountId, curAcc.charName);
+            break;
+          }
+          if (curRt.page && curRt.status === 'RUNNING') {
+            const scanRes = await curRt.page.evaluate(buildScanCharNameScript()).catch(() => null);
+            if (scanRes?.charName) {
+              this._onCharNameDetected(accountId, scanRes.charName);
+              break;
+            }
+          }
+        }
+      })().catch(() => {});
+
+      return { started: true, charName: acc.charName || '' };
+    }
+
+    return { pending: true, charName: acc.charName || rt.charName || '' };
   }
 
   _handlePageBridge(accountId, rawPayload) {
@@ -272,9 +536,22 @@ export class Coordinator extends EventEmitter {
     rt.lastSeenAt = Date.now();
     if (msg.type === 'gameLog') {
       this._log(accountId, msg.data);
+    } else if (msg.type === 'charName') {
+      this._onCharNameDetected(accountId, msg.data);
+    } else if (msg.type === 'gameState' && msg.data && typeof msg.data === 'object') {
+      if (typeof msg.data.luong === 'number' && msg.data.luong > 0) rt.gold = Math.round(msg.data.luong);
+      if (typeof msg.data.knb === 'number' && msg.data.knb >= 0) rt.knb = Math.round(msg.data.knb);
+      if (msg.data.ten) this._onCharNameDetected(accountId, msg.data.ten);
     } else if (msg.type === 'telemetry' && msg.data && typeof msg.data === 'object') {
       rt.telemetry = msg.data;
       if (msg.data.actionStatus) rt.actionStatus = msg.data.actionStatus;
+      if (Number(msg.data.dhbDone || 0) >= 1 && !rt.dhbDoneSeenAt) {
+        rt.dhbDoneSeenAt = Date.now();
+      }
+      if (msg.data.bossHkClearedSlot) {
+        const { vnDate } = getVnClock();
+        this.store.markAccountBossSlotDone(accountId, msg.data.bossHkClearedSlot, vnDate);
+      }
     }
     this._emitState();
   }
@@ -294,17 +571,30 @@ export class Coordinator extends EventEmitter {
 
       rt.lastSeenAt = Date.now();
       rt.phase = probe.phase || rt.phase;
-      if (probe.charName && probe.charName !== acc.charName) {
-        acc.charName = probe.charName;
-        this.store.upsertAccount(acc);
+      if (probe.phase !== 'IN_GAME' && probe.action) {
+        rt.actionStatus = probe.action;
       }
-      if (probe.charName) rt.charName = probe.charName;
+      if (probe.loginError) {
+        rt.error = probe.loginError;
+      }
+      if (probe.charName) {
+        this._onCharNameDetected(accountId, probe.charName);
+      }
       if (typeof probe.gold === 'number' && probe.gold > 0) rt.gold = probe.gold;
       if (typeof probe.knb === 'number' && probe.knb >= 0) rt.knb = probe.knb;
       if (probe.mapName) rt.mapName = probe.mapName;
 
       if (probe.phase === 'IN_GAME') {
         rt.status = 'RUNNING';
+        rt.loadingSince = null;
+        if (!probe.loginError) rt.error = '';
+
+        if (acc.role === 'MAIN' && !acc.charName && !rt.charName) {
+          const scanRes = await rt.page.evaluate(buildScanCharNameScript()).catch(() => null);
+          if (scanRes?.charName) {
+            this._onCharNameDetected(accountId, scanRes.charName);
+          }
+        }
 
         // Inject or push AutoPilot core
         const verOk = probe.autoState !== null && probe.autoState !== undefined;
@@ -324,26 +614,78 @@ export class Coordinator extends EventEmitter {
           rt.lastAutoPushAt = Date.now();
         }
 
-        // Check periodic Clone -> Main resource funnel
-        if (acc.role === 'CLONE' && acc.transferConfig?.enabled) {
+        // Check periodic Clone -> Main (or Main forwarding) resource funnel (only after tab has settled >= 30s)
+        const canSendPeriodic = acc.role === 'CLONE' || (acc.role === 'MAIN' && Boolean(this._resolveTargetMainCharName(acc)));
+        if (
+          canSendPeriodic &&
+          acc.transferConfig?.enabled &&
+          !rt.transferInProgress &&
+          rt.startedAt &&
+          Date.now() - rt.startedAt >= 30_000
+        ) {
           const intervalMs = Math.max(10, Number(acc.transferConfig.intervalMinutes) || 60) * 60_000;
           const due = !rt.lastTransferAt || (Date.now() - rt.lastTransferAt >= intervalMs);
           if (due) {
-            await this.runTransferForClone(accountId);
+            await this.runTransferForAccount(accountId);
           }
+        }
+      } else {
+        if (rt.status === 'RUNNING') {
+          rt.status = 'LOGGING_IN';
+          rt.autoInstalled = false;
+        }
+        if (probe.phase === 'LOADING') {
+          if (!rt.loadingSince) rt.loadingSince = Date.now();
+          if (
+            Date.now() - rt.loadingSince >= 45_000 &&
+            Date.now() - (rt.lastStuckReloadAt || 0) >= 45_000
+          ) {
+            rt.lastStuckReloadAt = Date.now();
+            rt.loadingSince = Date.now();
+            rt.autoInstalled = false;
+            await rt.page.send('Page.reload', { ignoreCache: false }).catch(() => {});
+            this._log(accountId, '🔄 Tab kẹt màn hình LOADING > 45s -> tự tải lại để khôi phục đăng nhập', 'warn');
+          }
+        } else {
+          rt.loadingSince = null;
         }
       }
 
-      // Periodic memory metrics & soft reload (chống tràn RAM khi treo nhiều ngày)
+      // Periodic memory metrics, GC & per-tab RAM guard
       const metrics = await rt.page.send('Performance.getMetrics').catch(() => null);
       if (metrics?.metrics) {
         const heap = metrics.metrics.find((m) => m.name === 'JSHeapUsedSize');
         if (heap) rt.heapMb = Math.round((heap.value / (1024 * 1024)) * 10) / 10;
       }
 
-      const reloadIntervalMs = (this.store.getSettings().softReloadMinutes || 240) * 60_000;
-      if (rt.lastReloadAt && Date.now() - rt.lastReloadAt >= reloadIntervalMs) {
+      const settings = this.store.getSettings();
+      if (Date.now() - (rt.lastGcAt || 0) >= 300_000) {
+        await this.reclaimTabMemory(accountId, { level: 'moderate' });
+      }
+
+      const heapLimit = Number(settings.tabHeapLimitMb || 140);
+      let didReload = false;
+      if (heapLimit > 0 && rt.heapMb > heapLimit) {
+        rt.overHeapStrikes = (rt.overHeapStrikes || 0) + 1;
+        await this.reclaimTabMemory(accountId, { level: 'critical' });
+        if (rt.heapMb > heapLimit && rt.overHeapStrikes >= 2) {
+          rt.lastReloadAt = Date.now();
+          rt.overHeapStrikes = 0;
+          const snap = await rt.page.evaluate('window.__pcSnapshotStorage ? window.__pcSnapshotStorage() : null').catch(() => null);
+          if (snap) this.store.saveSessionSnapshot(accountId, snap);
+          rt.autoInstalled = false;
+          await rt.page.send('Page.reload', { ignoreCache: false }).catch(() => {});
+          didReload = true;
+          this._log(accountId, `⚠️ Tab vượt ngưỡng ${heapLimit}MB -> đã tự làm mới giải phóng RAM`, 'warn');
+        }
+      } else {
+        rt.overHeapStrikes = 0;
+      }
+
+      const reloadIntervalMs = (settings.softReloadMinutes || 120) * 60_000;
+      if (!didReload && rt.lastReloadAt && Date.now() - rt.lastReloadAt >= reloadIntervalMs) {
         rt.lastReloadAt = Date.now();
+        rt.overHeapStrikes = 0;
         const snap = await rt.page.evaluate('window.__pcSnapshotStorage ? window.__pcSnapshotStorage() : null').catch(() => null);
         if (snap) this.store.saveSessionSnapshot(accountId, snap);
         rt.autoInstalled = false;
@@ -352,55 +694,116 @@ export class Coordinator extends EventEmitter {
         this._log(accountId, 'Soft-reload định kỳ để giải phóng RAM');
       }
     } catch (err) {
-      rt.error = err.message;
+      if (rt.status !== 'PAUSED_VISIBLE' && rt.status !== 'STOPPED') {
+        rt.error = err.message;
+      }
     }
   }
 
   async runTransferForClone(cloneId) {
-    const clone = this.store.getAccount(cloneId);
-    const rt = this._getRuntime(cloneId);
-    if (!clone || clone.role !== 'CLONE' || !rt.page || rt.status !== 'RUNNING') {
-      return { ok: false, error: 'Clone chưa sẵn sàng trong game' };
+    return this.runTransferForAccount(cloneId);
+  }
+
+  async runTransferForAccount(accountId) {
+    const acc = this.store.getAccount(accountId);
+    const rt = this._getRuntime(accountId);
+    if (!acc || !rt.page || rt.status !== 'RUNNING') {
+      return { ok: false, error: 'Tài khoản chưa sẵn sàng trong game' };
     }
 
-    const targetChar = this._resolveTargetMainCharName(clone);
-    if (!targetChar) {
+    if (rt.transferInProgress) {
+      return { ok: false, error: 'Đang thực hiện dồn thư trên tab này...' };
+    }
+
+    const isMain = acc.role === 'MAIN';
+    const targetChar = this._resolveTargetMainCharName(acc);
+    if (!isMain && !targetChar) {
       return { ok: false, error: 'Chưa xác định được tên nhân vật Chính (Main) nhận Thư' };
     }
 
+    rt.transferInProgress = true;
     rt.status = 'TRANSFERRING';
     this._emitState();
     try {
-      let totalGold = 0;
+      let claimed = 0;
+      if (isMain) {
+        try {
+          const claimRes = await rt.page.evaluate(buildMainClaimMailScript());
+          claimed = Number(claimRes?.claimed || 0);
+          if (claimed > 0) {
+            this._log(accountId, `📬 Nick Chính đã nhận ${claimed} thư tài nguyên từ Clone!`, 'success');
+          }
+        } catch {}
+        await new Promise((r) => setTimeout(r, 800));
+        if (!targetChar) {
+          rt.lastTransferAt = Date.now();
+          return {
+            ok: true,
+            claimed,
+            sentKnb: 0,
+            sentItems: 0,
+            note: 'Main chỉ nhận thư (chưa điền tên nhân vật gửi đi)'
+          };
+        }
+      }
+
+      let totalKnb = 0;
       let totalItems = 0;
       let batches = 0;
+      let lastRes = null;
+      const intervalMs = Math.max(10, Number(acc.transferConfig?.intervalMinutes) || 60) * 60_000;
       // Up to 5 batches per cycle (50 items max/cycle so tab isn't stuck long)
       while (batches < 5) {
         const res = await rt.page.evaluate(buildCloneSendMailScript({
           targetMainCharName: targetChar,
-          keepGold: clone.transferConfig?.keepGold ?? 500000,
-          sendGoldThreshold: clone.transferConfig?.sendGoldThreshold ?? 1000000,
-          categories: clone.transferConfig?.categories,
-          note: `PC Funnel - ${clone.username}`
+          keepKnb: acc.transferConfig?.keepKnb ?? 0,
+          sendKnbThreshold: acc.transferConfig?.sendKnbThreshold ?? 1000,
+          categories: acc.transferConfig?.categories,
+          note: `PC Funnel - ${acc.username}`
         }));
+        lastRes = res;
         if (!res || !res.ok || res.skipped) break;
-        totalGold += Number(res.sentGold || 0);
+        if (typeof res.knbAfter === 'number' && res.knbAfter >= 0) {
+          rt.knb = res.knbAfter;
+        }
+        totalKnb += Number(res.sentKnb || 0);
         totalItems += Number(res.sentItems || 0);
         batches++;
         if (res.sentItems < 10) break;
         await new Promise((r) => setTimeout(r, 800));
       }
 
-      rt.lastTransferAt = Date.now();
-      if (totalGold > 0 || totalItems > 0) {
-        this.store.recordTransferStats(cloneId, { gold: totalGold, items: totalItems });
-        this._log(cloneId, `📦 Đã gửi Thư về [${targetChar}]: ${totalGold.toLocaleString('vi-VN')} Bạc + ${totalItems} vật phẩm`, 'success');
-        await this.claimAllOnMains();
-      } else {
-        this._log(cloneId, 'Kiểm tra dồn tài nguyên: chưa đủ ngưỡng Bạc / không có đồ cần gửi');
+      if (lastRes && !lastRes.ok && totalKnb === 0 && totalItems === 0) {
+        // Back off 5 minutes on real send failure instead of spamming or recording phantom stats
+        rt.lastTransferAt = Date.now() - Math.max(0, intervalMs - 300_000);
+        this._log(accountId, `⚠️ Dồn Thư thất bại: ${lastRes.error || 'không rõ nguyên nhân'}`, 'warn');
+        return { ok: false, error: lastRes.error || 'Gửi thư thất bại' };
       }
-      return { ok: true, sentGold: totalGold, sentItems: totalItems };
+
+      rt.lastTransferAt = Date.now();
+      if (totalKnb > 0 || totalItems > 0) {
+        this.store.recordTransferStats(accountId, { knb: totalKnb, items: totalItems });
+        if (isMain) {
+          this._log(accountId, `📦 Nick Chính đã dồn Thư đi [${targetChar}]: ${totalKnb.toLocaleString('vi-VN')} KNB không khóa + ${totalItems} vật phẩm`, 'success');
+        } else {
+          this._log(accountId, `📦 Đã gửi Thư về [${targetChar}]: ${totalKnb.toLocaleString('vi-VN')} KNB không khóa + ${totalItems} vật phẩm`, 'success');
+          const hasRunningMain = this.store.listAccounts().some((a) => {
+            if (a.role !== 'MAIN') return false;
+            const mRt = this.workers.get(a.id);
+            return Boolean(mRt && mRt.page && mRt.status === 'RUNNING');
+          });
+          if (hasRunningMain) {
+            await this.claimAllOnMains();
+          } else {
+            this.pendingMainMailSweep = true;
+          }
+        }
+      } else {
+        this._log(accountId, 'Kiểm tra dồn tài nguyên: chưa đủ ngưỡng KNB không khóa / không có đồ cần gửi');
+      }
+      return { ok: true, claimed, sentKnb: totalKnb, sentItems: totalItems };
     } finally {
+      rt.transferInProgress = false;
       if (rt.status === 'TRANSFERRING') rt.status = 'RUNNING';
       this._emitState();
     }
@@ -438,25 +841,38 @@ export class Coordinator extends EventEmitter {
    */
   async startAllWithShiftPlan() {
     this.schedulerRunning = true;
-    const plan = buildShiftPlan(
-      this.store.listAccounts(),
-      this.store.listProxyGroups(),
-      this.store.getSettings()
-    );
-
-    for (const [groupId, gp] of plan.entries()) {
-      if (gp.shifts.length === 0) continue;
-      if (!this.shiftState.has(groupId)) {
-        this.shiftState.set(groupId, { currentShiftIdx: 0, startedAt: Date.now() });
-      }
-      const st = this.shiftState.get(groupId);
-      const activeShift = gp.shifts[st.currentShiftIdx % gp.shifts.length] || [];
-      for (const acc of activeShift) {
-        this.startAccount(acc.id).catch(() => {});
-      }
-    }
     this._ensureLoops();
-    this._log(null, 'Đã khởi động điều phối toàn hệ thống (giới hạn an toàn <= 8 acc/IP)');
+    const settings = this.store.getSettings();
+    if (settings.schedulerMode === 'FIXED_SHIFT') {
+      const plan = buildShiftPlan(
+        this.store.listAccounts(),
+        this.store.listProxyGroups(),
+        settings
+      );
+
+      for (const [groupId, gp] of plan.entries()) {
+        if (gp.shifts.length === 0) continue;
+        if (!this.shiftState.has(groupId)) {
+          this.shiftState.set(groupId, { currentShiftIdx: 0, startedAt: Date.now() });
+        }
+        const st = this.shiftState.get(groupId);
+        const activeShift = gp.shifts[st.currentShiftIdx % gp.shifts.length] || [];
+        const mainsFirst = activeShift.filter((a) => a.role === 'MAIN');
+        const clonesAfter = activeShift.filter((a) => a.role !== 'MAIN');
+        for (const acc of mainsFirst) {
+          this.startAccount(acc.id, { bypassStagger: true }).catch(() => {});
+        }
+        for (const acc of clonesAfter) {
+          this.startAccount(acc.id).catch(() => {});
+        }
+      }
+      this._log(null, 'Đã khởi động điều phối Xoay Ca cố định (giới hạn an toàn <= 8 acc/IP)');
+      this._emitState();
+      return;
+    }
+
+    await this._runSchedulerStep().catch(() => {});
+    this._log(null, 'Đã khởi động điều phối Cuốn Chiếu + Boss HK (giới hạn an toàn <= 8 acc/IP)');
     this._emitState();
   }
 
@@ -503,8 +919,23 @@ export class Coordinator extends EventEmitter {
 
   async stopAll() {
     this.schedulerRunning = false;
+    this._launchGen++;
+    this._loginQueue = Promise.resolve();
     const running = [...this.workers.keys()];
     await Promise.all(running.map((id) => this.stopAccount(id, { gracefulLogout: false })));
+    for (const proc of [...this._visibleProcs]) {
+      try {
+        if (proc && proc.exitCode === null && proc.pid) {
+          if (process.platform === 'win32') {
+            await new Promise((r) => execFile('taskkill', ['/PID', String(proc.pid), '/T', '/F'], { windowsHide: true }, () => r()));
+          } else {
+            try { proc.kill('SIGKILL'); } catch {}
+          }
+        }
+      } catch {}
+    }
+    this._visibleProcs.clear();
+    await this.pool.shutdownAll();
     this._emitState();
   }
 
@@ -512,52 +943,309 @@ export class Coordinator extends EventEmitter {
     if (!this._tickTimer) {
       this._tickTimer = setInterval(() => {
         this._runWatchdogCycle().catch(() => {});
-      }, 6000);
+      }, 2500);
     }
     if (!this._snapshotTimer) {
       this._snapshotTimer = setInterval(() => {
         this._saveAllSnapshots().catch(() => {});
       }, 60_000);
     }
+    if (!this._memTimer) {
+      this._memTimer = setInterval(() => {
+        this.pool.getPoolMemoryStats(false).then((m) => {
+          this._cachedPoolMem = m;
+          this._emitState();
+        }).catch(() => {});
+      }, 12_000);
+    }
   }
 
   async _runWatchdogCycle() {
-    const runningIds = [];
+    if (this._watchdogBusy) return;
+    this._watchdogBusy = true;
+    try {
+      const runningIds = [];
+      for (const [id, rt] of this.workers.entries()) {
+        if (['LOGGING_IN', 'RUNNING'].includes(rt.status)) runningIds.push(id);
+      }
+      await Promise.allSettled(runningIds.map((id) => this._pollWorker(id)));
+
+      if (this.schedulerRunning) {
+        await this._runSchedulerStep().catch(() => {});
+      }
+
+      if (runningIds.length > 0) {
+        this._emitState();
+      }
+    } finally {
+      this._watchdogBusy = false;
+    }
+  }
+
+  _getPausedIdsSet() {
+    const paused = new Set();
     for (const [id, rt] of this.workers.entries()) {
-      if (['LOGGING_IN', 'RUNNING'].includes(rt.status)) runningIds.push(id);
+      if (rt?.status === 'PAUSED_VISIBLE') paused.add(id);
     }
-    for (const id of runningIds) {
-      await this._pollWorker(id);
-    }
+    return paused;
+  }
 
-    // Check timed shift rotation when schedulerRunning is active
+  _hasClearedBossSlot(acc, rt, bossWin, vnDate) {
+    const targetSlotId = normalizeSlotId(bossWin?.slotId || '');
+    if (!targetSlotId) return false;
+    const persistedMatch =
+      acc.dailyProgress?.bossHkKillsDate === vnDate &&
+      (acc.dailyProgress.bossHkSlotsDone || []).some((s) => normalizeSlotId(s) === targetSlotId);
+    const liveMatch = normalizeSlotId(rt?.telemetry?.bossHkClearedSlot || '') === targetSlotId;
+    return persistedMatch || liveMatch;
+  }
+
+  async _runSchedulerStep() {
     const settings = this.store.getSettings();
-    if (this.schedulerRunning && settings.shiftRotationEnabled) {
-      const shiftMs = (settings.shiftDurationMinutes || 90) * 60_000;
-      const plan = buildShiftPlan(this.store.listAccounts(), this.store.listProxyGroups(), settings);
-      for (const [groupId, gp] of plan.entries()) {
-        if (!gp.needsRotation || gp.shifts.length <= 1) continue;
-        const st = this.shiftState.get(groupId);
-        if (!st) continue;
+    const accounts = this.store.listAccounts();
+    const proxyGroups = this.store.listProxyGroups();
+    const vnClock = getVnClock();
+    const bossWin = settings.bossHkSchedulerEnabled !== false
+      ? getBossHkWindow(Date.now(), { prepMinutes: settings.bossHkPrepMinutes || 3, durationMinutes: 20 })
+      : { active: false, phase: 'IDLE', slotId: '' };
 
-        const timeUp = Date.now() - st.startedAt >= shiftMs;
-        let allDailyDone = false;
-        if (settings.autoSwitchWhenDailyDone) {
-          const curBatch = gp.shifts[st.currentShiftIdx % gp.shifts.length] || [];
-          const clonesInBatch = curBatch.filter((a) => a.role === 'CLONE');
-          allDailyDone = clonesInBatch.length > 0 && clonesInBatch.every((c) => {
-            const rt = this.workers.get(c.id);
-            const dt = String(rt?.telemetry?.daTauQuest || '');
-            return rt?.status === 'RUNNING' && dt.includes('(Xong)');
-          });
+    // Branch 1: Boss Hoàng Kim Preemption (Methods A & B)
+    if (bossWin.active) {
+      let pausedIds = this._getPausedIdsSet();
+      let activeNonPaused = this.getRunningAccountsList().filter((a) => !pausedIds.has(a.id));
+      let wavePlan = selectBossHkWavePlan({
+        accounts,
+        runningAccounts: activeNonPaused,
+        pausedIds,
+        proxyGroups,
+        settings,
+        bossWindow: bossWin,
+        vnDate: vnClock.vnDate
+      });
+
+      if (this._lastBossSlotId !== bossWin.slotId || this._lastBossMode !== wavePlan.effectiveMode) {
+        this._lastBossSlotId = bossWin.slotId;
+        this._lastBossMode = wavePlan.effectiveMode;
+        const modeDesc = wavePlan.effectiveMode === 'ALL_GROUPS_BURST'
+          ? 'Phương án B: Bung đa Proxy'
+          : 'Phương án A: Tiếp sức từng đợt 1 IP';
+        this._log(
+          null,
+          `👹 Khung giờ Boss Hoàng Kim ${bossWin.label} (${modeDesc}) — ${wavePlan.doneCount}/${wavePlan.totalEnabled} acc đã xong`
+        );
+      }
+
+      const maxFightMs = Math.max(2, Number(settings.bossHkMaxFightMinutes || 7)) * 60_000;
+      const stopTargetIds = new Set(wavePlan.toStop.map((a) => a.id));
+
+      for (const acc of activeNonPaused) {
+        const rt = this._getRuntime(acc.id);
+        if (rt.bossSlotTrackedId !== bossWin.slotId) {
+          rt.bossSlotTrackedId = bossWin.slotId;
+          rt.bossSlotStartedAt = 0;
         }
-        if (timeUp || allDailyDone) {
-          await this.rotateProxyGroupShift(groupId).catch(() => {});
+        if (bossWin.phase === 'FIGHT' && rt.status === 'RUNNING' && !rt.bossSlotStartedAt) {
+          rt.bossSlotStartedAt = Date.now();
+        }
+        if (rt.finishingOut || rt.status !== 'RUNNING') continue;
+
+        const clearedByTelemetryOrDb = this._hasClearedBossSlot(acc, rt, bossWin, vnClock.vnDate);
+        const timedOutFight =
+          bossWin.phase === 'FIGHT' &&
+          wavePlan.pendingCount > 0 &&
+          rt.bossSlotStartedAt > 0 &&
+          (Date.now() - rt.bossSlotStartedAt) >= maxFightMs;
+        const clearedNow = clearedByTelemetryOrDb || timedOutFight || stopTargetIds.has(acc.id);
+
+        if (clearedNow && (wavePlan.pendingCount > 0 || acc.dailyProgress?.farmDoneDate === vnClock.vnDate)) {
+          rt.finishingOut = true;
+          if (acc.transferConfig?.enabled && Date.now() - (rt.startedAt || 0) >= 30_000) {
+            await this.runTransferForAccount(acc.id).catch(() => {});
+          }
+          await this.stopAccount(acc.id, { gracefulLogout: true }).catch(() => {});
+          this._log(acc.id, `👹 [${acc.username}] Đã xong lượt Boss HK ${bossWin.label} → nhường slot cho đợt tiếp theo!`);
+        }
+      }
+
+      // Recompute plan after stops so freed slots are immediately filled
+      pausedIds = this._getPausedIdsSet();
+      activeNonPaused = this.getRunningAccountsList().filter((a) => !pausedIds.has(a.id));
+      wavePlan = selectBossHkWavePlan({
+        accounts: this.store.listAccounts(),
+        runningAccounts: activeNonPaused,
+        pausedIds,
+        proxyGroups,
+        settings,
+        bossWindow: bossWin,
+        vnDate: vnClock.vnDate
+      });
+
+      for (const acc of wavePlan.toStart) {
+        this.startAccount(acc.id, { maxTabsOverride: wavePlan.globalBossCap }).catch(() => {});
+      }
+      return;
+    }
+
+    // Branch 2: Normal Hours (outside Boss HK window)
+    if (this._lastBossSlotId) {
+      this._lastBossSlotId = '';
+      this._lastBossMode = '';
+      this._log(null, '✅ Kết thúc khung giờ Boss HK → trở về chế độ Farm Gọn Cuốn Chiếu');
+    }
+
+    if (settings.schedulerMode === 'FIXED_SHIFT') {
+      if (settings.shiftRotationEnabled) {
+        const shiftMs = (settings.shiftDurationMinutes || 90) * 60_000;
+        const plan = buildShiftPlan(accounts, proxyGroups, settings);
+        for (const [groupId, gp] of plan.entries()) {
+          if (!gp.needsRotation || gp.shifts.length <= 1) continue;
+          const st = this.shiftState.get(groupId);
+          if (!st) continue;
+
+          const timeUp = Date.now() - st.startedAt >= shiftMs;
+          let allDailyDone = false;
+          if (settings.autoSwitchWhenDailyDone) {
+            const curBatch = gp.shifts[st.currentShiftIdx % gp.shifts.length] || [];
+            const clonesInBatch = curBatch.filter((a) => a.role === 'CLONE');
+            allDailyDone = clonesInBatch.length > 0 && clonesInBatch.every((c) => {
+              const rt = this.workers.get(c.id);
+              const dt = String(rt?.telemetry?.daTauQuest || '');
+              return rt?.status === 'RUNNING' && dt.includes('(Xong)');
+            });
+          }
+          if (timeUp || allDailyDone) {
+            await this.rotateProxyGroupShift(groupId).catch(() => {});
+          }
+        }
+      }
+      return;
+    }
+
+    // DYNAMIC_QUEUE mode
+    // Step 2a: Trim excess tabs if e.g. Boss HK Burst just finished
+    const maxTabs = Number(settings.maxConcurrentTabs || 0);
+    if (maxTabs > 0) {
+      const currentRunningAll = this.getRunningAccountsList();
+      if (currentRunningAll.length > maxTabs) {
+        let excess = currentRunningAll.length - maxTabs;
+        const candidatesToTrim = [...currentRunningAll].sort((a, b) => {
+          const aDone = a.dailyProgress?.farmDoneDate === vnClock.vnDate ? 0 : 1;
+          const bDone = b.dailyProgress?.farmDoneDate === vnClock.vnDate ? 0 : 1;
+          return aDone - bDone;
+        });
+        for (const acc of candidatesToTrim) {
+          if (excess <= 0) break;
+          const rt = this._getRuntime(acc.id);
+          if (rt.status === 'PAUSED_VISIBLE' || rt.finishingOut) continue;
+          if (rt.status === 'RUNNING' && acc.transferConfig?.enabled && Date.now() - (rt.startedAt || 0) >= 30_000) {
+            rt.finishingOut = true;
+            await this.runTransferForAccount(acc.id).catch(() => {});
+          }
+          await this.stopAccount(acc.id, { gracefulLogout: true }).catch(() => {});
+          excess--;
         }
       }
     }
 
-    if (runningIds.length > 0) this._emitState();
+    // Step 2b: Check each running account for mailSweepOnly or Farm Gọn completion
+    const latestAccounts = this.store.listAccounts();
+    for (const acc of latestAccounts) {
+      const rt = this.workers.get(acc.id);
+      if (!rt || rt.status !== 'RUNNING' || rt.finishingOut) continue;
+
+      if (rt.mailSweepOnly) {
+        if (rt.startedAt && (Date.now() - rt.startedAt) >= 20_000) {
+          rt.finishingOut = true;
+          await this.runTransferForAccount(acc.id).catch(() => {});
+          this.pendingMainMailSweep = false;
+          this._log(acc.id, '📬 Nick Chính đã thu & chuyển xong Thư → tự đăng xuất nhường slot', 'success');
+          await this.stopAccount(acc.id, { gracefulLogout: true }).catch(() => {});
+        }
+        continue;
+      }
+
+      if (acc.role === 'MAIN' && settings.mainYieldSlotWhenDone === false) {
+        continue;
+      }
+
+      const evalRes = evaluateAccountFarmDone({
+        account: acc,
+        runtime: rt,
+        settings,
+        vnDate: vnClock.vnDate
+      });
+      const dhbSettled = !rt.dhbDoneSeenAt || (Date.now() - rt.dhbDoneSeenAt) >= 15_000;
+      if (evalRes.done && dhbSettled) {
+        rt.finishingOut = true;
+        if (acc.transferConfig?.enabled !== false) {
+          await this.runTransferForAccount(acc.id).catch(() => {});
+        }
+        this.store.markAccountFarmDone(acc.id, vnClock.vnDate);
+        this._log(
+          acc.id,
+          `✅ [${acc.username}] Hoàn tất Farm Gọn (${evalRes.reason}) & đã dồn Thư → tự đăng xuất nhường slot!`,
+          'success'
+        );
+        await this.stopAccount(acc.id, { gracefulLogout: true }).catch(() => {});
+      }
+    }
+
+    // Step 2c: Fill free slots with next queued accounts
+    const pausedIdsNow = this._getPausedIdsSet();
+    const runningIdsNow = new Set(
+      this.getRunningAccountsList()
+        .filter((a) => !pausedIdsNow.has(a.id))
+        .map((a) => a.id)
+    );
+    const nextPlan = selectNextAccountsForDynamicQueue({
+      accounts: this.store.listAccounts(),
+      runningIds: runningIdsNow,
+      pausedIds: pausedIdsNow,
+      proxyGroups,
+      settings,
+      vnDate: vnClock.vnDate,
+      pendingMainMailSweep: this.pendingMainMailSweep
+    });
+
+    for (const item of nextPlan.toStart) {
+      if (item.mailSweepOnly) {
+        this.pendingMainMailSweep = false;
+      }
+      this.startAccount(item.account.id, { mailSweepOnly: item.mailSweepOnly }).catch(() => {});
+    }
+  }
+
+  async applyCompactFarmPresetAll() {
+    const updatedCount = this.store.applyAutoToAllAccounts(compactFarmPreset());
+    this.store.updateSettings({
+      schedulerMode: 'DYNAMIC_QUEUE',
+      mainYieldSlotWhenDone: true,
+      bossHkSchedulerEnabled: true
+    });
+    let pushedRunningCount = 0;
+    for (const acc of this.store.listAccounts()) {
+      const rt = this.workers.get(acc.id);
+      if (rt && rt.page && rt.status === 'RUNNING') {
+        await this.pushAutoConfigToRunning(acc.id).then(() => {
+          pushedRunningCount++;
+        }).catch(() => {});
+      }
+    }
+    this._log(
+      null,
+      `⚡ Đã áp dụng Preset Farm Gọn KNB cho ${updatedCount} tài khoản (${pushedRunningCount} tab đang chạy) & bật Cuốn Chiếu + Boss HK`,
+      'success'
+    );
+    this._emitState();
+    return { updatedCount, pushedRunningCount };
+  }
+
+  resetDailyQueue(accountId = null) {
+    const resetCount = this.store.resetDailyProgress(accountId);
+    this.pendingMainMailSweep = false;
+    this._log(null, `🔄 Đã đặt lại hàng chờ ngày hôm nay cho ${resetCount} tài khoản`);
+    this._emitState();
+    return resetCount;
   }
 
   async _saveAllSnapshots() {
@@ -568,6 +1256,108 @@ export class Coordinator extends EventEmitter {
         if (snap) this.store.saveSessionSnapshot(id, snap);
       } catch {}
     }
+  }
+
+  getSystemMetrics() {
+    const totalBytes = os.totalmem();
+    const freeBytes = os.freemem();
+    const usedBytes = Math.max(0, totalBytes - freeBytes);
+    const settings = this.store.getSettings();
+    const exe = findBrowserExecutable(settings.browserPath, {
+      dataDir: this.store.dataDir,
+      preferHeadlessShell: settings.preferHeadlessShell !== false,
+      requireVisibleGui: false
+    });
+    const activeEngine = !exe
+      ? 'none'
+      : (isHeadlessShellPath(exe)
+        ? 'chrome-headless-shell'
+        : (/msedge/i.test(exe) ? 'msedge' : (/chrome/i.test(exe) ? 'chrome' : 'browser')));
+    const activeTabCount = this.getRunningAccountsList()
+      .filter((a) => ['LOGGING_IN', 'RUNNING', 'TRANSFERRING'].includes(this.workers.get(a.id)?.status))
+      .length;
+    const browserPrivateMb = Number(this._cachedPoolMem?.totalPrivateMb || 0);
+    const perTabRealMb = activeTabCount > 0 && browserPrivateMb > 0
+      ? Math.round((browserPrivateMb / activeTabCount) * 10) / 10
+      : 0;
+
+    return {
+      totalRamGb: Math.round((totalBytes / (1024 ** 3)) * 10) / 10,
+      usedRamGb: Math.round((usedBytes / (1024 ** 3)) * 10) / 10,
+      freeRamGb: Math.round((freeBytes / (1024 ** 3)) * 10) / 10,
+      ramPercent: totalBytes > 0 ? Math.round((usedBytes / totalBytes) * 100) : 0,
+      nodeRssMb: Math.round((process.memoryUsage().rss / (1024 * 1024)) * 10) / 10,
+      browserInstances: this.pool.instances.filter((b) => b.isAlive()).length,
+      browserPrivateMb,
+      browserWorkingSetMb: Number(this._cachedPoolMem?.totalWorkingSetMb || 0),
+      browserProcessCount: Number(this._cachedPoolMem?.processCount || 0),
+      perTabRealMb,
+      activeEngine,
+      headlessShell: getHeadlessShellMeta(this.store.dataDir)
+    };
+  }
+
+  async installHeadlessShellEngine() {
+    if (this._installingShell) {
+      throw new Error('Đang tải và cài đặt chrome-headless-shell, vui lòng chờ...');
+    }
+    this._installingShell = true;
+    try {
+      const res = await installChromeHeadlessShell(this.store.dataDir, (msg) => {
+        this._log(null, msg);
+      });
+      this.store.updateSettings({ preferHeadlessShell: true });
+      this._log(
+        null,
+        `⚡ Đã cài xong lõi siêu nhẹ chrome-headless-shell v${res.version}! Hãy Dừng Tất Cả rồi Chạy lại để các tab chuyển sang lõi mới.`,
+        'success'
+      );
+      this._emitState();
+      return res;
+    } finally {
+      this._installingShell = false;
+    }
+  }
+
+  async reclaimTabMemory(accountId, { level = 'moderate' } = {}) {
+    const rt = this.workers.get(accountId);
+    if (!rt || !rt.page) return false;
+    await rt.page.send('Memory.simulatePressureNotification', { level }).catch(() => {});
+    await rt.page.send('HeapProfiler.collectGarbage').catch(() => {});
+    rt.lastGcAt = Date.now();
+    const metrics = await rt.page.send('Performance.getMetrics').catch(() => null);
+    if (metrics?.metrics) {
+      const heap = metrics.metrics.find((m) => m.name === 'JSHeapUsedSize');
+      if (heap) rt.heapMb = Math.round((heap.value / (1024 * 1024)) * 10) / 10;
+    }
+    return true;
+  }
+
+  async freeRamAll() {
+    const orphanRes = this.pool.cleanupOrphanBrowsers();
+    this.pool.cleanupStaleProfiles();
+
+    const targets = [];
+    for (const [id, rt] of this.workers.entries()) {
+      if (rt.page && ['LOGGING_IN', 'RUNNING', 'TRANSFERRING'].includes(rt.status)) {
+        targets.push(id);
+      }
+    }
+    let cleaned = 0;
+    for (const id of targets) {
+      const ok = await this.reclaimTabMemory(id, { level: 'critical' }).catch(() => false);
+      if (ok) cleaned++;
+    }
+    this._cachedPoolMem = await this.pool.getPoolMemoryStats(true);
+    const system = this.getSystemMetrics();
+    const orphanMsg = orphanRes.killedCount > 0 ? ` + diệt ${orphanRes.killedCount} tiến trình trình duyệt mồ côi` : '';
+    this._log(
+      null,
+      `🧹 Đã dọn RAM trên ${cleaned} tab${orphanMsg} — Trình duyệt thật: ${system.browserPrivateMb} MB | RAM máy: ${system.usedRamGb}/${system.totalRamGb} GB (${system.ramPercent}%)`,
+      'success'
+    );
+    this._emitState();
+    return { ok: true, tabsCleaned: cleaned, orphansKilled: orphanRes.killedCount, system };
   }
 
   getDashboardSnapshot() {
@@ -621,22 +1411,63 @@ export class Coordinator extends EventEmitter {
       });
     }
 
+    const { vnDate } = getVnClock();
+    const enabledAccounts = accounts.filter((a) => a.enabled);
+    const farmDoneCount = enabledAccounts.filter((a) => a.dailyProgress?.farmDoneDate === vnDate).length;
+    const bossWin = getBossHkWindow(Date.now(), {
+      prepMinutes: settings.bossHkPrepMinutes || 3,
+      durationMinutes: 20
+    });
+    const bossPlan = selectBossHkWavePlan({
+      accounts,
+      runningAccounts: this.getRunningAccountsList().filter((a) => this.workers.get(a.id)?.status !== 'PAUSED_VISIBLE'),
+      pausedIds: this._getPausedIdsSet(),
+      proxyGroups,
+      settings,
+      bossWindow: bossWin,
+      vnDate
+    });
+
     return {
       schedulerRunning: this.schedulerRunning,
+      system: this.getSystemMetrics(),
       settings,
       proxyGroups,
       accounts: enrichedAccounts,
       shifts: shiftSummary,
+      queueSummary: {
+        vnDate,
+        schedulerMode: settings.schedulerMode || 'DYNAMIC_QUEUE',
+        farmDoneCount,
+        totalEnabled: enabledAccounts.length,
+        pendingMainMailSweep: this.pendingMainMailSweep,
+        bossHk: {
+          ...bossWin,
+          enabled: settings.bossHkSchedulerEnabled !== false,
+          effectiveMode: bossPlan.effectiveMode,
+          doneCount: bossPlan.doneCount,
+          pendingCount: bossPlan.pendingCount,
+          totalEnabled: bossPlan.totalEnabled
+        }
+      },
       logs: this.logs.slice(-100)
     };
+  }
+
+  resetTransferStats() {
+    const resetCount = this.store.resetAllTransferStats();
+    this._log(null, `🗑 Đã đặt lại số liệu thống kê dồn Thư về 0 (${resetCount} tài khoản)`);
+    this._emitState();
+    return resetCount;
   }
 
   async shutdown() {
     if (this._tickTimer) clearInterval(this._tickTimer);
     if (this._snapshotTimer) clearInterval(this._snapshotTimer);
+    if (this._memTimer) clearInterval(this._memTimer);
     this._tickTimer = null;
     this._snapshotTimer = null;
+    this._memTimer = null;
     await this.stopAll();
-    await this.pool.shutdownAll();
   }
 }

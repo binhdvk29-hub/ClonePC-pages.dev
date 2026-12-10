@@ -7,8 +7,12 @@ import path from 'node:path';
 import { ConfigStore, defaultAutoConfig } from '../src/config/store.js';
 import { Coordinator } from '../src/core/coordinator.js';
 import { createDashboardServer } from '../src/server/dashboard-server.js';
+import { createAppUpdater } from '../src/core/updater.js';
+import { buildHeadlessLaunchArgs, findBrowserExecutable, isHeadlessShellPath } from '../src/cdp/browser-pool.js';
+import { getHeadlessShellDir } from '../src/cdp/browser-installer.js';
+import { generateAppIcon } from '../build/generate-icon.mjs';
 import { buildPreloadScript } from '../src/inject/stealth-loop.js';
-import { buildLoginAndProbeScript, buildCleanLogoutScript } from '../src/inject/login-step.js';
+import { buildLoginAndProbeScript, buildCleanLogoutScript, buildScanCharNameScript } from '../src/inject/login-step.js';
 import {
   buildAutoPilotInjectScript,
   buildPushAutoConfigScript,
@@ -17,29 +21,46 @@ import {
 } from '../src/inject/autopilot-core.js';
 import {
   matchTransferCategory,
+  parseUnboundKnbText,
   buildCloneSendMailScript,
   buildMainClaimMailScript
 } from '../src/inject/transfer-mail-market.js';
 
 test('All generated browser injection scripts parse with zero syntax errors and no leftover placeholders', () => {
-  const preload = buildPreloadScript({ tabIndex: 2, accountId: 'acc-1', fpsHeadlessMs: 115, sessionSnapshot: { k: 'v' } });
+  const preload = buildPreloadScript({ tabIndex: 2, accountId: 'acc-1', fpsHeadlessMs: 115, disableCanvasRender: true, sessionSnapshot: { k: 'v' } });
   const login = buildLoginAndProbeScript({ username: 'u1', password: 'p1', charName: 'TieuLongNu' });
   const logout = buildCleanLogoutScript();
-  const auto = buildAutoPilotInjectScript({ tabIndex: 2, autoConfig: defaultAutoConfig('CLONE'), touchMs: 0, immediate: true });
+  const scanName = buildScanCharNameScript();
+  const auto = buildAutoPilotInjectScript({
+    tabIndex: 2,
+    autoConfig: { ...defaultAutoConfig('CLONE'), doiNguyenLieu: ['Đại Hồng Bao', '__ALL_OTHERS__'] },
+    touchMs: 0,
+    immediate: true
+  });
   const push = buildPushAutoConfigScript({ autoConfig: defaultAutoConfig('CLONE'), immediate: true });
   const reset = buildResetDayScript();
-  const mailSend = buildCloneSendMailScript({ targetMainCharName: 'DaiCa', keepGold: 500000, sendGoldThreshold: 1000000 });
+  const mailSend = buildCloneSendMailScript({ targetMainCharName: 'DaiCa', keepKnb: 100, sendKnbThreshold: 500 });
   const mailClaim = buildMainClaimMailScript();
 
   assert.equal(auto.includes('__TAB__'), false);
   assert.equal(auto.includes('__CFG__'), false);
   assert.equal(auto.includes('__VER__'), false);
   assert.equal(auto.includes(SCRIPT_VER), true);
+  assert.equal(auto.includes('discoverAllExchangeNames'), true);
+  assert.equal(auto.includes('__ALL_OTHERS__'), true);
+  assert.equal(auto.includes('suDungDaiHongBao'), true);
+  assert.equal(auto.includes("kind === 'dhb'"), true);
+  assert.equal(mailSend.includes('u20mail'), true);
+  assert.equal(mailSend.includes('knbTop'), true);
+  assert.equal(mailSend.includes('nmGdOn'), true);
+  assert.equal(mailSend.includes('actualSentKnb'), true);
+  assert.equal(mailSend.includes('keepGold'), false);
 
   for (const [name, src] of [
     ['preload', preload],
     ['login', login],
     ['logout', logout],
+    ['scanName', scanName],
     ['autopilot', auto],
     ['push', push],
     ['reset', reset],
@@ -57,6 +78,14 @@ test('matchTransferCategory accurately filters target rare items', () => {
   assert.equal(matchTransferCategory('Hắc Bạch Kiếm [Hoàng Kim Môn Phái]'), 'hkmp');
   assert.equal(matchTransferCategory('Đồ Phổ Vũ Khí'), 'dophotim');
   assert.equal(matchTransferCategory('Kim Sáng Dược (Nhỏ)'), null);
+});
+
+test('parseUnboundKnbText extracts ONLY unbound KNB before lock icon', () => {
+  assert.equal(parseUnboundKnbText('222k 🔒1700'), 222000);
+  assert.equal(parseUnboundKnbText('1.5M 🔒500'), 1500000);
+  assert.equal(parseUnboundKnbText('0 🔒1698'), 0);
+  assert.equal(parseUnboundKnbText('3500'), 3500);
+  assert.equal(parseUnboundKnbText('12.5 vạn 🔒99'), 125000);
 });
 
 test('Dashboard HTTP server serves UI, state API, proxy CRUD, account CRUD, and preserves masked passwords', async () => {
@@ -112,10 +141,599 @@ test('Dashboard HTTP server serves UI, state API, proxy CRUD, account CRUD, and 
     assert.equal(editRes.status, 200);
     assert.equal(store.getAccount(cloneDto.id).password, 'secret1');
     assert.equal(store.getAccount(cloneDto.id).charName, 'CloneFarm01');
+
+    // Health endpoint
+    const healthRes = await fetch(`${base}/api/health`);
+    assert.equal(healthRes.status, 200);
+    const healthJson = await healthRes.json();
+    assert.equal(healthJson.ok, true);
+    assert.equal(healthJson.accounts, 2);
+
+    // Favicon endpoint (200 if generated, 204 if absent)
+    const favRes = await fetch(`${base}/favicon.ico`);
+    assert.ok(favRes.status === 200 || favRes.status === 204);
+
+    // Apply auto to ALL accounts (MAIN + CLONE) with doiNguyenLieu priority
+    const allAutoRes = await fetch(`${base}/api/accounts/apply-auto-all`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        autoConfig: {
+          farmMap: 'Vi sơn đảo',
+          stUseMax: 15,
+          doiNguyenLieu: ['Tiểu Hồng Bao', 'Đại Hồng Bao', '__ALL_OTHERS__']
+        }
+      })
+    });
+    assert.equal(allAutoRes.status, 200);
+    const allAutoJson = await allAutoRes.json();
+    assert.equal(allAutoJson.updatedCount, 2);
+    assert.equal(allAutoJson.pushedRunningCount, 0);
+    for (const acc of store.listAccounts()) {
+      assert.equal(acc.autoConfig.farmMap, 'Vi sơn đảo');
+      assert.equal(acc.autoConfig.stUseMax, 15);
+      assert.deepEqual(acc.autoConfig.doiNguyenLieu, ['Đại Hồng Bao', 'Tiểu Hồng Bao', '__ALL_OTHERS__']);
+    }
+
+    // Free RAM endpoint
+    const ramRes = await fetch(`${base}/api/system/free-ram`, { method: 'POST' });
+    assert.equal(ramRes.status, 200);
+    const ramJson = await ramRes.json();
+    assert.equal(ramJson.ok, true);
+    assert.equal(ramJson.tabsCleaned, 0);
+    assert.ok(ramJson.system.totalRamGb > 0);
+    assert.ok(ramJson.system.nodeRssMb > 0);
+
+    // Reset transfer stats endpoint
+    const clAcc = store.listAccounts().find((a) => a.role === 'CLONE');
+    store.recordTransferStats(clAcc.id, { knb: 5000, items: 3 });
+    assert.equal(store.getAccount(clAcc.id).stats.totalKnbSent, 5000);
+    const resetRes = await fetch(`${base}/api/system/reset-transfer-stats`, { method: 'POST' });
+    assert.equal(resetRes.status, 200);
+    const resetJson = await resetRes.json();
+    assert.equal(resetJson.ok, true);
+    assert.equal(store.getAccount(clAcc.id).stats.totalKnbSent, 0);
+    assert.equal(store.getAccount(clAcc.id).stats.totalItemsSent, 0);
+
+    // Updating MAIN charName automatically syncs targetMainCharName to unlinked CLONEs
+    const mainAcc = store.listAccounts().find((a) => a.role === 'MAIN');
+    const upMainRes = await fetch(`${base}/api/accounts`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...mainAcc, password: '••••••', charName: 'DaiCa99' })
+    });
+    assert.equal(upMainRes.status, 200);
+    const updatedClone = store.listAccounts().find((a) => a.role === 'CLONE');
+    assert.equal(updatedClone.transferConfig.targetMainCharName, 'DaiCa99');
   } finally {
     server.cleanup();
     server.close();
     await coordinator.shutdown();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Shutdown endpoint requires matching X-Shutdown-Token and triggers callback', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'clone-pc-shut-'));
+  const store = new ConfigStore(dir);
+  store.load();
+  const coordinator = new Coordinator(store);
+  let shutdownCalled = false;
+  const server = createDashboardServer({
+    store,
+    coordinator,
+    shutdownToken: 'tok-secret-123',
+    onShutdown: () => {
+      shutdownCalled = true;
+    }
+  });
+
+  try {
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const port = server.address().port;
+    const base = `http://127.0.0.1:${port}`;
+
+    const badRes = await fetch(`${base}/api/system/shutdown`, {
+      method: 'POST',
+      headers: { 'X-Shutdown-Token': 'wrong-token' }
+    });
+    assert.equal(badRes.status, 403);
+    assert.equal(shutdownCalled, false);
+
+    const okRes = await fetch(`${base}/api/system/shutdown`, {
+      method: 'POST',
+      headers: { 'X-Shutdown-Token': 'tok-secret-123' }
+    });
+    assert.equal(okRes.status, 200);
+    await new Promise((r) => setTimeout(r, 120));
+    assert.equal(shutdownCalled, true);
+  } finally {
+    server.cleanup();
+    server.close();
+    await coordinator.shutdown();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('generateAppIcon creates valid multi-resolution ICO with 5 images', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'clone-pc-ico-'));
+  const icoPath = path.join(dir, 'test.ico');
+  try {
+    generateAppIcon(icoPath);
+    const buf = fs.readFileSync(icoPath);
+    assert.equal(buf.readUInt16LE(0), 0); // reserved
+    assert.equal(buf.readUInt16LE(2), 1); // type = 1 (ICO)
+    assert.equal(buf.readUInt16LE(4), 5); // 16, 32, 48, 64, 256
+    assert.equal(buf[6], 16);
+    assert.equal(buf[6 + 16], 32);
+    assert.equal(buf[6 + 32], 48);
+    assert.equal(buf[6 + 48], 64);
+    assert.equal(buf[6 + 64], 0); // 256 encoded as 0
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('buildHeadlessLaunchArgs includes strict low-RAM V8 and Chromium flags', () => {
+  const args = buildHeadlessLaunchArgs({
+    port: 9222,
+    userDataDir: 'C:\\tmp\\pool-1',
+    headless: true,
+    lowRamMode: true,
+    v8MaxHeapMb: 128
+  });
+  assert.ok(args.includes('--window-size=360,640'));
+  assert.ok(args.includes('--headless=new'));
+  assert.ok(args.includes('--js-flags=--max-old-space-size=128 --max-semi-space-size=2 --optimize-for-size'));
+  assert.ok(args.includes('--aggressive-cache-discard'));
+  assert.ok(args.includes('--disable-webgl'));
+
+  const shellArgs = buildHeadlessLaunchArgs({
+    port: 9223,
+    userDataDir: 'C:\\tmp\\pool-2',
+    headless: true,
+    lowRamMode: true,
+    v8MaxHeapMb: 128,
+    isHeadlessShell: true
+  });
+  assert.equal(shellArgs.includes('--headless=new'), false);
+  assert.ok(shellArgs.includes('--js-flags=--max-old-space-size=128 --max-semi-space-size=2 --optimize-for-size'));
+});
+
+test('findBrowserExecutable selects chrome-headless-shell for headless and skips it for visible GUI', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'clone-pc-shell-'));
+  try {
+    const shellDir = getHeadlessShellDir(dir);
+    fs.mkdirSync(shellDir, { recursive: true });
+    const fakeShell = path.join(shellDir, 'chrome-headless-shell.exe');
+    fs.writeFileSync(fakeShell, 'stub');
+
+    assert.equal(isHeadlessShellPath(fakeShell), true);
+    const pickedHeadless = findBrowserExecutable('', { dataDir: dir, preferHeadlessShell: true, requireVisibleGui: false });
+    assert.equal(pickedHeadless, fakeShell);
+
+    const pickedGui = findBrowserExecutable(fakeShell, { dataDir: dir, preferHeadlessShell: true, requireVisibleGui: true });
+    assert.notEqual(pickedGui, fakeShell);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('createAppUpdater detects staged update in portable .update folder', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'clone-pc-upd-'));
+  try {
+    const portableRoot = path.join(dir, 'ClonePC');
+    const appDir = path.join(portableRoot, 'app');
+    const updAppDir = path.join(portableRoot, '.update', 'app', 'src');
+    fs.mkdirSync(appDir, { recursive: true });
+    fs.mkdirSync(updAppDir, { recursive: true });
+    fs.writeFileSync(path.join(portableRoot, 'ClonePC.exe'), 'old');
+    fs.writeFileSync(path.join(appDir, 'build-meta.json'), JSON.stringify({
+      version: '1.0.0',
+      buildId: '20261210-100000',
+      builtAt: '2026-12-10T10:00:00.000Z'
+    }));
+    fs.writeFileSync(path.join(portableRoot, '.update', 'ClonePC.exe'), 'new');
+    fs.writeFileSync(path.join(updAppDir, 'main.js'), '// main');
+    fs.writeFileSync(path.join(portableRoot, '.update', 'build-meta.json'), JSON.stringify({
+      version: '1.0.0',
+      buildId: '20261210-112000',
+      builtAt: '2026-12-10T11:20:00.000Z'
+    }));
+
+    const updater = createAppUpdater({ projectRoot: appDir, onShutdown: () => {} });
+    const st = updater.getStatus();
+    assert.equal(st.isPortable, true);
+    assert.equal(st.currentBuildId, '20261210-100000');
+    assert.equal(st.hasStagedUpdate, true);
+    assert.equal(st.stagedBuildId, '20261210-112000');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('buildLoginAndProbeScript prioritizes visible NetGate/CharSelect/Retry over hidden #naU and background #tabs', async () => {
+  function makeMockEnv(elements, extraDoc = {}) {
+    const byId = new Map(elements.map((e) => [e.id, e]));
+    function matchesSel(el, sel) {
+      return sel.split(',').some((part) => {
+        const s = part.trim().split(/\s+/).pop();
+        if (s.startsWith('#')) return el.id === s.slice(1);
+        if (s.startsWith('.')) return (el.classList?.items || []).includes(s.slice(1));
+        if (s === 'button') return el.tagName === 'BUTTON';
+        if (s === '[data-slot]') return el.hasSlot === true;
+        return false;
+      });
+    }
+    let document;
+    function queryAll(sel) {
+      return elements.filter((e) => matchesSel(e, sel));
+    }
+    document = {
+      readyState: extraDoc.readyState || 'complete',
+      title: 'Võ Lâm Idle',
+      body: { innerText: 'Bạc: 1.5M KNB: 20' },
+      documentElement: {},
+      getElementById: (id) => byId.get(id) || null,
+      querySelector: (sel) => elements.find((e) => matchesSel(e, sel)) || null,
+      querySelectorAll: queryAll
+    };
+    for (const el of elements) {
+      el.querySelectorAll = queryAll;
+      el.querySelector = (sel) => elements.find((e) => matchesSel(e, sel)) || null;
+    }
+    const ctx = {
+      window: null,
+      document,
+      Event: class { constructor(t) { this.type = t; } },
+      HTMLInputElement: { prototype: {} },
+      getComputedStyle: (el) => el.style || { display: 'block', visibility: 'visible', opacity: '1' },
+      setTimeout,
+      Date
+    };
+    ctx.window = ctx;
+    return ctx;
+  }
+
+  function makeEl(id, { visible = true, disabled = false, tagName = 'DIV', text = '', classes = [], parent = null, onClick = null, hasSlot = false } = {}) {
+    const el = {
+      id,
+      tagName,
+      value: '',
+      disabled,
+      hidden: false,
+      offsetWidth: visible ? 100 : 0,
+      offsetHeight: visible ? 30 : 0,
+      textContent: text,
+      innerText: text,
+      hasSlot,
+      parentElement: parent,
+      style: visible ? { display: 'block', visibility: 'visible', opacity: '1' } : { display: 'none', visibility: 'hidden', opacity: '1' },
+      classList: { items: classes, contains: (c) => classes.includes(c) },
+      getClientRects: () => (visible ? [1] : []),
+      getAttribute: () => null,
+      dispatchEvent: () => {},
+      click() {
+        el.clicked = (el.clicked || 0) + 1;
+        if (onClick) onClick(el);
+      }
+    };
+    return el;
+  }
+
+  const script = buildLoginAndProbeScript({ username: 'cloneUser', password: 'pw1', charName: '' });
+
+  // Case 1: Hidden #naU/#naP/#naIn + visible #ngU/#ngP/#ngIn + visible #tabs behind overlay
+  const hiddenModal = makeEl('accModal', { visible: false, classes: ['hidden'] });
+  const naU = makeEl('naU', { visible: false, parent: hiddenModal });
+  const naP = makeEl('naP', { visible: false, parent: hiddenModal });
+  const naIn = makeEl('naIn', { visible: false, tagName: 'BUTTON', text: 'Đăng nhập', parent: hiddenModal });
+  const ngU = makeEl('ngU', { visible: true });
+  const ngP = makeEl('ngP', { visible: true });
+  const ngIn = makeEl('ngIn', { visible: true, tagName: 'BUTTON', text: 'Đăng nhập' });
+  const tabs = makeEl('tabs', { visible: true });
+
+  const ctx1 = makeMockEnv([hiddenModal, naU, naP, naIn, ngU, ngP, ngIn, tabs]);
+  const res1 = await vm.runInNewContext(script, ctx1);
+  assert.equal(res1.phase, 'LOGGING_IN');
+  assert.equal(ngU.value, 'cloneUser');
+  assert.equal(ngP.value, 'pw1');
+  assert.equal(ngIn.clicked, 1);
+  assert.equal(naU.value, '');
+
+  // Case 2: #csel + #csGo disabled until first .cs-slot is clicked
+  const csGo = makeEl('csGo', { visible: true, disabled: true, tagName: 'BUTTON', text: 'Vào Game' });
+  const slot1 = makeEl('slot1', {
+    visible: true,
+    classes: ['cs-slot'],
+    text: 'ThieuLam01 Lv.90',
+    hasSlot: true,
+    onClick: () => { csGo.disabled = false; }
+  });
+  const csel = makeEl('csel', { visible: true });
+  const ctx2 = makeMockEnv([csel, slot1, csGo, tabs]);
+  const res2 = await vm.runInNewContext(script, ctx2);
+  assert.equal(res2.phase, 'CHAR_SELECT');
+  assert.equal(slot1.clicked, 1);
+  assert.equal(csGo.clicked, 1);
+
+  // Case 3: #ngRetry visible
+  const ngRetry = makeEl('ngRetry', { visible: true, tagName: 'BUTTON', text: 'Thử lại' });
+  const ctx3 = makeMockEnv([ngRetry, tabs]);
+  const res3 = await vm.runInNewContext(script, ctx3);
+  assert.equal(res3.phase, 'RETRYING');
+  assert.equal(ngRetry.clicked, 1);
+
+  // Case 4: No auth overlays visible, #tabs visible -> IN_GAME
+  const hud = makeEl('hud', { visible: true, text: 'Bạc: 1.5M KNB: 20' });
+  const hName = makeEl('hName', { visible: true, text: 'TieuLongNu' });
+  const ctx4 = makeMockEnv([tabs, hud, hName]);
+  const res4 = await vm.runInNewContext(script, ctx4);
+  assert.equal(res4.phase, 'IN_GAME');
+  assert.equal(res4.charName, 'TieuLongNu');
+
+  // Case 5: v1041 compact/mobile HUD (#tabs has 0x0 size, #netBtn absent, #modal hidden, #hud + #ktcBtn visible) -> IN_GAME
+  const hiddenTabs = makeEl('tabs', { visible: false });
+  const hiddenModal2 = makeEl('modal', { visible: false, classes: ['dn20m', 'hidden'] });
+  const ktcBtn = makeEl('ktcBtn', { visible: true, tagName: 'BUTTON', text: 'Kỳ Trân Các' });
+  const ctx5 = makeMockEnv([hiddenTabs, hiddenModal2, hud, ktcBtn, hName]);
+  const res5 = await vm.runInNewContext(script, ctx5);
+  assert.equal(res5.phase, 'IN_GAME');
+});
+
+test('buildScanCharNameScript extracts charName from __pcCharName bridge and syncMainCharNameToClones updates Clones', async () => {
+  const ctx = {
+    window: null,
+    document: { getElementById: () => null, querySelector: () => null },
+    __pcCharName: 'ẢoẢnhPhiHồ',
+    setTimeout
+  };
+  ctx.window = ctx;
+  const scanRes = await vm.runInNewContext(buildScanCharNameScript(), ctx);
+  assert.equal(scanRes.ok, true);
+  assert.equal(scanRes.charName, 'ẢoẢnhPhiHồ');
+  assert.equal(scanRes.source, 'bridge');
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'clone-pc-sync-'));
+  try {
+    const store = new ConfigStore(dir);
+    store.load();
+    const m = store.upsertAccount({ username: 'm1', password: 'p', role: 'MAIN' });
+    const c1 = store.upsertAccount({ username: 'c1', password: 'p', role: 'CLONE' });
+    const c2 = store.upsertAccount({ username: 'c2', password: 'p', role: 'CLONE', mainAccountId: m.id });
+    const coordinator = new Coordinator(store);
+    const synced = coordinator.syncMainCharNameToClones(m.id, 'ẢoẢnhPhiHồ');
+    assert.equal(synced, 2);
+    assert.equal(store.getAccount(c1.id).transferConfig.targetMainCharName, 'ẢoẢnhPhiHồ');
+    assert.equal(store.getAccount(c2.id).transferConfig.targetMainCharName, 'ẢoẢnhPhiHồ');
+    await coordinator.shutdown();
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Coordinator.startAccount deduplicates concurrent staggered starts and stopAll aborts queued launches', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'clone-pc-dedup-'));
+  try {
+    const store = new ConfigStore(dir);
+    store.load();
+    store.updateSettings({ staggerLoginMs: 80 });
+    const c1 = store.upsertAccount({ username: 'c1', password: 'p', role: 'CLONE' });
+    const c2 = store.upsertAccount({ username: 'c2', password: 'p', role: 'CLONE' });
+
+    const coordinator = new Coordinator(store);
+    let createCalls = 0;
+    let shutdownCalls = 0;
+    const closedTargets = [];
+
+    coordinator.pool.createIsolatedPage = async ({ accountId }) => {
+      createCalls++;
+      return {
+        page: {
+          onCdp: () => {},
+          send: async () => ({})
+        },
+        closePage: async () => {
+          closedTargets.push(accountId);
+        }
+      };
+    };
+    coordinator.pool.shutdownAll = async () => {
+      shutdownCalls++;
+    };
+
+    // Call startAccount 5 times concurrently on the same account -> synchronously STARTING on call #1
+    const p1 = coordinator.startAccount(c1.id);
+    assert.equal(coordinator._getRuntime(c1.id).status, 'STARTING');
+    await Promise.all([
+      p1,
+      coordinator.startAccount(c1.id),
+      coordinator.startAccount(c1.id),
+      coordinator.startAccount(c1.id),
+      coordinator.startAccount(c1.id)
+    ]);
+    assert.equal(createCalls, 1);
+
+    // Queue c2 (staggered), then call stopAll() immediately before stagger finishes -> c2 must NOT open a tab!
+    const beforeCalls = createCalls;
+    const p2 = coordinator.startAccount(c2.id);
+    await coordinator.stopAll();
+    await p2.catch(() => {});
+    assert.equal(createCalls, beforeCalls);
+    assert.ok(shutdownCalls >= 1);
+    assert.ok(closedTargets.includes(c1.id));
+
+    await coordinator.shutdown();
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('buildLoginAndProbeScript clicks visible "Bắt đầu trò chơi" button inside #modal instead of hanging', async () => {
+  let clickedStart = false;
+  const startBtn = {
+    disabled: false,
+    offsetWidth: 180,
+    offsetHeight: 42,
+    innerText: 'Bắt đầu trò chơi',
+    textContent: 'Bắt đầu trò chơi',
+    parentElement: null,
+    classList: { contains: () => false },
+    getClientRects: () => [{ width: 180, height: 42 }],
+    click() { clickedStart = true; }
+  };
+  const modalEl = {
+    id: 'modal',
+    offsetWidth: 320,
+    offsetHeight: 200,
+    innerText: 'Bắt đầu trò chơi',
+    textContent: 'Bắt đầu trò chơi',
+    classList: { contains: () => false },
+    parentElement: null,
+    querySelectorAll: () => [startBtn]
+  };
+  startBtn.parentElement = modalEl;
+
+  const doc = {
+    readyState: 'complete',
+    body: { classList: { contains: () => false } },
+    documentElement: {},
+    getElementById(id) { return id === 'modal' ? modalEl : null; },
+    querySelector() { return null; },
+    querySelectorAll(sel) {
+      if (String(sel).includes('button')) return [startBtn];
+      return [];
+    }
+  };
+  const ctx = {
+    window: null,
+    document: doc,
+    getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1' }),
+    setTimeout
+  };
+  ctx.window = ctx;
+
+  const res = await vm.runInNewContext(buildLoginAndProbeScript({ username: 'u1', password: 'p1' }), ctx);
+  assert.equal(clickedStart, true);
+  assert.equal(res.phase, 'SPLASH');
+});
+
+test('createAppUpdater detects newer GitHub Release and ignores identical releaseTag', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'clone-pc-gh-rel-'));
+  try {
+    const portableRoot = path.join(dir, 'ClonePC');
+    const appDir = path.join(portableRoot, 'app');
+    fs.mkdirSync(appDir, { recursive: true });
+    fs.writeFileSync(path.join(portableRoot, 'ClonePC.exe'), 'exe');
+    fs.writeFileSync(path.join(appDir, 'build-meta.json'), JSON.stringify({
+      version: '1.0.0',
+      buildId: '20261210-100000',
+      builtAt: '2026-12-10T10:00:00.000Z',
+      releaseTag: 'v1.0.0',
+      commitSha: 'aaaa1111',
+      githubRepo: 'owner/repo',
+      githubBranch: 'main'
+    }));
+
+    const mockFetchNewer = async (url) => {
+      if (url.includes('/releases/latest')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            tag_name: 'v1.1.0',
+            name: 'Clone PC v1.1.0',
+            published_at: '2026-12-10T12:00:00.000Z',
+            assets: [
+              { name: 'ClonePC-Update.zip', browser_download_url: 'https://example.test/ClonePC-Update.zip' }
+            ]
+          })
+        };
+      }
+      return { ok: false, status: 404, json: async () => ({}) };
+    };
+
+    const updater = createAppUpdater({ projectRoot: appDir, onShutdown: () => {}, fetchImpl: mockFetchNewer });
+    const st = await updater.getStatusAsync({ forceRemote: true });
+    assert.equal(st.hasGithubUpdate, true);
+    assert.equal(st.githubSource, 'release');
+    assert.equal(st.githubTargetId, 'v1.1.0');
+
+    // Identical releaseTag + matching commitSha -> no update
+    const mockFetchSame = async (url) => {
+      if (url.includes('/releases/latest')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            tag_name: 'v1.0.0',
+            published_at: '2026-12-10T10:00:00.000Z',
+            assets: [
+              { name: 'ClonePC-Update.zip', browser_download_url: 'https://example.test/ClonePC-Update.zip' }
+            ]
+          })
+        };
+      }
+      if (url.includes('/commits/main')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            sha: 'aaaa1111',
+            commit: { message: 'initial', committer: { date: '2026-12-10T10:00:00.000Z' } }
+          })
+        };
+      }
+      return { ok: false, status: 404, json: async () => ({}) };
+    };
+    const updaterSame = createAppUpdater({ projectRoot: appDir, onShutdown: () => {}, fetchImpl: mockFetchSame });
+    const stSame = await updaterSame.getStatusAsync({ forceRemote: true });
+    assert.equal(stSame.hasGithubUpdate, false);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('createAppUpdater falls back to GitHub branch commit zipball when no release exists', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'clone-pc-gh-br-'));
+  try {
+    const portableRoot = path.join(dir, 'ClonePC');
+    const appDir = path.join(portableRoot, 'app');
+    fs.mkdirSync(appDir, { recursive: true });
+    fs.writeFileSync(path.join(portableRoot, 'ClonePC.exe'), 'exe');
+    fs.writeFileSync(path.join(appDir, 'build-meta.json'), JSON.stringify({
+      version: '1.0.0',
+      buildId: '20261210-100000',
+      builtAt: '2026-12-10T10:00:00.000Z',
+      commitSha: 'oldsha000',
+      githubRepo: 'owner/repo',
+      githubBranch: 'main'
+    }));
+
+    const mockFetchBranch = async (url) => {
+      if (url.includes('/releases/latest')) {
+        return { ok: false, status: 404, json: async () => ({}) };
+      }
+      if (url.includes('/commits/main')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            sha: 'abcdef1234567890',
+            commit: { message: 'fix: update autopilot', committer: { date: '2026-12-10T10:05:00.000Z' } }
+          })
+        };
+      }
+      return { ok: false, status: 404, json: async () => ({}) };
+    };
+
+    const updater = createAppUpdater({ projectRoot: appDir, onShutdown: () => {}, fetchImpl: mockFetchBranch });
+    const st = await updater.getStatusAsync({ forceRemote: true });
+    assert.equal(st.hasGithubUpdate, true);
+    assert.equal(st.githubSource, 'branch');
+    assert.equal(st.githubTargetId, 'gh-abcdef1');
+    assert.equal(st.githubNotes, 'fix: update autopilot');
+  } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });

@@ -32,7 +32,9 @@ export class CdpClient extends EventEmitter {
         clearTimeout(timer);
         const err = new Error(`CDP WebSocket error: ${ev?.message || 'connection failed'}`);
         if (this.pending.size === 0 && !this.closed) reject(err);
-        this.emit('error', err);
+        if (!this.closed && this.listenerCount('error') > 0) {
+          this.emit('error', err);
+        }
       });
 
       ws.addEventListener('close', () => {

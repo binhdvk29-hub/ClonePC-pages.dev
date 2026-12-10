@@ -39,6 +39,7 @@ export function defaultAutoConfig(role = 'CLONE') {
     bangLbdt: false,
     bangPd: false,
     doiNguyenLieu: [],
+    dungDaiHongBao: true,
     tbk: true,
     stUseMax: 0,
     onlyTowerHetAction: 'FARM',
@@ -48,15 +49,49 @@ export function defaultAutoConfig(role = 'CLONE') {
   };
 }
 
+export function compactFarmPreset() {
+  return {
+    on: true,
+    dt: true,
+    ldtMua: true,
+    pb: true,
+    knbMua: 1000,
+    knbGiu: 0,
+    k2k: 0,
+    qua: true,
+    khan: true,
+    ttl: true,
+    ttlMua: false,
+    tt2: true,
+    tt2Mua: false,
+    doiNguyenLieu: ['Đại Hồng Bao'],
+    dungDaiHongBao: true,
+    afterDailyEnabled: true,
+    afterDailyFarm: true,
+    pd: false,
+    st: false,
+    stUseMax: 0,
+    lbMua: 0,
+    tbk: false,
+    tbkTinVat: false,
+    thap: false,
+    thapNeDon: false,
+    qht: false,
+    qhtMua: false,
+    bangLbdt: false,
+    bangPd: false,
+    onlyTowerHetAction: 'FARM',
+    afterTowerHetAction: 'FARM'
+  };
+}
+
 export function defaultTransferConfig() {
   return {
     enabled: true,
     mode: 'MAIL', // 'MAIL' (recommended, zero snipe risk) | 'MARKET'
     targetMainCharName: '',
-    keepGold: 500000,
-    sendGoldThreshold: 1000000,
     keepKnb: 0,
-    sendKnbThreshold: 0,
+    sendKnbThreshold: 1000,
     categories: ['vlmt', 'ttk', 'rngua', 'hkmp', 'hk', 'bk', 'dophotim'],
     intervalMinutes: 60,
     transferAfterDaily: true
@@ -69,15 +104,30 @@ export function defaultSettings() {
     gameUrl: DEFAULT_GAME_URL,
     browserPath: '',
     headless: true,
+    preferHeadlessShell: true,
     blockHeavyAssets: true,
-    disableCanvasRender: false,
+    disableCanvasRender: true,
+    lowRamMode: true,
+    v8MaxHeapMb: 128,
+    tabHeapLimitMb: 140,
+    maxConcurrentTabs: 8,
     fpsHeadlessMs: 115,
     staggerLoginMs: 4500,
-    softReloadMinutes: 240,
+    softReloadMinutes: 120,
     maxAccountsPerIp: MAX_ACCOUNTS_PER_IP,
     shiftRotationEnabled: true,
     shiftDurationMinutes: 90,
-    autoSwitchWhenDailyDone: true
+    autoSwitchWhenDailyDone: true,
+    schedulerMode: 'DYNAMIC_QUEUE',
+    mainYieldSlotWhenDone: true,
+    maxMinutesPerAccount: 120,
+    bossHkSchedulerEnabled: true,
+    bossHkMode: 'AUTO',
+    bossHkPrepMinutes: 3,
+    bossHkMaxFightMinutes: 7,
+    bossHkBurstMaxTabs: 16,
+    githubRepo: 'binhdvk29-hub/ClonePC-pages.dev',
+    githubBranch: 'main'
   };
 }
 
@@ -148,10 +198,51 @@ export function parseProxyInput(raw) {
   }
 }
 
+export function normalizeDoiNguyenLieu(list) {
+  const rawArr = Array.isArray(list)
+    ? list
+    : String(list || '').split(/[,;\r\n]+/);
+  const normKey = (s) => String(s || '')
+    .trim()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[đĐ]/g, 'd')
+    .toLowerCase()
+    .replace(/\s+/g, ' ');
+
+  const seen = new Set();
+  const priorityFirst = [];
+  const middle = [];
+  let hasAllOthers = false;
+
+  for (const entry of rawArr) {
+    const label = String(entry || '').trim();
+    if (!label) continue;
+    if (label === '*' || label === '__ALL_OTHERS__') {
+      hasAllOthers = true;
+      continue;
+    }
+    const key = normKey(label);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    if (key === 'dai hong bao' || key.includes('dai hong bao')) {
+      priorityFirst.push(label);
+    } else {
+      middle.push(label);
+    }
+  }
+
+  const out = [...priorityFirst, ...middle];
+  if (hasAllOthers) out.push('__ALL_OTHERS__');
+  return out;
+}
+
 export function normalizeAccount(raw = {}, existing = null) {
   const role = String(raw.role || existing?.role || 'CLONE').toUpperCase() === 'MAIN' ? 'MAIN' : 'CLONE';
   const baseAuto = existing?.autoConfig || defaultAutoConfig(role);
   const baseTransfer = existing?.transferConfig || defaultTransferConfig();
+  const mergedAuto = { ...baseAuto, ...(raw.autoConfig || {}) };
+  mergedAuto.doiNguyenLieu = normalizeDoiNguyenLieu(mergedAuto.doiNguyenLieu);
   return {
     id: String(raw.id || existing?.id || crypto.randomUUID()),
     username: String(raw.username ?? existing?.username ?? '').trim(),
@@ -165,7 +256,7 @@ export function normalizeAccount(raw = {}, existing = null) {
       : 0, // 0 = auto balance <=8 per IP
     enabled: raw.enabled !== undefined ? Boolean(raw.enabled) : (existing?.enabled ?? true),
     notes: String(raw.notes ?? existing?.notes ?? '').trim(),
-    autoConfig: { ...baseAuto, ...(raw.autoConfig || {}) },
+    autoConfig: mergedAuto,
     transferConfig: { ...baseTransfer, ...(raw.transferConfig || {}) },
     stats: {
       totalGoldSent: Number(raw.stats?.totalGoldSent ?? existing?.stats?.totalGoldSent ?? 0),
@@ -173,6 +264,14 @@ export function normalizeAccount(raw = {}, existing = null) {
       totalItemsSent: Number(raw.stats?.totalItemsSent ?? existing?.stats?.totalItemsSent ?? 0),
       totalTransfers: Number(raw.stats?.totalTransfers ?? existing?.stats?.totalTransfers ?? 0),
       lastTransferAt: raw.stats?.lastTransferAt ?? existing?.stats?.lastTransferAt ?? null
+    },
+    dailyProgress: {
+      farmDoneDate: String(raw.dailyProgress?.farmDoneDate ?? existing?.dailyProgress?.farmDoneDate ?? ''),
+      bossHkSlotsDone: Array.isArray(raw.dailyProgress?.bossHkSlotsDone)
+        ? raw.dailyProgress.bossHkSlotsDone.map(String)
+        : (Array.isArray(existing?.dailyProgress?.bossHkSlotsDone) ? [...existing.dailyProgress.bossHkSlotsDone] : []),
+      bossHkKillsDate: String(raw.dailyProgress?.bossHkKillsDate ?? existing?.dailyProgress?.bossHkKillsDate ?? ''),
+      bossHkKillsToday: Math.max(0, Number(raw.dailyProgress?.bossHkKillsToday ?? existing?.dailyProgress?.bossHkKillsToday ?? 0))
     }
   };
 }
@@ -288,8 +387,28 @@ export class ConfigStore {
     next.maxAccountsPerIp = Math.max(1, Math.min(MAX_ACCOUNTS_PER_IP, Number(next.maxAccountsPerIp) || MAX_ACCOUNTS_PER_IP));
     next.fpsHeadlessMs = Math.max(50, Math.min(500, Number(next.fpsHeadlessMs) || 115));
     next.staggerLoginMs = Math.max(1000, Math.min(30000, Number(next.staggerLoginMs) || 4500));
-    next.softReloadMinutes = Math.max(30, Math.min(1440, Number(next.softReloadMinutes) || 240));
+    next.softReloadMinutes = Math.max(30, Math.min(1440, Number(next.softReloadMinutes) || 120));
     next.shiftDurationMinutes = Math.max(10, Math.min(720, Number(next.shiftDurationMinutes) || 90));
+    next.lowRamMode = next.lowRamMode !== false;
+    next.preferHeadlessShell = next.preferHeadlessShell !== false;
+    next.v8MaxHeapMb = Math.max(64, Math.min(512, Number(next.v8MaxHeapMb) || 128));
+    next.tabHeapLimitMb = Math.max(80, Math.min(1024, Number(next.tabHeapLimitMb) || 140));
+    const maxTabsParsed = Number(next.maxConcurrentTabs);
+    next.maxConcurrentTabs = Number.isFinite(maxTabsParsed)
+      ? Math.max(0, Math.min(64, Math.floor(maxTabsParsed)))
+      : 8;
+    next.schedulerMode = next.schedulerMode === 'FIXED_SHIFT' ? 'FIXED_SHIFT' : 'DYNAMIC_QUEUE';
+    next.mainYieldSlotWhenDone = next.mainYieldSlotWhenDone !== false;
+    next.maxMinutesPerAccount = Math.max(15, Math.min(720, Number(next.maxMinutesPerAccount) || 120));
+    next.bossHkSchedulerEnabled = next.bossHkSchedulerEnabled !== false;
+    next.bossHkMode = ['AUTO', 'RELAY_WAVE', 'ALL_GROUPS_BURST'].includes(next.bossHkMode)
+      ? next.bossHkMode
+      : 'AUTO';
+    next.bossHkPrepMinutes = Math.max(1, Math.min(10, Number(next.bossHkPrepMinutes) || 3));
+    next.bossHkMaxFightMinutes = Math.max(2, Math.min(20, Number(next.bossHkMaxFightMinutes) || 7));
+    next.bossHkBurstMaxTabs = Math.max(8, Math.min(64, Number(next.bossHkBurstMaxTabs) || 16));
+    next.githubRepo = String(next.githubRepo || 'binhdvk29-hub/ClonePC-pages.dev').trim() || 'binhdvk29-hub/ClonePC-pages.dev';
+    next.githubBranch = String(next.githubBranch || 'main').trim() || 'main';
     this.data.settings = next;
     this.save();
     return next;
@@ -386,19 +505,34 @@ export class ConfigStore {
     this.save();
   }
 
-  applyPresetToClones({ autoConfig, transferConfig, accountIds = null }) {
+  applyPresetToClones({ autoConfig, transferConfig, accountIds = null, scope = 'CLONE' }) {
+    const applyAll = String(scope || 'CLONE').toUpperCase() === 'ALL';
     let count = 0;
     for (const acc of this.data.accounts) {
-      const match = Array.isArray(accountIds) && accountIds.length > 0
-        ? accountIds.includes(acc.id)
-        : acc.role === 'CLONE';
+      const match = applyAll
+        ? true
+        : (Array.isArray(accountIds) && accountIds.length > 0
+          ? accountIds.includes(acc.id)
+          : acc.role === 'CLONE');
       if (!match) continue;
-      if (autoConfig) acc.autoConfig = { ...acc.autoConfig, ...autoConfig };
-      if (transferConfig) acc.transferConfig = { ...acc.transferConfig, ...transferConfig };
+      if (autoConfig && typeof autoConfig === 'object') {
+        const merged = { ...acc.autoConfig, ...autoConfig };
+        if (autoConfig.doiNguyenLieu !== undefined) {
+          merged.doiNguyenLieu = normalizeDoiNguyenLieu(merged.doiNguyenLieu);
+        }
+        acc.autoConfig = merged;
+      }
+      if (transferConfig && typeof transferConfig === 'object' && (!applyAll || acc.role === 'CLONE')) {
+        acc.transferConfig = { ...acc.transferConfig, ...transferConfig };
+      }
       count++;
     }
     if (count > 0) this.save();
     return count;
+  }
+
+  applyAutoToAllAccounts(autoConfig) {
+    return this.applyPresetToClones({ autoConfig, scope: 'ALL' });
   }
 
   recordTransferStats(accId, { gold = 0, knb = 0, items = 0 }) {
@@ -410,6 +544,79 @@ export class ConfigStore {
     acc.stats.totalTransfers += 1;
     acc.stats.lastTransferAt = new Date().toISOString();
     this.save();
+  }
+
+  resetAllTransferStats() {
+    let count = 0;
+    for (const acc of this.data.accounts) {
+      acc.stats = {
+        totalGoldSent: 0,
+        totalKnbSent: 0,
+        totalItemsSent: 0,
+        totalTransfers: 0,
+        lastTransferAt: null
+      };
+      count++;
+    }
+    this.save();
+    return count;
+  }
+
+  markAccountFarmDone(accId, vnDate) {
+    const acc = this.getAccount(accId);
+    if (!acc) return false;
+    if (!acc.dailyProgress || typeof acc.dailyProgress !== 'object') {
+      acc.dailyProgress = { farmDoneDate: '', bossHkSlotsDone: [], bossHkKillsDate: '', bossHkKillsToday: 0 };
+    }
+    const d = String(vnDate || '');
+    if (acc.dailyProgress.farmDoneDate === d) return true;
+    acc.dailyProgress.farmDoneDate = d;
+    this.save();
+    return true;
+  }
+
+  markAccountBossSlotDone(accId, slotId, vnDate) {
+    const acc = this.getAccount(accId);
+    if (!acc || !slotId) return false;
+    if (!acc.dailyProgress || typeof acc.dailyProgress !== 'object') {
+      acc.dailyProgress = { farmDoneDate: '', bossHkSlotsDone: [], bossHkKillsDate: '', bossHkKillsToday: 0 };
+    }
+    const parts = String(slotId).trim().split('_');
+    let normSlotId = String(slotId).trim();
+    if (parts.length === 2) {
+      const dateSegs = parts[0].split('-').map((n) => String(Number(n)));
+      if (dateSegs.length === 3 && dateSegs.every((x) => x !== 'NaN')) {
+        normSlotId = `${dateSegs.join('-')}_${Number(parts[1])}`;
+      }
+    }
+    const d = String(vnDate || '');
+    if (acc.dailyProgress.bossHkKillsDate !== d) {
+      acc.dailyProgress.bossHkSlotsDone = [];
+      acc.dailyProgress.bossHkKillsToday = 0;
+      acc.dailyProgress.bossHkKillsDate = d;
+    }
+    if (!acc.dailyProgress.bossHkSlotsDone.includes(normSlotId)) {
+      acc.dailyProgress.bossHkSlotsDone.push(normSlotId);
+      acc.dailyProgress.bossHkKillsToday = acc.dailyProgress.bossHkSlotsDone.length;
+      this.save();
+    }
+    return true;
+  }
+
+  resetDailyProgress(accId = null) {
+    let count = 0;
+    for (const acc of this.data.accounts) {
+      if (accId && acc.id !== accId) continue;
+      acc.dailyProgress = {
+        farmDoneDate: '',
+        bossHkSlotsDone: [],
+        bossHkKillsDate: '',
+        bossHkKillsToday: 0
+      };
+      count++;
+    }
+    if (count > 0) this.save();
+    return count;
   }
 
   sessionFilePath(accId) {

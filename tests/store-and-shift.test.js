@@ -5,11 +5,21 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   ConfigStore,
+  compactFarmPreset,
   parseProxyInput,
   parseBulkAccounts,
+  normalizeDoiNguyenLieu,
   MAX_ACCOUNTS_PER_IP
 } from '../src/config/store.js';
-import { buildShiftPlan, canStartAccountOnIp } from '../src/core/shift-scheduler.js';
+import {
+  buildShiftPlan,
+  canStartAccountOnIp,
+  evaluateAccountFarmDone,
+  getBossHkWindow,
+  normalizeSlotId,
+  selectBossHkWavePlan,
+  selectNextAccountsForDynamicQueue
+} from '../src/core/shift-scheduler.js';
 
 function makeTempDir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'clone-pc-test-'));
@@ -50,7 +60,7 @@ test('ConfigStore persists accounts, bulk import, presets, and transfer stats', 
 
     const updated = store.applyPresetToClones({
       autoConfig: { onlyTowerHetAction: 'SAT_THU', stUseMax: 25 },
-      transferConfig: { keepGold: 250000 }
+      transferConfig: { keepKnb: 250, sendKnbThreshold: 1000 }
     });
     assert.equal(updated, 2);
 
@@ -59,14 +69,42 @@ test('ConfigStore persists accounts, bulk import, presets, and transfer stats', 
     const cl1 = store2.listAccounts().find((a) => a.username === 'clone01');
     assert.equal(cl1.autoConfig.onlyTowerHetAction, 'SAT_THU');
     assert.equal(cl1.autoConfig.stUseMax, 25);
-    assert.equal(cl1.transferConfig.keepGold, 250000);
+    assert.equal(cl1.transferConfig.keepKnb, 250);
+    assert.equal(cl1.transferConfig.sendKnbThreshold, 1000);
 
-    store2.recordTransferStats(cl1.id, { gold: 1500000, items: 4 });
-    assert.equal(store2.getAccount(cl1.id).stats.totalGoldSent, 1500000);
+    store2.recordTransferStats(cl1.id, { knb: 1500, items: 4 });
+    assert.equal(store2.getAccount(cl1.id).stats.totalKnbSent, 1500);
     assert.equal(store2.getAccount(cl1.id).stats.totalItemsSent, 4);
+
+    assert.equal(cl1.autoConfig.dungDaiHongBao, true);
+    store2.resetAllTransferStats();
+    assert.equal(store2.getAccount(cl1.id).stats.totalKnbSent, 0);
+    assert.equal(store2.getAccount(cl1.id).stats.totalItemsSent, 0);
+    assert.equal(store2.getAccount(cl1.id).stats.totalTransfers, 0);
+
+    // Apply Auto config to ALL accounts (both MAIN and CLONE)
+    const allCount = store2.applyAutoToAllAccounts({ farmMap: 'Vi sơn đảo', knbMua: 5 });
+    assert.equal(allCount, 3);
+    const mainAcc = store2.listAccounts().find((a) => a.role === 'MAIN');
+    const cloneAcc = store2.listAccounts().find((a) => a.username === 'clone02');
+    assert.equal(mainAcc.autoConfig.farmMap, 'Vi sơn đảo');
+    assert.equal(mainAcc.autoConfig.knbMua, 5);
+    assert.equal(cloneAcc.autoConfig.farmMap, 'Vi sơn đảo');
+    assert.equal(cloneAcc.autoConfig.knbMua, 5);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('normalizeDoiNguyenLieu prioritizes Dai Hong Bao first and __ALL_OTHERS__ last', () => {
+  assert.deepEqual(
+    normalizeDoiNguyenLieu(['__ALL_OTHERS__', 'Tiểu Hồng Bao', 'Đại Hồng Bao', 'Rương Quà', 'tiểu hồng bao']),
+    ['Đại Hồng Bao', 'Tiểu Hồng Bao', 'Rương Quà', '__ALL_OTHERS__']
+  );
+  assert.deepEqual(
+    normalizeDoiNguyenLieu(['*', 'Tiên Thảo Lộ', 'Đại hồng bao']),
+    ['Đại hồng bao', 'Tiên Thảo Lộ', '__ALL_OTHERS__']
+  );
 });
 
 test('ShiftScheduler enforces <= 8 acc/IP and rotates 1 Main + 15 Clones into balanced shifts', () => {
@@ -114,4 +152,230 @@ test('ShiftScheduler enforces <= 8 acc/IP and rotates 1 Main + 15 Clones into ba
     settings: { maxAccountsPerIp: 8 }
   });
   assert.equal(allowRes.allowed, true);
+});
+
+test('compactFarmPreset and dailyProgress persistence work correctly', () => {
+  const preset = compactFarmPreset();
+  assert.equal(preset.dt, true);
+  assert.equal(preset.pb, true);
+  assert.equal(preset.knbMua, 1000);
+  assert.deepEqual(preset.doiNguyenLieu, ['Đại Hồng Bao']);
+  assert.equal(preset.dungDaiHongBao, true);
+  assert.equal(preset.st, false);
+  assert.equal(preset.tbk, false);
+  assert.equal(preset.thap, false);
+  assert.equal(preset.pd, false);
+
+  const dir = makeTempDir();
+  try {
+    const store = new ConfigStore(dir);
+    store.load();
+    const acc = store.upsertAccount({ username: 'farm01', password: '123', role: 'CLONE' });
+    store.markAccountFarmDone(acc.id, '2026-12-10');
+    store.markAccountBossSlotDone(acc.id, '2026-12-10_720', '2026-12-10');
+    store.markAccountBossSlotDone(acc.id, '2026-12-10_720', '2026-12-10'); // dedup
+
+    const store2 = new ConfigStore(dir);
+    store2.load();
+    const loaded = store2.getAccount(acc.id);
+    assert.equal(loaded.dailyProgress.farmDoneDate, '2026-12-10');
+    assert.deepEqual(loaded.dailyProgress.bossHkSlotsDone, ['2026-12-10_720']);
+    assert.equal(loaded.dailyProgress.bossHkKillsToday, 1);
+
+    const resetN = store2.resetDailyProgress();
+    assert.equal(resetN, 1);
+    assert.equal(store2.getAccount(acc.id).dailyProgress.farmDoneDate, '');
+    assert.equal(store2.getAccount(acc.id).dailyProgress.bossHkKillsToday, 0);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('getBossHkWindow and normalizeSlotId resolve 4 daily slots accurately (GMT+7)', () => {
+  const vnTimeMs = (y, m, d, hh, mm) => Date.UTC(y, m - 1, d, hh, mm, 0) - 7 * 3600_000;
+
+  assert.equal(normalizeSlotId('2026-01-05_720'), '2026-1-5_720');
+  assert.equal(normalizeSlotId('2026-1-5_720'), '2026-1-5_720');
+
+  const prep12 = getBossHkWindow(vnTimeMs(2026, 12, 10, 11, 57), { prepMinutes: 3, durationMinutes: 20 });
+  assert.equal(prep12.active, true);
+  assert.equal(prep12.phase, 'PREP');
+  assert.equal(prep12.label, '12:00');
+  assert.equal(prep12.slotId, '2026-12-10_720');
+
+  const fight12 = getBossHkWindow(vnTimeMs(2026, 12, 10, 12, 5), { prepMinutes: 3, durationMinutes: 20 });
+  assert.equal(fight12.active, true);
+  assert.equal(fight12.phase, 'FIGHT');
+  assert.equal(fight12.minutesRemaining, 15);
+
+  const idleMid = getBossHkWindow(vnTimeMs(2026, 12, 10, 12, 21), { prepMinutes: 3, durationMinutes: 20 });
+  assert.equal(idleMid.active, false);
+  assert.equal(idleMid.phase, 'IDLE');
+  assert.equal(idleMid.nextLabel, '15:30');
+  assert.equal(idleMid.minutesUntilNext, (15 * 60 + 30) - (12 * 60 + 21));
+
+  const idleLate = getBossHkWindow(vnTimeMs(2026, 12, 10, 22, 25), { prepMinutes: 3, durationMinutes: 20 });
+  assert.equal(idleLate.active, false);
+  assert.equal(idleLate.nextLabel, '12:00');
+});
+
+test('evaluateAccountFarmDone handles settle delay, DHB bag, insufficient gold, and timeout', () => {
+  const vnDate = '2026-12-10';
+  const now = 1_700_000_200_000;
+  const account = {
+    id: 'a1',
+    autoConfig: compactFarmPreset(),
+    dailyProgress: { farmDoneDate: '' }
+  };
+  const settings = { maxMinutesPerAccount: 120 };
+
+  // Settling guard (< 60s)
+  assert.equal(
+    evaluateAccountFarmDone({
+      account,
+      runtime: { status: 'RUNNING', autoInstalled: true, startedAt: now - 20_000, telemetry: { dtDone: true, pbDone: true, knbDone: 1000, dhbDone: 1, dhbInBag: 0 } },
+      settings,
+      vnDate,
+      nowMs: now
+    }).done,
+    false
+  );
+
+  // Blocked while Đại Hồng Bao is still in bag unopened
+  assert.equal(
+    evaluateAccountFarmDone({
+      account,
+      runtime: { status: 'RUNNING', autoInstalled: true, startedAt: now - 120_000, telemetry: { dtDone: true, pbDone: true, knbDone: 1000, dhbDone: 1, dhbInBag: 1 } },
+      settings,
+      vnDate,
+      nowMs: now
+    }).done,
+    false
+  );
+
+  // Allowed when gold < 10000 even if knbDone < knbCap
+  const resLowGold = evaluateAccountFarmDone({
+    account,
+    runtime: { status: 'RUNNING', autoInstalled: true, startedAt: now - 120_000, telemetry: { dtDone: true, pbDone: true, knbDone: 350, goldNow: 4500, dhbDone: 1, dhbInBag: 0 } },
+    settings,
+    vnDate,
+    nowMs: now
+  });
+  assert.equal(resLowGold.done, true);
+  assert.equal(resLowGold.reason, 'COMPLETE');
+
+  // Timeout override after 120m
+  const resTimeout = evaluateAccountFarmDone({
+    account,
+    runtime: { status: 'RUNNING', autoInstalled: true, startedAt: now - 125 * 60_000, telemetry: { dtDone: false } },
+    settings,
+    vnDate,
+    nowMs: now
+  });
+  assert.equal(resTimeout.done, true);
+  assert.equal(resTimeout.reason, 'TIMEOUT');
+});
+
+test('selectNextAccountsForDynamicQueue caps at 8/IP, yields done MAIN, and wakes MAIN for mail sweep', () => {
+  const vnDate = '2026-12-10';
+  const proxyGroups = [{ id: 'direct', name: 'IP Gốc', maxOnline: 8 }];
+  const accounts = [
+    { id: 'main', username: 'main', role: 'MAIN', charName: 'DaiCa', proxyGroupId: 'direct', enabled: true, dailyProgress: { farmDoneDate: vnDate } }
+  ];
+  for (let i = 1; i <= 13; i++) {
+    accounts.push({
+      id: `c${i}`,
+      username: `c${i}`,
+      role: 'CLONE',
+      proxyGroupId: 'direct',
+      enabled: true,
+      dailyProgress: { farmDoneDate: '' }
+    });
+  }
+
+  // With Main done & no mail sweep pending, 8 slots go to clones c1..c8
+  const q1 = selectNextAccountsForDynamicQueue({
+    accounts,
+    runningIds: new Set(),
+    proxyGroups,
+    settings: { maxAccountsPerIp: 8, maxConcurrentTabs: 8 },
+    vnDate,
+    pendingMainMailSweep: false
+  });
+  assert.equal(q1.toStart.length, 8);
+  assert.equal(q1.toStart.some((x) => x.account.id === 'main'), false);
+  assert.equal(q1.remainingTodayCount, 13);
+
+  // When 6 clones remain done (7 done, 7 slots free) and pendingMainMailSweep=true, wakes MAIN in mailSweepOnly mode!
+  for (let i = 1; i <= 7; i++) accounts[i].dailyProgress.farmDoneDate = vnDate;
+  const q2 = selectNextAccountsForDynamicQueue({
+    accounts,
+    runningIds: new Set(),
+    proxyGroups,
+    settings: { maxAccountsPerIp: 8, maxConcurrentTabs: 8 },
+    vnDate,
+    pendingMainMailSweep: true
+  });
+  assert.equal(q2.toStart.length, 7); // 6 remaining clones + 1 MAIN mailSweepOnly
+  const mainEntry = q2.toStart.find((x) => x.account.id === 'main');
+  assert.ok(mainEntry);
+  assert.equal(mainEntry.mailSweepOnly, true);
+});
+
+test('selectBossHkWavePlan supports Method A (RELAY_WAVE on 1 IP) and Method B (ALL_GROUPS_BURST across proxies)', () => {
+  const vnDate = '2026-12-10';
+  const bossWindow = { active: true, phase: 'FIGHT', slotId: '2026-12-10_720' };
+
+  // Method A: 14 accounts on 1 direct IP, fair rotation picks fewer kills today first
+  const directGroups = [{ id: 'direct', name: 'IP Gốc', maxOnline: 8 }];
+  const accountsA = [];
+  for (let i = 1; i <= 14; i++) {
+    accountsA.push({
+      id: `a${i}`,
+      username: `a${i}`,
+      role: i === 1 ? 'MAIN' : 'CLONE',
+      proxyGroupId: 'direct',
+      enabled: true,
+      dailyProgress: {
+        bossHkKillsDate: vnDate,
+        bossHkSlotsDone: i <= 2 ? ['2026-12-10_720'] : [],
+        bossHkKillsToday: i >= 10 ? 0 : 1
+      }
+    });
+  }
+  const planA = selectBossHkWavePlan({
+    accounts: accountsA,
+    runningAccounts: [accountsA[0], accountsA[1]], // a1 & a2 cleared slot -> should stop!
+    proxyGroups: directGroups,
+    settings: { maxAccountsPerIp: 8, maxConcurrentTabs: 8, bossHkMode: 'AUTO', bossHkBurstMaxTabs: 16 },
+    bossWindow,
+    vnDate
+  });
+  assert.equal(planA.effectiveMode, 'RELAY_WAVE');
+  assert.equal(planA.toStop.length, 2);
+  assert.equal(planA.toStart.length, 8);
+  // Priority goes to accounts with bossHkKillsToday === 0 (a10..a14)
+  assert.deepEqual(planA.toStart.slice(0, 5).map((a) => a.id), ['a10', 'a11', 'a12', 'a13', 'a14']);
+
+  // Method B: 14 accounts split across 2 proxies (7 + 7 <= 8/IP each) -> ALL 14 launched simultaneously!
+  const dualGroups = [
+    { id: 'direct', name: 'IP Gốc', maxOnline: 8 },
+    { id: 'px1', name: 'Proxy 1', maxOnline: 8 }
+  ];
+  const accountsB = accountsA.map((a, idx) => ({
+    ...a,
+    proxyGroupId: idx < 7 ? 'direct' : 'px1',
+    dailyProgress: { bossHkKillsDate: vnDate, bossHkSlotsDone: [], bossHkKillsToday: 0 }
+  }));
+  const planB = selectBossHkWavePlan({
+    accounts: accountsB,
+    runningAccounts: [],
+    proxyGroups: dualGroups,
+    settings: { maxAccountsPerIp: 8, maxConcurrentTabs: 8, bossHkMode: 'AUTO', bossHkBurstMaxTabs: 16 },
+    bossWindow,
+    vnDate
+  });
+  assert.equal(planB.effectiveMode, 'ALL_GROUPS_BURST');
+  assert.equal(planB.globalBossCap, 16);
+  assert.equal(planB.toStart.length, 14);
 });
