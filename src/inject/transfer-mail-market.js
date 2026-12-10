@@ -8,7 +8,7 @@
  *  - Main claim: #nmAll ("Nhận tất cả")
  */
 
-const DEFAULT_CATEGORIES = ['vlmt', 'ttk', 'rngua', 'hkmp', 'hk', 'bk', 'dophotim'];
+const DEFAULT_CATEGORIES = ['dophotim'];
 
 /**
  * Parses unbound KNB text such as "222k 🔒1700", "1.5M 🔒500", "12.5 vạn 🔒99", "0 🔒1698", "3500".
@@ -38,7 +38,9 @@ export function parseUnboundKnbText(rawText) {
  * Classifies an item display text / image path / CSS class into transfer funnel categories.
  */
 export function matchTransferCategory(rawText, rawClassName = '', categories = DEFAULT_CATEGORIES, rawImgSrc = '') {
-  const cats = new Set((categories || DEFAULT_CATEGORIES).map((c) => String(c).toLowerCase()));
+  const list = Array.isArray(categories) ? categories : DEFAULT_CATEGORIES;
+  const cats = new Set(list.map((c) => String(c).toLowerCase()));
+  if (cats.size === 0) return null;
   if (cats.has('all')) return 'all';
 
   const txt = String(rawText || '').toLowerCase()
@@ -54,11 +56,12 @@ export function matchTransferCategory(rawText, rawClassName = '', categories = D
   if (cats.has('hkmp') && (txt.includes('hoang kim mon phai') || /\bhkmp\b/.test(txt) || cls.includes('hkmp'))) return 'hkmp';
   if (cats.has('hk') && (txt.includes('hoang kim') || cls.includes('r-hk') || cls.includes('rar-gold') || /\br4\b/.test(cls))) return 'hk';
   if (cats.has('bk') && (txt.includes('bach kim') || cls.includes('r-bk') || cls.includes('platina') || /\br5\b/.test(cls))) return 'bk';
-  if (cats.has('dophotim') && (
-    txt.includes('do pho') || txt.includes('huyen tinh') || txt.includes('thuy tinh') ||
+  if (cats.has('dophotim') && (txt.includes('do pho') || /\/dp[^/]*\./i.test(img))) return 'dophotim';
+  if (cats.has('htbt') && (
+    txt.includes('huyen tinh') || txt.includes('thuy tinh') ||
     txt.includes('tinh hong bao thach') || txt.includes('bao thach') ||
-    /\/(thbt|dtbk|dp|ht|ttsp)\./i.test(img) || /\/mt\d+\./i.test(img)
-  )) return 'dophotim';
+    /\/(thbt|dtbk|ht|ttsp)\./i.test(img)
+  )) return 'htbt';
   return null;
 }
 
@@ -73,7 +76,7 @@ export function buildCloneSendMailScript({
   categories = DEFAULT_CATEGORIES,
   note = 'Auto PC'
 }) {
-  const safeCats = JSON.stringify(categories || DEFAULT_CATEGORIES);
+  const safeCats = JSON.stringify(Array.isArray(categories) ? categories : DEFAULT_CATEGORIES);
   return `(async function () {
   function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
   function noAccent(s) {
@@ -144,10 +147,12 @@ export function buildCloneSendMailScript({
       if (c === 'hkmp' && (txt.indexOf('hoang kim mon phai') >= 0 || /\\bhkmp\\b/.test(txt) || cls.indexOf('hkmp') >= 0)) return 'hkmp';
       if (c === 'hk' && (txt.indexOf('hoang kim') >= 0 || cls.indexOf('gold') >= 0 || cls.indexOf('r-hk') >= 0 || /\\br4\\b/.test(cls))) return 'hk';
       if (c === 'bk' && (txt.indexOf('bach kim') >= 0 || cls.indexOf('plat') >= 0 || cls.indexOf('r-bk') >= 0 || /\\br5\\b/.test(cls))) return 'bk';
-      if (c === 'dophotim' && (
-        txt.indexOf('do pho') >= 0 || txt.indexOf('huyen tinh') >= 0 || txt.indexOf('thuy tinh') >= 0 || txt.indexOf('bao thach') >= 0 ||
-        /\\/(thbt|dtbk|dp|ht)\\./i.test(img) || /\\/mt\\d+\\./i.test(img)
-      )) return 'dophotim';
+      if (c === 'dophotim' && (txt.indexOf('do pho') >= 0 || /\\/dp[^/]*\\./i.test(img))) return 'dophotim';
+      if (c === 'htbt' && (
+        txt.indexOf('huyen tinh') >= 0 || txt.indexOf('thuy tinh') >= 0 ||
+        txt.indexOf('tinh hong bao thach') >= 0 || txt.indexOf('bao thach') >= 0 ||
+        /\\/(thbt|dtbk|ht|ttsp)\\./i.test(img)
+      )) return 'htbt';
     }
     return null;
   }

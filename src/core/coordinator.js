@@ -1217,6 +1217,7 @@ export class Coordinator extends EventEmitter {
 
   async applyCompactFarmPresetAll() {
     const updatedCount = this.store.applyAutoToAllAccounts(compactFarmPreset());
+    this.store.applyTransferCategoriesToAll(['dophotim']);
     this.store.updateSettings({
       schedulerMode: 'DYNAMIC_QUEUE',
       mainYieldSlotWhenDone: true,

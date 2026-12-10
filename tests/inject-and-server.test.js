@@ -71,13 +71,53 @@ test('All generated browser injection scripts parse with zero syntax errors and 
   }
 });
 
-test('matchTransferCategory accurately filters target rare items', () => {
-  assert.equal(matchTransferCategory('Võ Lâm Mật Tịch (+1 điểm)'), 'vlmt');
-  assert.equal(matchTransferCategory('Tẩy Tủy Kinh'), 'ttk');
-  assert.equal(matchTransferCategory('Rương Ngựa Cao Cấp'), 'rngua');
-  assert.equal(matchTransferCategory('Hắc Bạch Kiếm [Hoàng Kim Môn Phái]'), 'hkmp');
+test('matchTransferCategory defaults strictly to Do pho cac loai and honors explicit categories', () => {
+  // Default categories: ONLY dophotim (Đồ phổ các loại)
   assert.equal(matchTransferCategory('Đồ Phổ Vũ Khí'), 'dophotim');
+  assert.equal(matchTransferCategory('Đồ Phổ Hoàng Kim Môn Phái'), 'dophotim');
+  assert.equal(matchTransferCategory('Đồ Phổ Áo Tím'), 'dophotim');
+  assert.equal(matchTransferCategory('Võ Lâm Mật Tịch (+1 điểm)'), null);
+  assert.equal(matchTransferCategory('Tẩy Tủy Kinh'), null);
+  assert.equal(matchTransferCategory('Rương Ngựa Cao Cấp'), null);
+  assert.equal(matchTransferCategory('Hắc Bạch Kiếm [Hoàng Kim Môn Phái]'), null);
+  assert.equal(matchTransferCategory('Huyền Tinh cấp 5'), null);
+  assert.equal(matchTransferCategory('Tinh Hồng Bảo Thạch'), null);
   assert.equal(matchTransferCategory('Kim Sáng Dược (Nhỏ)'), null);
+
+  // Explicit empty list: send KNB only, match zero items
+  assert.equal(matchTransferCategory('Đồ Phổ Vũ Khí', '', []), null);
+
+  // Explicit categories: optional items still match when manually selected
+  const manual = ['vlmt', 'ttk', 'rngua', 'hkmp', 'htbt'];
+  assert.equal(matchTransferCategory('Võ Lâm Mật Tịch (+1 điểm)', '', manual), 'vlmt');
+  assert.equal(matchTransferCategory('Tẩy Tủy Kinh', '', manual), 'ttk');
+  assert.equal(matchTransferCategory('Rương Ngựa Cao Cấp', '', manual), 'rngua');
+  assert.equal(matchTransferCategory('Hắc Bạch Kiếm [Hoàng Kim Môn Phái]', '', manual), 'hkmp');
+  assert.equal(matchTransferCategory('Huyền Tinh cấp 5', '', manual), 'htbt');
+  assert.equal(matchTransferCategory('Tinh Hồng Bảo Thạch', '', manual), 'htbt');
+});
+
+test('ConfigStore.load migrates legacy 7-item transfer default to dophotim while preserving custom choices', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'clone-pc-migrate-'));
+  const dbPath = path.join(dir, 'db.json');
+  fs.writeFileSync(dbPath, JSON.stringify({
+    version: 1,
+    accounts: [
+      { id: 'a1', username: 'legacyAcc', transferConfig: { categories: ['vlmt', 'ttk', 'rngua', 'hkmp', 'hk', 'bk', 'dophotim'] } },
+      { id: 'a2', username: 'customAcc', transferConfig: { categories: ['dophotim', 'vlmt'] } },
+      { id: 'a3', username: 'knbOnlyAcc', transferConfig: { categories: [] } }
+    ]
+  }, null, 2));
+
+  const store = new ConfigStore(dir);
+  store.load();
+  assert.deepEqual(store.getAccount('a1').transferConfig.categories, ['dophotim']);
+  assert.deepEqual(store.getAccount('a2').transferConfig.categories, ['dophotim', 'vlmt']);
+  assert.deepEqual(store.getAccount('a3').transferConfig.categories, []);
+
+  // Re-reading db.json confirms migration was persisted
+  const persisted = JSON.parse(fs.readFileSync(dbPath, 'utf8'));
+  assert.deepEqual(persisted.accounts.find((x) => x.id === 'a1').transferConfig.categories, ['dophotim']);
 });
 
 test('parseUnboundKnbText extracts ONLY unbound KNB before lock icon', () => {

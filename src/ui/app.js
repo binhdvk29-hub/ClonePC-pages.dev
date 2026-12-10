@@ -226,7 +226,7 @@ function openAccountDialog({ kind, account = null }) {
   const tc = account?.transferConfig || {
     enabled: true, targetMainCharName: '', keepKnb: 0, sendKnbThreshold: 1000,
     intervalMinutes: 60, transferAfterDaily: true,
-    categories: ['vlmt', 'ttk', 'rngua', 'hkmp', 'hk', 'bk', 'dophotim']
+    categories: ['dophotim']
   };
   const cats = new Set(tc.categories || []);
   const proxyOpts = (state.proxyGroups || []).map((g) => `<option value="${esc(g.id)}" ${(account?.proxyGroupId || 'direct') === g.id ? 'selected' : ''}>${esc(g.name)}</option>`).join('');
@@ -311,15 +311,16 @@ function openAccountDialog({ kind, account = null }) {
       <div class="field"><label>KNB không khóa giữ lại cho Clone</label><input type="number" id="tKeepKnb" min="0" value="${tc.keepKnb ?? 0}" /></div>
       <div class="field"><label>Ngưỡng KNB không khóa tối thiểu mới gửi (0 = gửi hết phần dư)</label><input type="number" id="tThresholdKnb" min="0" value="${tc.sendKnbThreshold ?? 1000}" /></div>
     </div>
-    <div class="field"><label>Loại vật phẩm tự động gom gửi Thư về Chính</label></div>
+    <div class="field"><label>Loại vật phẩm tự động gom gửi Thư (Mặc định: chỉ gửi KNB không khóa &amp; Đồ phổ các loại)</label></div>
     <div class="checks">
+      <label class="chk"><input type="checkbox" class="tCat" value="dophotim" ${cats.has('dophotim') ? 'checked' : ''} /> <b>Đồ phổ các loại</b> (Mặc định)</label>
       <label class="chk"><input type="checkbox" class="tCat" value="vlmt" ${cats.has('vlmt') ? 'checked' : ''} /> Võ Lâm Mật Tịch</label>
       <label class="chk"><input type="checkbox" class="tCat" value="ttk" ${cats.has('ttk') ? 'checked' : ''} /> Tẩy Tủy Kinh</label>
       <label class="chk"><input type="checkbox" class="tCat" value="rngua" ${cats.has('rngua') ? 'checked' : ''} /> Rương Ngựa</label>
       <label class="chk"><input type="checkbox" class="tCat" value="hkmp" ${cats.has('hkmp') ? 'checked' : ''} /> HKMP</label>
       <label class="chk"><input type="checkbox" class="tCat" value="hk" ${cats.has('hk') ? 'checked' : ''} /> Đồ Hoàng Kim</label>
       <label class="chk"><input type="checkbox" class="tCat" value="bk" ${cats.has('bk') ? 'checked' : ''} /> Đồ Bạch Kim</label>
-      <label class="chk"><input type="checkbox" class="tCat" value="dophotim" ${cats.has('dophotim') ? 'checked' : ''} /> Đồ Phổ / Huyền Tinh / Bảo Thạch</label>
+      <label class="chk"><input type="checkbox" class="tCat" value="htbt" ${cats.has('htbt') ? 'checked' : ''} /> Huyền Tinh / Thủy Tinh / Bảo Thạch</label>
     </div>
   `;
 

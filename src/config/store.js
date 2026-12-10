@@ -85,6 +85,18 @@ export function compactFarmPreset() {
   };
 }
 
+const LEGACY_DEFAULT_TRANSFER_CATS = new Set(['vlmt', 'ttk', 'rngua', 'hkmp', 'hk', 'bk', 'dophotim']);
+
+export function isLegacyDefaultTransferCategories(list) {
+  if (!Array.isArray(list) || list.length !== LEGACY_DEFAULT_TRANSFER_CATS.size) return false;
+  const set = new Set(list.map((c) => String(c || '').toLowerCase()));
+  if (set.size !== LEGACY_DEFAULT_TRANSFER_CATS.size) return false;
+  for (const c of LEGACY_DEFAULT_TRANSFER_CATS) {
+    if (!set.has(c)) return false;
+  }
+  return true;
+}
+
 export function defaultTransferConfig() {
   return {
     enabled: true,
@@ -92,7 +104,7 @@ export function defaultTransferConfig() {
     targetMainCharName: '',
     keepKnb: 0,
     sendKnbThreshold: 1000,
-    categories: ['vlmt', 'ttk', 'rngua', 'hkmp', 'hk', 'bk', 'dophotim'],
+    categories: ['dophotim'],
     intervalMinutes: 60,
     transferAfterDaily: true
   };
@@ -350,8 +362,16 @@ export class ConfigStore {
       const groups = Array.isArray(parsed.proxyGroups) ? parsed.proxyGroups : [];
       const hasDirect = groups.some((g) => g.id === 'direct');
       const proxyGroups = hasDirect ? groups : [defaultDirectProxyGroup(), ...groups];
+      let migrated = false;
       const accounts = Array.isArray(parsed.accounts)
-        ? parsed.accounts.map((a) => normalizeAccount(a))
+        ? parsed.accounts.map((a) => {
+          const norm = normalizeAccount(a);
+          if (isLegacyDefaultTransferCategories(norm.transferConfig?.categories)) {
+            norm.transferConfig.categories = ['dophotim'];
+            migrated = true;
+          }
+          return norm;
+        })
         : [];
       this.data = {
         version: 1,
@@ -363,6 +383,7 @@ export class ConfigStore {
         })),
         accounts
       };
+      if (migrated) this.save();
     } catch {
       this.save();
     }
@@ -533,6 +554,22 @@ export class ConfigStore {
 
   applyAutoToAllAccounts(autoConfig) {
     return this.applyPresetToClones({ autoConfig, scope: 'ALL' });
+  }
+
+  applyTransferCategoriesToAll(categories = ['dophotim']) {
+    const nextCats = Array.isArray(categories)
+      ? categories.map((c) => String(c || '').trim()).filter(Boolean)
+      : ['dophotim'];
+    let count = 0;
+    for (const acc of this.data.accounts) {
+      if (!acc.transferConfig || typeof acc.transferConfig !== 'object') {
+        acc.transferConfig = defaultTransferConfig();
+      }
+      acc.transferConfig = { ...acc.transferConfig, categories: [...nextCats] };
+      count++;
+    }
+    if (count > 0) this.save();
+    return count;
   }
 
   recordTransferStats(accId, { gold = 0, knb = 0, items = 0 }) {
