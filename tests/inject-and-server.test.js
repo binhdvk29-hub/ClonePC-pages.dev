@@ -182,6 +182,18 @@ test('Dashboard HTTP server serves UI, state API, proxy CRUD, account CRUD, and 
     assert.equal(store.getAccount(cloneDto.id).password, 'secret1');
     assert.equal(store.getAccount(cloneDto.id).charName, 'CloneFarm01');
 
+    // Partial toggle of keepRunningAfterDaily preserves username/password/charName/configs
+    const keepRes = await fetch(`${base}/api/accounts`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: cloneDto.id, keepRunningAfterDaily: true })
+    });
+    assert.equal(keepRes.status, 200);
+    assert.equal(store.getAccount(cloneDto.id).keepRunningAfterDaily, true);
+    assert.equal(store.getAccount(cloneDto.id).username, 'clone1');
+    assert.equal(store.getAccount(cloneDto.id).password, 'secret1');
+    assert.equal(store.getAccount(cloneDto.id).charName, 'CloneFarm01');
+
     // Health endpoint
     const healthRes = await fetch(`${base}/api/health`);
     assert.equal(healthRes.status, 200);

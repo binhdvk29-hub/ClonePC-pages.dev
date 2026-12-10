@@ -402,3 +402,43 @@ test('selectBossHkWavePlan supports Method A (RELAY_WAVE on 1 IP) and Method B (
   assert.equal(planB.globalBossCap, 16);
   assert.equal(planB.toStart.length, 14);
 });
+
+test('keepRunningAfterDaily pins clones across shifts and keeps them eligible in DYNAMIC_QUEUE', () => {
+  const groups = [{ id: 'direct', name: 'IP Gốc', maxOnline: 4 }];
+  const vnDate = '2026-12-10';
+  const accounts = [
+    { id: 'c1', username: 'c1', role: 'CLONE', proxyGroupId: 'direct', enabled: true, keepRunningAfterDaily: true, dailyProgress: { farmDoneDate: vnDate } },
+    { id: 'c2', username: 'c2', role: 'CLONE', proxyGroupId: 'direct', enabled: true, keepRunningAfterDaily: false, dailyProgress: { farmDoneDate: '' } },
+    { id: 'c3', username: 'c3', role: 'CLONE', proxyGroupId: 'direct', enabled: true, keepRunningAfterDaily: false, dailyProgress: { farmDoneDate: '' } },
+    { id: 'c4', username: 'c4', role: 'CLONE', proxyGroupId: 'direct', enabled: true, keepRunningAfterDaily: false, dailyProgress: { farmDoneDate: '' } },
+    { id: 'c5', username: 'c5', role: 'CLONE', proxyGroupId: 'direct', enabled: true, keepRunningAfterDaily: false, dailyProgress: { farmDoneDate: '' } }
+  ];
+
+  const shiftPlan = buildShiftPlan(accounts, groups, { maxAccountsPerIp: 4, shiftRotationEnabled: true });
+  const directPlan = shiftPlan.get('direct');
+  assert.equal(directPlan.pinnedMains.length, 1);
+  assert.equal(directPlan.pinnedMains[0].id, 'c1');
+
+  // Pending daily accounts (c2..c4) come first, then keepRunningAfterDaily (c1) fills remaining slot 4 even though farmDoneDate === vnDate
+  const q1 = selectNextAccountsForDynamicQueue({
+    accounts,
+    runningIds: new Set(['c2', 'c3']),
+    proxyGroups: groups,
+    settings: { maxAccountsPerIp: 4, maxConcurrentTabs: 4 },
+    vnDate,
+    pendingMainMailSweep: false
+  });
+  assert.deepEqual(q1.toStart.map((x) => x.account.id), ['c4', 'c5']);
+
+  // Once only c1 is idle after all daily farm done, queue still starts/keeps c1 online
+  const allDone = accounts.map((a) => ({ ...a, dailyProgress: { farmDoneDate: vnDate } }));
+  const q2 = selectNextAccountsForDynamicQueue({
+    accounts: allDone,
+    runningIds: new Set(),
+    proxyGroups: groups,
+    settings: { maxAccountsPerIp: 4, maxConcurrentTabs: 4 },
+    vnDate,
+    pendingMainMailSweep: false
+  });
+  assert.deepEqual(q2.toStart.map((x) => x.account.id), ['c1']);
+});

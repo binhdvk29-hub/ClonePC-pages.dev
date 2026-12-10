@@ -1129,6 +1129,8 @@ export class Coordinator extends EventEmitter {
       if (currentRunningAll.length > maxTabs) {
         let excess = currentRunningAll.length - maxTabs;
         const candidatesToTrim = [...currentRunningAll].sort((a, b) => {
+          const keepDiff = (a.keepRunningAfterDaily ? 1 : 0) - (b.keepRunningAfterDaily ? 1 : 0);
+          if (keepDiff !== 0) return keepDiff;
           const aDone = a.dailyProgress?.farmDoneDate === vnClock.vnDate ? 0 : 1;
           const bDone = b.dailyProgress?.farmDoneDate === vnClock.vnDate ? 0 : 1;
           return aDone - bDone;
@@ -1168,6 +1170,10 @@ export class Coordinator extends EventEmitter {
         continue;
       }
 
+      if (acc.keepRunningAfterDaily && acc.dailyProgress?.farmDoneDate === vnClock.vnDate) {
+        continue;
+      }
+
       const evalRes = evaluateAccountFarmDone({
         account: acc,
         runtime: rt,
@@ -1176,6 +1182,23 @@ export class Coordinator extends EventEmitter {
       });
       const dhbSettled = !rt.dhbDoneSeenAt || (Date.now() - rt.dhbDoneSeenAt) >= 15_000;
       if (evalRes.done && dhbSettled) {
+        if (acc.keepRunningAfterDaily) {
+          rt.finishingOut = true;
+          try {
+            if (acc.transferConfig?.enabled !== false) {
+              await this.runTransferForAccount(acc.id).catch(() => {});
+            }
+            this.store.markAccountFarmDone(acc.id, vnClock.vnDate);
+            this._log(
+              acc.id,
+              `📌 [${acc.username}] Hoàn tất tất cả hoạt động ngày (${evalRes.reason}) & đã dồn Thư → GIỮ CHẠY tiếp (không out)!`,
+              'success'
+            );
+          } finally {
+            rt.finishingOut = false;
+          }
+          continue;
+        }
         rt.finishingOut = true;
         if (acc.transferConfig?.enabled !== false) {
           await this.runTransferForAccount(acc.id).catch(() => {});

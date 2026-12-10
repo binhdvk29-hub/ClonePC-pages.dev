@@ -241,7 +241,7 @@ export function createDashboardServer({ store, coordinator, shutdownToken = '', 
           if (existing) body.password = existing.password;
         }
         const acc = store.upsertAccount(body);
-        if (acc.role === 'MAIN') {
+        if (acc.role === 'MAIN' && body.username !== undefined) {
           if (acc.charName) {
             coordinator.syncMainCharNameToClones(acc.id, acc.charName);
           } else {

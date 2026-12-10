@@ -137,10 +137,13 @@ function renderAll() {
     const hkTxt = tel.bossHoangKim ? ` | HK: ${esc(tel.bossHoangKim)}` : '';
     const waitList = Array.isArray(rt.waitingFor) ? rt.waitingFor : [];
     const waitTxt = rt.status === 'RUNNING' && waitList.length > 0
-      ? `<span class="muted">⏳ Chờ để out: ${esc(waitList.join(', '))}</span>`
+      ? `<span class="muted">${acc.keepRunningAfterDaily ? '⏳ Đang làm (xong giữ chạy)' : '⏳ Chờ để out'}: ${esc(waitList.join(', '))}</span>`
+      : '';
+    const keepBadge = acc.keepRunningAfterDaily && isDoneToday && rt.status === 'RUNNING'
+      ? `<span class="badge b-main" style="margin-right:4px">📌 Đang giữ chạy</span>`
       : '';
     const doneTag = isDoneToday ? `<span class="badge b-run" style="margin-right:4px">✅ Xong ngày</span>` : '';
-    const progress = [doneTag + (rt.actionStatus || rt.phase || ''), dtTxt + pbTxt + knbTxt + dhbTxt + hkTxt, waitTxt].filter(Boolean).join('<br>');
+    const progress = [doneTag + keepBadge + (rt.actionStatus || rt.phase || ''), dtTxt + pbTxt + knbTxt + dhbTxt + hkTxt, waitTxt].filter(Boolean).join('<br>');
     const targetPrefix = acc.role === 'MAIN' ? 'Dồn đi' : 'Về';
 
     return `
@@ -153,6 +156,7 @@ function renderAll() {
         <td>
           <div>${esc(px?.name || acc.proxyGroupId)}</div>
           <div class="muted">${acc.shiftGroup > 0 ? `Ca #${acc.shiftGroup}` : 'Tự xếp ca'}</div>
+          <label class="chk" style="margin-top:4px;font-size:11px;display:inline-flex;align-items:center;gap:4px;cursor:pointer" title="Giữ tài khoản tiếp tục chạy sau khi xong hết hoạt động ngày (không tự out)"><input type="checkbox" data-act="toggle-keep" data-id="${esc(acc.id)}" ${acc.keepRunningAfterDaily ? 'checked' : ''} /> 📌 Giữ chạy</label>
         </td>
         <td>
           ${statusBadge(rt.status)}
@@ -249,6 +253,7 @@ function openAccountDialog({ kind, account = null }) {
       <div class="field"><label>Nhóm IP / Proxy</label><select id="fProxy">${proxyOpts}</select></div>
       <div class="field"><label>Số Ca cố định (0 = tự chia ≤ 8/IP)</label><input type="number" id="fShift" min="0" value="${account?.shiftGroup || 0}" /></div>
       <div class="field"><label>Gửi về Nick Chính</label><select id="fMainId">${mainOpts}</select></div>
+      <div class="field" style="grid-column:1 / -1"><label class="chk"><input type="checkbox" id="fKeepRunning" ${account?.keepRunningAfterDaily ? 'checked' : ''} /> 📌 Giữ chạy sau khi hết tất cả hoạt động (không tự out nhường slot)</label></div>
     </div>
     <hr class="sep" />`}
 
@@ -433,6 +438,7 @@ document.getElementById('btnSaveAccount').addEventListener('click', async () => 
         proxyGroupId: document.getElementById('fProxy').value,
         shiftGroup: Number(document.getElementById('fShift').value || 0),
         mainAccountId: document.getElementById('fMainId').value,
+        keepRunningAfterDaily: Boolean(document.getElementById('fKeepRunning')?.checked),
         autoConfig,
         transferConfig,
         pushRunning: Boolean(editMode.accountId)
@@ -460,6 +466,7 @@ document.getElementById('btnSaveAutoAllTabs').addEventListener('click', async ()
           proxyGroupId: document.getElementById('fProxy').value,
           shiftGroup: Number(document.getElementById('fShift').value || 0),
           mainAccountId: document.getElementById('fMainId').value,
+          keepRunningAfterDaily: Boolean(document.getElementById('fKeepRunning')?.checked),
           autoConfig,
           transferConfig,
           pushRunning: false
@@ -833,6 +840,22 @@ document.getElementById('btnSaveSettings').onclick = async () => {
 };
 
 // Table & proxy action delegates
+document.getElementById('accountsTbody').addEventListener('change', async (ev) => {
+  const chk = ev.target.closest('input[type="checkbox"][data-act="toggle-keep"]');
+  if (!chk) return;
+  const id = chk.dataset.id;
+  const checked = chk.checked;
+  chk.disabled = true;
+  try {
+    await api('/api/accounts', 'POST', { id, keepRunningAfterDaily: checked });
+  } catch (err) {
+    chk.checked = !checked;
+    alert(err.message);
+  } finally {
+    chk.disabled = false;
+  }
+});
+
 document.getElementById('accountsTbody').addEventListener('click', async (ev) => {
   const btn = ev.target.closest('button[data-act]');
   if (!btn) return;

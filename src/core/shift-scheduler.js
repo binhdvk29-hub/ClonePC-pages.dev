@@ -45,10 +45,13 @@ export function buildShiftPlan(accounts = [], proxyGroups = [], settings = {}) {
       continue;
     }
 
-    // Reserve slots for pinned MAIN accounts on this same IP (at most cap - 1 if clones exist)
-    const pinnedMains = clones.length > 0 ? mains.slice(0, Math.max(0, cap - 1)) : mains.slice(0, cap);
-    const overflowMains = mains.slice(pinnedMains.length);
-    const rotatable = [...clones, ...overflowMains];
+    // Reserve slots for pinned MAIN accounts + keepRunningAfterDaily clones (at most cap - 1 if rotatable clones exist)
+    const keepClones = clones.filter((a) => a.keepRunningAfterDaily);
+    const normalClones = clones.filter((a) => !a.keepRunningAfterDaily);
+    const pinCandidates = [...mains, ...keepClones];
+    const pinnedMains = normalClones.length > 0 ? pinCandidates.slice(0, Math.max(0, cap - 1)) : pinCandidates.slice(0, cap);
+    const overflowMains = pinCandidates.slice(pinnedMains.length);
+    const rotatable = [...normalClones, ...overflowMains];
     const slotPerShift = Math.max(1, cap - pinnedMains.length);
 
     if (!rotationEnabled) {
@@ -334,6 +337,14 @@ export function selectNextAccountsForDynamicQueue({
       }
     }
   }
+  // 4. Accounts marked keepRunningAfterDaily stay/come back online whenever a slot is free
+  for (const acc of eligibleIdle) {
+    if (seenCandidate.has(acc.id)) continue;
+    if (acc.keepRunningAfterDaily) {
+      seenCandidate.add(acc.id);
+      orderedCandidates.push({ account: acc, mailSweepOnly: false });
+    }
+  }
 
   const toStart = [];
   for (const item of orderedCandidates) {
@@ -421,9 +432,10 @@ export function selectBossHkWavePlan({
 
   const toStop = [];
   if (pendingIdle.length > 0) {
-    for (const rAcc of runningAccounts) {
-      if (pausedIds.has(rAcc.id)) continue;
-      if (!hasClearedSlot(rAcc)) continue;
+    const doneRunning = runningAccounts
+      .filter((rAcc) => !pausedIds.has(rAcc.id) && hasClearedSlot(rAcc))
+      .sort((a, b) => (a.keepRunningAfterDaily ? 1 : 0) - (b.keepRunningAfterDaily ? 1 : 0));
+    for (const rAcc of doneRunning) {
       const pid = groupsById.has(rAcc.proxyGroupId) ? rAcc.proxyGroupId : 'direct';
       if (pendingGroupsNeedSlot.has(pid) || globalNeedSlots) {
         toStop.push(rAcc);

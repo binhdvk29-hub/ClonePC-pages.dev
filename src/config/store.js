@@ -266,6 +266,9 @@ export function normalizeAccount(raw = {}, existing = null) {
     shiftGroup: Number.isFinite(Number(raw.shiftGroup ?? existing?.shiftGroup))
       ? Math.max(0, Math.floor(Number(raw.shiftGroup ?? existing?.shiftGroup)))
       : 0, // 0 = auto balance <=8 per IP
+    keepRunningAfterDaily: raw.keepRunningAfterDaily !== undefined
+      ? Boolean(raw.keepRunningAfterDaily)
+      : Boolean(existing?.keepRunningAfterDaily || false),
     enabled: raw.enabled !== undefined ? Boolean(raw.enabled) : (existing?.enabled ?? true),
     notes: String(raw.notes ?? existing?.notes ?? '').trim(),
     autoConfig: mergedAuto,
