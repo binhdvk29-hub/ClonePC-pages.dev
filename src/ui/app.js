@@ -75,8 +75,13 @@ function renderAll() {
 
   const qSum = state.queueSummary || {};
   const bossInfo = qSum.bossHk || {};
+  const phaseSub = qSum.phase === 'DAILY'
+    ? `Pha 1 HĐ ngày: <b>${qSum.dailyDoneCount ?? qSum.farmDoneCount ?? 0}/${qSum.dailyTotalCount ?? qSum.totalEnabled}</b>`
+    : (qSum.phase === 'TOWER'
+      ? `Pha 2 🗼 Tháp: <b>${qSum.towerDoneCount || 0}/${qSum.towerTotalCount || 0}</b>${qSum.topTowerFpm > 0 ? ` • Top ${qSum.topTowerFpm}t/p` : ''}`
+      : `Xong ngày: <b>${qSum.farmDoneCount || 0}/${qSum.totalEnabled}</b>`);
   const queueSub = qSum.totalEnabled
-    ? `Xong ngày: <b>${qSum.farmDoneCount || 0}/${qSum.totalEnabled}</b> (${qSum.schedulerMode === 'FIXED_SHIFT' ? 'Xoay ca' : 'Cuốn chiếu'})`
+    ? `${phaseSub} (${qSum.schedulerMode === 'FIXED_SHIFT' ? 'Xoay ca' : 'Cuốn chiếu'})`
     : (state.schedulerRunning ? '🟢 Hệ thống đang chạy' : '⚪ Chế độ chờ');
   const avgSecText = bossInfo.avgKillSec > 0 ? ` • TB ${bossInfo.avgKillSec}s/acc` : '';
   const todayKillText = bossInfo.totalKillsToday > 0 ? ` • Hạ hôm nay: <b>${bossInfo.totalKillsToday}</b> lượt${avgSecText}` : '';
@@ -162,8 +167,17 @@ function renderAll() {
     const keepBadge = acc.keepRunningAfterDaily && isDoneToday && rt.status === 'RUNNING'
       ? `<span class="badge b-main" style="margin-right:4px">📌 Đang giữ chạy</span>`
       : '';
+    const wantsTower = Boolean(acc.autoConfig?.thapNeDon || (acc.autoConfig?.afterDailyEnabled && acc.autoConfig?.thap && !acc.autoConfig?.afterDailyFarm));
+    const isTowerDone = Boolean(vnDate && acc.dailyProgress?.towerDoneDate === vnDate);
+    const liveFpm = (typeof rt.towerLiveFpm === 'number' && rt.towerLiveFpm >= 0) ? rt.towerLiveFpm : Number(acc.dailyProgress?.towerSpeedFpm || 0);
+    const floorNum = (typeof rt.towerLatestFloor === 'number' && rt.towerLatestFloor > 0) ? rt.towerLatestFloor : Number(acc.dailyProgress?.towerFloorToday || 0);
+    const towerBadge = isTowerDone
+      ? `<span class="badge b-run" style="margin-right:4px">🏆 Xong Tháp 1000</span>`
+      : ((liveFpm > 0 || (rt.status === 'RUNNING' && floorNum > 0))
+        ? `<span class="badge b-info" style="margin-right:4px">🗼 ${floorNum || '?'}/1000${liveFpm > 0 ? ` ⚡${liveFpm}t/p` : ''}</span>`
+        : (isDoneToday && wantsTower ? `<span class="badge b-clone" style="margin-right:4px">🗼 Chờ Pha 2 Tháp</span>` : ''));
     const doneTag = isDoneToday ? `<span class="badge b-run" style="margin-right:4px">✅ Xong ngày</span>` : '';
-    const progress = [doneTag + keepBadge + (rt.actionStatus || rt.phase || ''), dtTxt + pbTxt + knbTxt + dhbTxt + hkTxt, waitTxt].filter(Boolean).join('<br>');
+    const progress = [doneTag + towerBadge + keepBadge + (rt.actionStatus || rt.phase || ''), dtTxt + pbTxt + knbTxt + dhbTxt + hkTxt, waitTxt].filter(Boolean).join('<br>');
     const targetPrefix = acc.role === 'MAIN' ? 'Dồn đi' : 'Về';
 
     return `

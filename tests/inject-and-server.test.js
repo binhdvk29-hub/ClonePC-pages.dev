@@ -57,7 +57,9 @@ test('All generated browser injection scripts parse with zero syntax errors and 
   assert.equal(auto.includes('__ALL_OTHERS__'), true);
   assert.equal(auto.includes('suDungDaiHongBao'), true);
   assert.equal(auto.includes('isDhbTuiKey'), true);
-  assert.equal(auto.includes("useAll: true, maxUses: 100"), true);
+  assert.equal(auto.includes('useAll: true, maxUses: 100'), true);
+  assert.equal(auto.includes('towerFloor'), true);
+  assert.equal(auto.includes('towerToday'), true);
   assert.equal(auto.includes("kind === 'dhb'"), true);
   assert.equal(mailSend.includes('u20mail'), true);
   assert.equal(mailSend.includes('knbTop'), true);

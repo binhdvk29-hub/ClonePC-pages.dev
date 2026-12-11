@@ -224,10 +224,50 @@ export function getBossHkWindow(nowMs = Date.now(), { prepMinutes = 3, durationM
   };
 }
 
-export function evaluateAccountFarmDone({ account, runtime, settings, vnDate, nowMs = Date.now() }) {
+export function accountWantsTower(account) {
+  const ac = account?.autoConfig || {};
+  return Boolean(ac.thapNeDon || (ac.afterDailyEnabled && ac.thap && !ac.afterDailyFarm));
+}
+
+export function accountNeedsPhase1Daily(account, vnDate) {
+  if (!account || !account.enabled) return false;
+  if (account.autoConfig?.thapNeDon) return false;
+  return account.dailyProgress?.farmDoneDate !== vnDate;
+}
+
+export const TOWER_SAMPLE_MS = 3 * 60_000;
+export const TOWER_MIN_SPEED_GAIN_RATIO = 1.15;
+export const TOWER_MIN_SPEED_GAIN_ABS = 0.5;
+export const TOWER_PROTECT_FLOOR = 900;
+export const TOWER_SLOW_COOLDOWN_MS = 10 * 60_000;
+
+export function evaluateAccountFarmDone({ account, runtime, settings, vnDate, nowMs = Date.now(), deferTower = false }) {
+  const wantsTower = accountWantsTower(account);
+  const onlyTower = Boolean(account?.autoConfig?.thapNeDon);
+  const afterTower = !onlyTower && Boolean(account?.autoConfig?.afterDailyEnabled && account?.autoConfig?.thap && !account?.autoConfig?.afterDailyFarm);
+  const towerDonePersisted = account?.dailyProgress?.towerDoneDate === vnDate;
+
   if (account?.dailyProgress?.farmDoneDate && account.dailyProgress.farmDoneDate === vnDate) {
-    return { done: true, reason: 'ALREADY_DONE' };
+    if (!wantsTower || towerDonePersisted || deferTower) {
+      return { done: true, reason: 'ALREADY_DONE', waitingFor: [] };
+    }
+    if (!runtime || runtime.status !== 'RUNNING' || !runtime.autoInstalled) {
+      return { done: false, reason: 'NOT_READY' };
+    }
+    const maxMsTower = Math.max(15, Number(settings?.maxMinutesPerAccount || 120)) * 60_000;
+    if (runtime.startedAt && (nowMs - runtime.startedAt) >= maxMsTower) {
+      return { done: true, reason: 'TIMEOUT', waitingFor: [] };
+    }
+    const telTower = runtime.telemetry || {};
+    if (!runtime.startedAt || (nowMs - runtime.startedAt) < 60_000 || typeof telTower.dtDone !== 'boolean') {
+      return { done: false, reason: 'SETTLING' };
+    }
+    if (telTower.towerDone === true) {
+      return { done: true, reason: 'TOWER_COMPLETE', waitingFor: [] };
+    }
+    return { done: false, reason: 'TOWER_CLIMBING', waitingFor: ['Leo Tháp'] };
   }
+
   if (!runtime || runtime.status !== 'RUNNING' || !runtime.autoInstalled) {
     return { done: false, reason: 'NOT_READY' };
   }
@@ -242,9 +282,11 @@ export function evaluateAccountFarmDone({ account, runtime, settings, vnDate, no
     return { done: false, reason: 'SETTLING' };
   }
 
+  if (deferTower && onlyTower) {
+    return { done: true, reason: 'DEFER_ONLY_TOWER', waitingFor: [] };
+  }
+
   const ac = account.autoConfig || {};
-  const onlyTower = Boolean(ac.thapNeDon);
-  const afterTower = !onlyTower && Boolean(ac.afterDailyEnabled && ac.thap && !ac.afterDailyFarm);
   const needsTower = onlyTower || afterTower;
 
   const levelVal = typeof tel.level === 'number' && Number.isFinite(tel.level) ? tel.level : 0;
@@ -280,7 +322,8 @@ export function evaluateAccountFarmDone({ account, runtime, settings, vnDate, no
     String(tel.daiHongBao || '').startsWith('1/');
 
   const dhbOpenedOk = onlyTower || ac.dungDaiHongBao === false || Number(tel.dhbInBag || 0) === 0;
-  const towerOk = !needsTower || tel.towerDone === true;
+  const effectiveNeedTower = needsTower && !deferTower;
+  const towerOk = !effectiveNeedTower || towerDonePersisted || tel.towerDone === true;
 
   const waitingFor = [];
   if (!dtOk) waitingFor.push('DT');
@@ -291,7 +334,10 @@ export function evaluateAccountFarmDone({ account, runtime, settings, vnDate, no
   if (!towerOk) waitingFor.push('Leo Tháp');
 
   if (waitingFor.length === 0) {
-    return { done: true, reason: 'COMPLETE', checks: { dtOk, pbOk, knbOk, dhbExchangedOk, dhbOpenedOk, towerOk }, waitingFor };
+    const completeReason = (deferTower && afterTower)
+      ? 'DAILY_COMPLETE_DEFER_TOWER'
+      : (needsTower ? 'TOWER_COMPLETE' : 'COMPLETE');
+    return { done: true, reason: completeReason, checks: { dtOk, pbOk, knbOk, dhbExchangedOk, dhbOpenedOk, towerOk }, waitingFor };
   }
   return {
     done: false,
@@ -308,7 +354,9 @@ export function selectNextAccountsForDynamicQueue({
   proxyGroups = [],
   settings = {},
   vnDate = '',
-  pendingMainMailSweep = false
+  pendingMainMailSweep = false,
+  towerSlowCooldownUntil = new Map(),
+  nowMs = Date.now()
 }) {
   const globalMaxPerIp = Math.max(1, Math.min(MAX_ACCOUNTS_PER_IP, Number(settings.maxAccountsPerIp) || MAX_ACCOUNTS_PER_IP));
   const globalCap = Number(settings.maxConcurrentTabs) > 0 ? Number(settings.maxConcurrentTabs) : Infinity;
@@ -325,9 +373,8 @@ export function selectNextAccountsForDynamicQueue({
     onlineByGroup.set(pid, (onlineByGroup.get(pid) || 0) + 1);
   }
 
-  const remainingTodayCount = accounts.filter(
-    (a) => a.enabled && a.dailyProgress?.farmDoneDate !== vnDate
-  ).length;
+  const remainingTodayCount = accounts.filter((a) => accountNeedsPhase1Daily(a, vnDate)).length;
+  const inTowerPhase = remainingTodayCount === 0;
 
   const eligibleIdle = accounts.filter((a) => a.enabled && !activeIds.has(a.id));
   const seenCandidate = new Set();
@@ -340,7 +387,7 @@ export function selectNextAccountsForDynamicQueue({
       orderedCandidates.push({ account: acc, mailSweepOnly: false });
     }
   }
-  // 2. Option 1: Accounts marked keepRunningAfterDaily reopen FIRST (after Boss HK or when slot frees)
+  // 2. Option 1: Accounts marked keepRunningAfterDaily reopen FIRST
   for (const acc of eligibleIdle) {
     if (seenCandidate.has(acc.id)) continue;
     if (acc.keepRunningAfterDaily) {
@@ -348,10 +395,10 @@ export function selectNextAccountsForDynamicQueue({
       orderedCandidates.push({ account: acc, mailSweepOnly: false });
     }
   }
-  // 3. Accounts that still need to complete daily farm today
+  // 3. Phase 1: Accounts that still need to complete daily farm today (priority before Tower!)
   for (const acc of eligibleIdle) {
     if (seenCandidate.has(acc.id)) continue;
-    if (acc.dailyProgress?.farmDoneDate !== vnDate) {
+    if (accountNeedsPhase1Daily(acc, vnDate)) {
       seenCandidate.add(acc.id);
       orderedCandidates.push({ account: acc, mailSweepOnly: false });
     }
@@ -364,6 +411,31 @@ export function selectNextAccountsForDynamicQueue({
         seenCandidate.add(acc.id);
         orderedCandidates.push({ account: acc, mailSweepOnly: true });
       }
+    }
+  }
+  // 5. Phase 2: Once ALL clones finish Phase 1 daily tasks, prioritize fast Tower climbers to 1000 floors
+  if (inTowerPhase) {
+    const towerRankScore = (acc) => {
+      const fpm = Number(acc.dailyProgress?.towerSpeedFpm || 0);
+      const measuredDate = String(acc.dailyProgress?.towerSpeedDate || '');
+      if (fpm > 0) return fpm;
+      return measuredDate ? 0 : Number.POSITIVE_INFINITY; // Probe unmeasured accounts once; 0 fpm goes last
+    };
+    const towerCandidates = eligibleIdle
+      .map((acc, idx) => ({ acc, idx }))
+      .filter(({ acc }) => !seenCandidate.has(acc.id) && accountWantsTower(acc) && acc.dailyProgress?.towerDoneDate !== vnDate)
+      .sort((a, b) => {
+        const coolA = (towerSlowCooldownUntil.get(a.acc.id) || 0) > nowMs ? 1 : 0;
+        const coolB = (towerSlowCooldownUntil.get(b.acc.id) || 0) > nowMs ? 1 : 0;
+        if (coolA !== coolB) return coolA - coolB;
+        const sA = towerRankScore(a.acc);
+        const sB = towerRankScore(b.acc);
+        if (sA !== sB) return sB - sA;
+        return a.idx - b.idx;
+      });
+    for (const { acc } of towerCandidates) {
+      seenCandidate.add(acc.id);
+      orderedCandidates.push({ account: acc, mailSweepOnly: false });
     }
   }
 
@@ -381,7 +453,116 @@ export function selectNextAccountsForDynamicQueue({
     onlineByGroup.set(pid, curGroupCount + 1);
   }
 
-  return { toStart, remainingTodayCount };
+  return { toStart, remainingTodayCount, inTowerPhase };
+}
+
+export function selectTowerSpeedSwapPlan({
+  accounts = [],
+  runningAccounts = [],
+  runtimesById = new Map(),
+  pausedIds = new Set(),
+  proxyGroups = [],
+  settings = {},
+  vnDate = '',
+  towerSlowCooldownUntil = new Map(),
+  nowMs = Date.now()
+}) {
+  if (accounts.some((a) => accountNeedsPhase1Daily(a, vnDate))) {
+    return { swaps: [] };
+  }
+
+  const globalMaxPerIp = Math.max(1, Math.min(MAX_ACCOUNTS_PER_IP, Number(settings.maxAccountsPerIp) || MAX_ACCOUNTS_PER_IP));
+  const groupsById = new Map(proxyGroups.map((g) => [g.id, g]));
+  const runningIds = new Set(runningAccounts.map((a) => a.id));
+  const activeIds = new Set([...runningIds, ...pausedIds]);
+
+  const onlineByGroup = new Map();
+  for (const acc of accounts) {
+    if (!activeIds.has(acc.id)) continue;
+    const pid = groupsById.has(acc.proxyGroupId) ? acc.proxyGroupId : 'direct';
+    onlineByGroup.set(pid, (onlineByGroup.get(pid) || 0) + 1);
+  }
+
+  const waitingChallengers = accounts
+    .map((acc, idx) => ({ acc, idx }))
+    .filter(({ acc }) =>
+      acc.enabled &&
+      !activeIds.has(acc.id) &&
+      accountWantsTower(acc) &&
+      acc.dailyProgress?.towerDoneDate !== vnDate &&
+      (towerSlowCooldownUntil.get(acc.id) || 0) <= nowMs
+    )
+    .map(({ acc, idx }) => {
+      const fpm = Number(acc.dailyProgress?.towerSpeedFpm || 0);
+      const isUnmeasured = fpm <= 0 && !String(acc.dailyProgress?.towerSpeedDate || '');
+      return { acc, idx, fpm, isUnmeasured };
+    })
+    .filter((c) => c.fpm > 0 || c.isUnmeasured)
+    .sort((a, b) => {
+      if (a.isUnmeasured !== b.isUnmeasured) return a.isUnmeasured ? -1 : 1;
+      if (a.fpm !== b.fpm) return b.fpm - a.fpm;
+      return a.idx - b.idx;
+    });
+
+  if (waitingChallengers.length === 0) return { swaps: [] };
+
+  const getRt = (id) => (runtimesById instanceof Map ? runtimesById.get(id) : runtimesById[id]);
+  const slowRunning = [];
+  for (const acc of runningAccounts) {
+    if (pausedIds.has(acc.id) || acc.keepRunningAfterDaily) continue;
+    if (!accountWantsTower(acc) || acc.dailyProgress?.towerDoneDate === vnDate) continue;
+    const rt = getRt(acc.id);
+    if (!rt || rt.status !== 'RUNNING' || rt.finishingOut) continue;
+    if (!rt.towerSampleReady || typeof rt.towerLiveFpm !== 'number' || rt.towerLiveFpm < 0) continue;
+    const curFloor = Number(rt.towerLatestFloor ?? -1);
+    if (curFloor >= TOWER_PROTECT_FLOOR) continue;
+    slowRunning.push({
+      acc,
+      rt,
+      fpm: rt.towerLiveFpm,
+      pid: groupsById.has(acc.proxyGroupId) ? acc.proxyGroupId : 'direct'
+    });
+  }
+
+  if (slowRunning.length === 0) return { swaps: [] };
+  slowRunning.sort((a, b) => a.fpm - b.fpm);
+
+  const swaps = [];
+  const usedSlowIds = new Set();
+  let probeUsed = false;
+
+  for (const chal of waitingChallengers) {
+    const chalPid = groupsById.has(chal.acc.proxyGroupId) ? chal.acc.proxyGroupId : 'direct';
+    const chalGroup = groupsById.get(chalPid) || { id: chalPid, maxOnline: globalMaxPerIp };
+    const chalCap = Math.max(1, Math.min(globalMaxPerIp, Number(chalGroup.maxOnline) || globalMaxPerIp, MAX_ACCOUNTS_PER_IP));
+    const chalGroupHasSpace = (onlineByGroup.get(chalPid) || 0) < chalCap;
+
+    const matchSlow = slowRunning.find((s) => {
+      if (usedSlowIds.has(s.acc.id)) return false;
+      if (s.pid !== chalPid && !chalGroupHasSpace) return false;
+      if (chal.isUnmeasured) {
+        if (probeUsed) return false;
+        const elapsedMs = s.rt.towerMeasureStartAt > 0 ? (nowMs - s.rt.towerMeasureStartAt) : 0;
+        return elapsedMs >= 5 * 60_000 || s.fpm < 2.0;
+      }
+      return chal.fpm >= s.fpm * TOWER_MIN_SPEED_GAIN_RATIO && (chal.fpm - s.fpm) >= TOWER_MIN_SPEED_GAIN_ABS;
+    });
+
+    if (!matchSlow) continue;
+    usedSlowIds.add(matchSlow.acc.id);
+    if (chal.isUnmeasured) probeUsed = true;
+    onlineByGroup.set(matchSlow.pid, Math.max(0, (onlineByGroup.get(matchSlow.pid) || 1) - 1));
+    onlineByGroup.set(chalPid, (onlineByGroup.get(chalPid) || 0) + 1);
+    swaps.push({
+      stopAccount: matchSlow.acc,
+      startAccount: chal.acc,
+      stopFpm: matchSlow.fpm,
+      startFpm: chal.fpm,
+      isProbe: chal.isUnmeasured
+    });
+  }
+
+  return { swaps };
 }
 
 export function selectBossHkWavePlan({

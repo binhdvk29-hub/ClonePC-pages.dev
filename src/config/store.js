@@ -283,6 +283,10 @@ export function normalizeAccount(raw = {}, existing = null) {
     },
     dailyProgress: {
       farmDoneDate: String(raw.dailyProgress?.farmDoneDate ?? existing?.dailyProgress?.farmDoneDate ?? ''),
+      towerDoneDate: String(raw.dailyProgress?.towerDoneDate ?? existing?.dailyProgress?.towerDoneDate ?? ''),
+      towerSpeedFpm: Math.max(0, Number(raw.dailyProgress?.towerSpeedFpm ?? existing?.dailyProgress?.towerSpeedFpm ?? 0) || 0),
+      towerSpeedDate: String(raw.dailyProgress?.towerSpeedDate ?? existing?.dailyProgress?.towerSpeedDate ?? ''),
+      towerFloorToday: Math.max(0, Number(raw.dailyProgress?.towerFloorToday ?? existing?.dailyProgress?.towerFloorToday ?? 0) || 0),
       bossHkSlotsDone: Array.isArray(raw.dailyProgress?.bossHkSlotsDone)
         ? raw.dailyProgress.bossHkSlotsDone.map(String)
         : (Array.isArray(existing?.dailyProgress?.bossHkSlotsDone) ? [...existing.dailyProgress.bossHkSlotsDone] : []),
@@ -765,13 +769,74 @@ export class ConfigStore {
     const acc = this.getAccount(accId);
     if (!acc) return false;
     if (!acc.dailyProgress || typeof acc.dailyProgress !== 'object') {
-      acc.dailyProgress = { farmDoneDate: '', bossHkSlotsDone: [], bossHkKillsDate: '', bossHkKillsToday: 0 };
+      acc.dailyProgress = {
+        farmDoneDate: '', towerDoneDate: '', towerSpeedFpm: 0, towerSpeedDate: '', towerFloorToday: 0,
+        bossHkSlotsDone: [], bossHkKillsDate: '', bossHkKillsToday: 0
+      };
     }
     const d = String(vnDate || '');
     if (acc.dailyProgress.farmDoneDate === d) return true;
     acc.dailyProgress.farmDoneDate = d;
     this.save();
     return true;
+  }
+
+  markAccountTowerDone(accId, vnDate) {
+    const acc = this.getAccount(accId);
+    if (!acc) return false;
+    if (!acc.dailyProgress || typeof acc.dailyProgress !== 'object') {
+      acc.dailyProgress = {
+        farmDoneDate: '', towerDoneDate: '', towerSpeedFpm: 0, towerSpeedDate: '', towerFloorToday: 0,
+        bossHkSlotsDone: [], bossHkKillsDate: '', bossHkKillsToday: 0
+      };
+    }
+    const d = String(vnDate || '');
+    let changed = false;
+    if (acc.dailyProgress.towerDoneDate !== d) {
+      acc.dailyProgress.towerDoneDate = d;
+      changed = true;
+    }
+    if (acc.autoConfig?.thapNeDon && acc.dailyProgress.farmDoneDate !== d) {
+      acc.dailyProgress.farmDoneDate = d;
+      changed = true;
+    }
+    if (changed) this.save();
+    return true;
+  }
+
+  updateAccountTowerMetrics(accId, { speedFpm = null, speedDate = '', floorToday = null } = {}) {
+    const acc = this.getAccount(accId);
+    if (!acc) return false;
+    if (!acc.dailyProgress || typeof acc.dailyProgress !== 'object') {
+      acc.dailyProgress = {
+        farmDoneDate: '', towerDoneDate: '', towerSpeedFpm: 0, towerSpeedDate: '', towerFloorToday: 0,
+        bossHkSlotsDone: [], bossHkKillsDate: '', bossHkKillsToday: 0
+      };
+    }
+    let changed = false;
+    if (typeof speedFpm === 'number' && Number.isFinite(speedFpm) && speedFpm >= 0) {
+      const prev = Number(acc.dailyProgress.towerSpeedFpm || 0);
+      const smoothed = prev > 0
+        ? Math.round((0.6 * speedFpm + 0.4 * prev) * 100) / 100
+        : Math.round(speedFpm * 100) / 100;
+      if (acc.dailyProgress.towerSpeedFpm !== smoothed) {
+        acc.dailyProgress.towerSpeedFpm = smoothed;
+        changed = true;
+      }
+      if (speedDate && acc.dailyProgress.towerSpeedDate !== String(speedDate)) {
+        acc.dailyProgress.towerSpeedDate = String(speedDate);
+        changed = true;
+      }
+    }
+    if (typeof floorToday === 'number' && Number.isFinite(floorToday) && floorToday >= 0) {
+      const nextFloor = Math.max(Number(acc.dailyProgress.towerFloorToday || 0), Math.floor(floorToday));
+      if (nextFloor !== acc.dailyProgress.towerFloorToday) {
+        acc.dailyProgress.towerFloorToday = nextFloor;
+        changed = true;
+      }
+    }
+    if (changed) this.save();
+    return changed;
   }
 
   markAccountBossSlotDone(accId, slotId, vnDate) {
@@ -806,8 +871,13 @@ export class ConfigStore {
     let count = 0;
     for (const acc of this.data.accounts) {
       if (accId && acc.id !== accId) continue;
+      const keepSpeedFpm = Math.max(0, Number(acc.dailyProgress?.towerSpeedFpm || 0) || 0);
       acc.dailyProgress = {
         farmDoneDate: '',
+        towerDoneDate: '',
+        towerSpeedFpm: keepSpeedFpm,
+        towerSpeedDate: '',
+        towerFloorToday: 0,
         bossHkSlotsDone: [],
         bossHkKillsDate: '',
         bossHkKillsToday: 0
