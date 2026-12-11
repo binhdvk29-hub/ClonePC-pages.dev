@@ -65,6 +65,9 @@ test('All generated browser injection scripts parse with zero syntax errors and 
   assert.equal(auto.includes('dt.mua'), true);
   assert.equal(auto.includes('dt.danh'), true);
   assert.equal(auto.includes('lienDauDone'), true);
+  assert.equal(auto.includes('syncGameBlackScreenMode'), true);
+  assert.equal(auto.includes('treoMayToiManHinh'), true);
+  assert.equal(auto.includes('blackScreenOn'), true);
   assert.equal(auto.includes('towerFloor'), true);
   assert.equal(auto.includes('towerToday'), true);
   assert.equal(auto.includes("kind === 'dhb'"), true);

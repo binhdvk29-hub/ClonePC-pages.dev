@@ -49,7 +49,8 @@ export function defaultAutoConfig(role = 'CLONE') {
     afterTowerStMax: 0,
     lienDau: false,
     lienDauMua: 0,
-    uyThacWhenOut: true
+    uyThacWhenOut: false,
+    treoMayToiManHinh: true
   };
 }
 
@@ -88,7 +89,8 @@ export function compactFarmPreset() {
     afterTowerHetAction: 'FARM',
     lienDau: false,
     lienDauMua: 0,
-    uyThacWhenOut: true
+    uyThacWhenOut: false,
+    treoMayToiManHinh: true
   };
 }
 
@@ -264,7 +266,8 @@ export function normalizeAccount(raw = {}, existing = null) {
   mergedAuto.doiNguyenLieu = normalizeDoiNguyenLieu(mergedAuto.doiNguyenLieu);
   mergedAuto.lienDau = Boolean(mergedAuto.lienDau);
   mergedAuto.lienDauMua = Math.max(0, Math.min(20, Math.floor(Number(mergedAuto.lienDauMua) || 0)));
-  mergedAuto.uyThacWhenOut = mergedAuto.uyThacWhenOut !== false;
+  mergedAuto.uyThacWhenOut = Boolean(mergedAuto.uyThacWhenOut);
+  mergedAuto.treoMayToiManHinh = mergedAuto.treoMayToiManHinh !== false;
   return {
     id: String(raw.id || existing?.id || crypto.randomUUID()),
     username: String(raw.username ?? existing?.username ?? '').trim(),
@@ -722,7 +725,8 @@ export class ConfigStore {
         }
         merged.lienDau = Boolean(merged.lienDau);
         merged.lienDauMua = Math.max(0, Math.min(20, Math.floor(Number(merged.lienDauMua) || 0)));
-        merged.uyThacWhenOut = merged.uyThacWhenOut !== false;
+        merged.uyThacWhenOut = Boolean(merged.uyThacWhenOut);
+        merged.treoMayToiManHinh = merged.treoMayToiManHinh !== false;
         acc.autoConfig = merged;
       }
       if (transferConfig && typeof transferConfig === 'object' && (!applyAll || acc.role === 'CLONE')) {

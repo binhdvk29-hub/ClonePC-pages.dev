@@ -173,8 +173,8 @@ function renderAll() {
     const keepBadge = acc.keepRunningAfterDaily && isDoneToday && rt.status === 'RUNNING'
       ? `<span class="badge b-main" style="margin-right:4px">📌 Đang giữ chạy</span>`
       : '';
-    const uyThacBadge = (!isOnline && acc.dailyProgress?.lastUyThacAt > 0 && (Date.now() - acc.dailyProgress.lastUyThacAt) < 12 * 3600_000)
-      ? `<span class="badge b-clone" style="margin-right:4px" title="Đang bật Ủy thác rời mạng tự động">🌙 Ủy thác</span>`
+    const blackBadge = (rt.status === 'RUNNING' && tel.blackScreenOn === true)
+      ? `<span class="badge b-clone" style="margin-right:4px" title="Game đang bật Màn hình đen tiết kiệm RAM/CPU">🌑 Màn đen</span>`
       : '';
     const wantsTower = Boolean(acc.autoConfig?.thapNeDon || (acc.autoConfig?.afterDailyEnabled && acc.autoConfig?.thap && !acc.autoConfig?.afterDailyFarm));
     const isTowerDone = Boolean(vnDate && acc.dailyProgress?.towerDoneDate === vnDate);
@@ -191,7 +191,7 @@ function renderAll() {
       ? `<span class="badge ${spEv.tier === 'FAST' ? 'b-run' : (spEv.tier === 'SLOW' ? 'b-err' : (spEv.tier === 'MEDIUM' ? 'b-info' : 'b-clone'))}" style="margin-right:4px" title="Xếp hạng tốc độ leo tháp (${spEv.rank}/${spEv.totalRanked})">${esc(spEv.label)}</span>`
       : '';
     const doneTag = isDoneToday ? `<span class="badge b-run" style="margin-right:4px">✅ Xong ngày</span>` : '';
-    const progress = [doneTag + towerBadge + speedRankBadge + uyThacBadge + keepBadge + (rt.actionStatus || rt.phase || ''), dtTxt + pbTxt + knbTxt + dhbTxt + ldTxt + hkTxt, waitTxt].filter(Boolean).join('<br>');
+    const progress = [doneTag + towerBadge + speedRankBadge + blackBadge + keepBadge + (rt.actionStatus || rt.phase || ''), dtTxt + pbTxt + knbTxt + dhbTxt + ldTxt + hkTxt, waitTxt].filter(Boolean).join('<br>');
     const targetPrefix = acc.role === 'MAIN' ? 'Dồn đi' : 'Về';
 
     return `
@@ -272,7 +272,7 @@ function openAccountDialog({ kind, account = null }) {
     thap: false, thapNeDon: false, thapAfterMode: 'NORMAL', thapNeDonStyle: 'AUTO', thapOrbitSpeed: 'FAST',
     onlyTowerHetAction: 'FARM', onlyTowerStMax: 0, afterTowerHetAction: 'FARM', afterTowerStMax: 0,
     qua: true, khan: true, ttl: true, tt2: true, theGiaoDich: false, knbMua: 0,
-    lienDau: false, lienDauMua: 0, uyThacWhenOut: true,
+    lienDau: false, lienDauMua: 0, uyThacWhenOut: false, treoMayToiManHinh: true,
     doiNguyenLieu: []
   };
   const afterActionVal = !ac.afterDailyEnabled ? 'OFF' : ((ac.thap && !ac.afterDailyFarm) ? 'TOWER' : 'FARM');
@@ -338,7 +338,7 @@ function openAccountDialog({ kind, account = null }) {
       <label class="chk"><input type="checkbox" id="aTtl" ${ac.ttl ? 'checked' : ''} /> Tiên Thảo Lộ</label>
       <label class="chk"><input type="checkbox" id="aTt2" ${ac.tt2 ? 'checked' : ''} /> Tiên Thảo Lộ ĐB</label>
       <label class="chk"><input type="checkbox" id="aGd" ${ac.theGiaoDich ? 'checked' : ''} /> Mua Thẻ Giao Dịch</label>
-      <label class="chk"><input type="checkbox" id="aUyThacOut" ${ac.uyThacWhenOut !== false ? 'checked' : ''} /> 🌙 Tự Ủy thác (Treo máy offline) khi out</label>
+      <label class="chk"><input type="checkbox" id="aTreoMayBlack" ${ac.treoMayToiManHinh !== false ? 'checked' : ''} /> 🌑 Treo máy (Tối màn hình trong game)</label>
     </div>
     <div class="grid-2">
       <div class="field"><label>Sau khi xong hết hoạt động ngày</label>
@@ -540,7 +540,8 @@ function collectAutoAndTransferForm() {
     theGiaoDich: document.getElementById('aGd').checked,
     lienDau: Boolean(document.getElementById('aLienDau')?.checked),
     lienDauMua: Math.max(0, Math.min(20, Math.floor(Number(document.getElementById('aLienDauMua')?.value || 0)))),
-    uyThacWhenOut: document.getElementById('aUyThacOut') ? document.getElementById('aUyThacOut').checked : true,
+    treoMayToiManHinh: document.getElementById('aTreoMayBlack') ? document.getElementById('aTreoMayBlack').checked : true,
+    uyThacWhenOut: false,
     knbMua: Number(document.getElementById('aKnbMua').value || 0),
     afterDailyEnabled: afterAction !== 'OFF',
     afterDailyFarm: afterAction === 'FARM',
@@ -1195,3 +1196,67 @@ api('/api/state').then((s) => {
   refreshUpdateStatus(false);
   setInterval(() => refreshUpdateStatus(false), 300000);
 }).catch(console.error);
+
+// Chế độ Treo máy tối màn hình toàn App (bảo vệ màn hình OLED/tiết kiệm pin)
+(function initSleepOverlay() {
+  const overlay = document.getElementById('sleepScreenOverlay');
+  const card = document.getElementById('sleepCard');
+  const clockEl = document.getElementById('sleepClock');
+  const statsEl = document.getElementById('sleepStats');
+  const btnSleep = document.getElementById('btnSleepScreen');
+  const btnWake = document.getElementById('btnWakeScreen');
+  if (!overlay || !btnSleep) return;
+
+  let timer = null;
+  let lastTapAt = 0;
+
+  function updateSleepView() {
+    if (clockEl) {
+      clockEl.textContent = new Date().toLocaleTimeString('vi-VN', { hour12: false });
+    }
+    if (statsEl && state) {
+      const accs = state.accounts || [];
+      const runningCount = accs.filter((a) => ['RUNNING', 'LOGGING_IN', 'STARTING', 'TRANSFERRING'].includes(a.runtime?.status)).length;
+      const q = state.queueSummary || {};
+      statsEl.innerHTML = `🌑 Đang treo nền: <b>${runningCount}/${accs.length}</b> tài khoản • Pha <b>${esc(q.phase || 'IDLE')}</b> • Đã xong ngày: <b>${q.farmDoneCount || 0}/${q.totalEnabled || 0}</b>`;
+    }
+    if (card) {
+      const minMark = Math.floor(Date.now() / 60000);
+      const dx = ((minMark * 17) % 24) - 12;
+      const dy = ((minMark * 29) % 36) - 18;
+      card.style.transform = `translate(${dx}px, ${dy}px)`;
+    }
+  }
+
+  function setSleepMode(on) {
+    overlay.classList.toggle('hidden', !on);
+    try { window.__androidNativeUi?.setScreenDimMode(Boolean(on)); } catch {}
+    if (on) {
+      updateSleepView();
+      if (timer) clearInterval(timer);
+      timer = setInterval(updateSleepView, 1000);
+    } else if (timer) {
+      clearInterval(timer);
+      timer = null;
+    }
+  }
+
+  btnSleep.addEventListener('click', () => setSleepMode(true));
+  if (btnWake) btnWake.addEventListener('click', (e) => { e.stopPropagation(); setSleepMode(false); });
+  overlay.addEventListener('dblclick', () => setSleepMode(false));
+  overlay.addEventListener('touchend', (e) => {
+    if (e.target === btnWake) return;
+    const now = Date.now();
+    if (now - lastTapAt < 400) {
+      setSleepMode(false);
+      lastTapAt = 0;
+    } else {
+      lastTapAt = now;
+    }
+  });
+  document.addEventListener('keydown', (e) => {
+    if (!overlay.classList.contains('hidden') && (e.key === 'Escape' || e.key === ' ' || e.key === 'Enter')) {
+      setSleepMode(false);
+    }
+  });
+})();

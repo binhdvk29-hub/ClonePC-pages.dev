@@ -616,7 +616,8 @@ test('Rolling Phase 2 Tower + 24h Speed Evaluation + Lien Dau daily gate work co
     });
     assert.equal(store.getAccount(tAcc.id).autoConfig.lienDau, true);
     assert.equal(store.getAccount(tAcc.id).autoConfig.lienDauMua, 2);
-    assert.equal(store.getAccount(tAcc.id).autoConfig.uyThacWhenOut, true);
+    assert.equal(store.getAccount(tAcc.id).autoConfig.uyThacWhenOut, false);
+    assert.equal(store.getAccount(tAcc.id).autoConfig.treoMayToiManHinh, true);
 
     store.updateAccountTowerMetrics(tAcc.id, { speedFpm: 10, speedDate: vnDate, floorToday: 300, absFloor: 4300, nowMs: now });
     store.updateAccountTowerMetrics(tAcc.id, { speedFpm: 20, speedDate: vnDate, floorToday: 500, absFloor: 4500, nowMs: now + 60_000 });

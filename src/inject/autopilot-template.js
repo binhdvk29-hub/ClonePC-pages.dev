@@ -48,7 +48,7 @@
     knbMua: 0, knbGiu: 0, qua: true, evHb: false, evDhb: false, khan: true, ttl: true,
     ttlMua: false, tt2: true, tt2Mua: false, pb: true, afterDailyEnabled: false, afterDailyFarm: false, farmMap: '', tbk: false, thap: false, thapAfterMode: 'NORMAL', thapNeDon: false, thapNeDonStyle: 'AUTO', thapOrbitSpeed: 'FAST', thapMainSkill: '', qht: false, qhtMua: false,
     onlyTowerHetAction: 'FARM', onlyTowerStMax: 0, afterTowerHetAction: 'FARM', afterTowerStMax: 0,
-    lienDau: false, lienDauMua: 0, uyThacWhenOut: true };
+    lienDau: false, lienDauMua: 0, uyThacWhenOut: false, treoMayToiManHinh: true };
 
   var A = {
     cfg: Object.assign({}, DEF, CFG0 || {}),
@@ -251,6 +251,7 @@
         lienDauBuyTarget: ldBuyTarget,
         lienDauXu: A.ldState ? (A.ldState.xu | 0) : 0,
         lienDauSummary: (ldEnabled && A.ldState && A.ldState.summary) ? A.ldState.summary : '',
+        blackScreenOn: !!A._lastBlackWant,
         knbDone: knbDone,
         knbCap: knbCap,
         knbRem: (I && typeof I.knbCon === 'number') ? (I.knbCon | 0) : null,
@@ -3267,6 +3268,50 @@
     } catch (eKk) {}
     if (I && typeof I.knbk === 'number' && isFinite(I.knbk)) return Math.max(0, I.knbk | 0);
     return null;
+  }
+
+  function syncGameBlackScreenMode(I) {
+    try {
+      if (window.__pcVisibleInspect === true) return;
+      var inTw = (typeof isInTowerNow === 'function') ? !!isInTowerNow() : !!(I && I.tower);
+      var twDone = (typeof isTowerDailyDoneForRun === 'function') ? !!isTowerDailyDoneForRun(I) : false;
+      var needOrbitCanvas = !!(inTw && A.cfg.thapAfterMode === 'ORBIT' && !twDone);
+      var wantBlack = !!(A.cfg.treoMayToiManHinh !== false && !needOrbitCanvas);
+      var stateChanged = (A._lastBlackWant !== wantBlack);
+      if (!stateChanged && !ready('black_pref_sync', 10000)) return;
+      A._lastBlackWant = wantBlack;
+
+      var h5 = window.H5;
+      var setUiPrefFn = (h5 && typeof h5.G === 'function') ? h5.G('setUiPref') : null;
+      var uiPrefsFn = (h5 && typeof h5.G === 'function') ? h5.G('uiPrefs') : null;
+      if (typeof setUiPrefFn === 'function') {
+        var cur = (typeof uiPrefsFn === 'function') ? uiPrefsFn() : null;
+        if (wantBlack) {
+          if (!cur || !cur.black || !cur.saver || !cur.noSk || !cur.noAlly) {
+            setUiPrefFn({ black: true, saver: true, noSk: true, noAlly: true });
+            try { var ub1 = document.getElementById('uBlack'); if (ub1) ub1.checked = true; } catch (eUb1) {}
+          }
+        } else if (cur && cur.black) {
+          setUiPrefFn({ black: false });
+          try { var ub0 = document.getElementById('uBlack'); if (ub0) ub0.checked = false; } catch (eUb0) {}
+        }
+      } else {
+        try {
+          var rawUi = localStorage.getItem('jxidle_ui');
+          var objUi = rawUi ? (JSON.parse(rawUi) || {}) : {};
+          if (wantBlack && (!objUi.black || !objUi.saver || !objUi.noSk || !objUi.noAlly)) {
+            objUi.black = true;
+            objUi.saver = true;
+            objUi.noSk = true;
+            objUi.noAlly = true;
+            localStorage.setItem('jxidle_ui', JSON.stringify(objUi));
+          } else if (!wantBlack && objUi.black) {
+            objUi.black = false;
+            localStorage.setItem('jxidle_ui', JSON.stringify(objUi));
+          }
+        } catch (eLsUi) {}
+      }
+    } catch (eBlk) {}
   }
 
   async function h5Rpc(cmd, arg) {
@@ -8359,6 +8404,7 @@
         return;
       }
       syncDailyDoneFlags(I0);
+      syncGameBlackScreenMode(I0);
       if (ready('tel_hb', 10000)) publishLiveTelemetry();
       logDailyChecklist(I0, !!(A.saveGraceUntil && Date.now() < A.saveGraceUntil));
 

@@ -366,7 +366,7 @@ export class Coordinator extends EventEmitter {
 
       if (gracefulLogout) {
         try {
-          const enableUyThac = Boolean(allowUyThac && acc?.autoConfig?.uyThacWhenOut !== false);
+          const enableUyThac = Boolean(allowUyThac && acc?.autoConfig?.uyThacWhenOut === true);
           const outRes = await rt.page.evaluate(buildCleanLogoutScript({ enableUyThac }));
           if (outRes?.uyThac) {
             uyThacStarted = true;
@@ -429,7 +429,19 @@ export class Coordinator extends EventEmitter {
 
     const settings = this.store.getSettings();
     const proxyGroup = this.store.listProxyGroups().find((g) => g.id === acc.proxyGroupId) || null;
-    const snap = this.store.loadSessionSnapshot(accountId);
+    const rawSnap = this.store.loadSessionSnapshot(accountId);
+    let snap = rawSnap;
+    if (rawSnap && rawSnap.localStorage && typeof rawSnap.localStorage.jxidle_ui === 'string') {
+      try {
+        const clonedSnap = JSON.parse(JSON.stringify(rawSnap));
+        const uiObj = JSON.parse(clonedSnap.localStorage.jxidle_ui);
+        if (uiObj && typeof uiObj === 'object') {
+          uiObj.black = false;
+          clonedSnap.localStorage.jxidle_ui = JSON.stringify(uiObj);
+          snap = clonedSnap;
+        }
+      } catch {}
+    }
 
     const proc = await this.pool.launchVisibleWindow({
       accountId,

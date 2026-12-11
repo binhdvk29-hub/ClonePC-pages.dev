@@ -154,6 +154,20 @@
     .chk { display: flex; align-items: center; gap: 6px; font-size: 12px; cursor: pointer; background: var(--panel-2); padding: 6px 8px; border-radius: 6px; border: 1px solid var(--border); }
     .sep { border: 0; border-top: 1px solid var(--border); margin: 12px 0; }
     .muted { color: var(--muted); font-size: 11px; }
+    .sleep-overlay {
+      position: fixed; inset: 0; z-index: 99999; background: #000000;
+      display: flex; align-items: center; justify-content: center; padding: 24px;
+      user-select: none; -webkit-user-select: none; touch-action: manipulation;
+    }
+    .sleep-overlay.hidden { display: none; }
+    .sleep-card {
+      text-align: center; opacity: 0.42; transition: transform 0.6s ease;
+      max-width: 420px; width: 100%; display: flex; flex-direction: column; gap: 10px; align-items: center;
+    }
+    .sleep-clock { font-size: 40px; font-weight: 700; letter-spacing: 2px; color: #e2e8f0; font-variant-numeric: tabular-nums; }
+    .sleep-stats { font-size: 13px; color: #cbd5e1; line-height: 1.5; }
+    .sleep-hint { font-size: 11px; color: #64748b; }
+    .sleep-wake-btn { background: #0f172a; border: 1px solid #334155; color: #cbd5e1; padding: 8px 16px; border-radius: 999px; font-size: 12px; }
   </style>
 </head>
 <body>
@@ -173,6 +187,7 @@
       <button id="btnClonePreset">⚙ Preset Toàn Bộ Clone</button>
       <button id="btnProxyMgr">🌐 Proxy / IP</button>
       <button id="btnSettings">🛠 Cài Đặt PC</button>
+      <button id="btnSleepScreen" title="Chế độ Treo máy tối màn hình (giảm sáng &amp; ẩn giao diện tiết kiệm pin/màn hình)">🌑 Treo máy (Tối màn hình)</button>
       <button id="btnFreeRam" title="Ép giải phóng RAM tất cả tab đang chạy ngay lập tức">🧹 Dọn RAM</button>
       <button id="btnUpdateApp" title="Cập nhật bản build mới nhất trực tiếp trong App">🔄 Cập nhật App</button>
       <button class="danger" id="btnExitApp" title="Lưu phiên, tắt toàn bộ trình duyệt ảo & thoát hẳn ứng dụng để giải phóng 100% RAM">⏻ Thoát App</button>
@@ -373,6 +388,15 @@
   <div id="updateOverlay" style="display:none;position:fixed;inset:0;background:rgba(11,16,27,0.88);z-index:9999;align-items:center;justify-content:center;flex-direction:column;gap:12px;text-align:center;padding:24px;">
     <div style="font-size:20px;font-weight:700;color:var(--accent);">🔄 Đang cập nhật &amp; khởi động lại ứng dụng...</div>
     <div id="updateOverlayMsg" class="muted" style="font-size:13px;max-width:460px;">Đang lưu phiên đăng nhập, thay thế mã nguồn mới và tự động kết nối lại. Vui lòng đợi vài giây...</div>
+  </div>
+
+  <div id="sleepScreenOverlay" class="sleep-overlay hidden">
+    <div class="sleep-card" id="sleepCard">
+      <div class="sleep-clock" id="sleepClock">00:00:00</div>
+      <div class="sleep-stats" id="sleepStats">🌑 Chế độ Treo máy tối màn hình — Auto vẫn chạy nền</div>
+      <div class="sleep-hint">Chạm đúp màn hình, nhấn phím bất kỳ hoặc bấm nút bên dưới để mở sáng lại</div>
+      <button type="button" class="sleep-wake-btn" id="btnWakeScreen">☀ Mở sáng màn hình</button>
+    </div>
   </div>
 
   <script type="module" src="/app.js"></script>
