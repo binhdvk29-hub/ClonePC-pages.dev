@@ -18,6 +18,7 @@ import {
   canStartAccountOnIp,
   computeTowerSpeedEvaluation,
   evaluateAccountFarmDone,
+  hasIncompleteServerConfirmedDaily,
   getBossHkWindow,
   getVnClock,
   normalizeSlotId,
@@ -600,6 +601,9 @@ export class Coordinator extends EventEmitter {
     } else if (msg.type === 'telemetry' && msg.data && typeof msg.data === 'object') {
       rt.telemetry = msg.data;
       if (msg.data.actionStatus) rt.actionStatus = msg.data.actionStatus;
+      if (typeof msg.data.goldNow === 'number' && Number.isFinite(msg.data.goldNow) && msg.data.goldNow >= 0) {
+        rt.gold = Math.round(msg.data.goldNow / 10000);
+      }
       if (Number(msg.data.dhbDone || 0) >= 1 && !rt.dhbDoneSeenAt) {
         rt.dhbDoneSeenAt = Date.now();
       }
@@ -608,6 +612,15 @@ export class Coordinator extends EventEmitter {
         this.store.markAccountBossSlotDone(accountId, msg.data.bossHkClearedSlot, vnDate);
         this._recordBossKillDuration(accountId, msg.data.bossHkClearedSlot, rt, vnDate);
         this._triggerImmediateSchedulerStep();
+      }
+      const accTel = this.store.getAccount(accountId);
+      const { vnDate: vnDateTel } = getVnClock();
+      if (accTel && accTel.dailyProgress?.farmDoneDate === vnDateTel && !accTel.autoConfig?.thapNeDon) {
+        const inc = hasIncompleteServerConfirmedDaily(accTel, msg.data);
+        if (inc.incomplete) {
+          this.store.clearAccountFarmDone(accountId);
+          this._log(accountId, `🔧 [${accTel.username}] Đồng bộ lại HĐ ngày từ server: còn [${inc.reasons.join(', ')}] (gỡ Xong ngày ảo)!`, 'warn');
+        }
       }
       this._updateTowerSpeedTracker(accountId, rt, msg.data);
     }

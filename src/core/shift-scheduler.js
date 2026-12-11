@@ -372,47 +372,79 @@ export function evaluateAccountFarmDone({ account, runtime, settings, vnDate, no
   const lowLevel = levelVal > 0 && levelVal < 20;
 
   const dtOk = onlyTower || ac.dt === false || lowLevel || tel.dtDone === true || String(tel.daTauQuest || '').includes('(Xong)');
-  const pbOk = onlyTower || ac.pb === false || tel.pbDone === true;
+  const pbOk = onlyTower || ac.pb === false || lowLevel || (
+    tel.pbServerConfirmed === true
+      ? (tel.pbDone === true && Number(tel.pbRem || 0) <= 0)
+      : (tel.pbDone === true)
+  );
 
   const knbCap = Math.min(1000, Math.max(0, Number(ac.knbMua) || 0));
   const hasAffordableField = typeof tel.knbAffordable === 'number' && Number.isFinite(tel.knbAffordable);
-  const settledForAffordable = tel.knbSynced === true || (nowMs - runtime.startedAt) >= 120_000;
+  const settledForAffordable = tel.knbServerConfirmed === true || tel.knbSynced === true || (nowMs - runtime.startedAt) >= 120_000;
   const cantAffordSynced = hasAffordableField
     ? (tel.knbAffordable <= 0 && settledForAffordable)
-    : (typeof tel.goldNow === 'number' && tel.goldNow < 10000);
-  const knbOk =
-    onlyTower ||
-    knbCap === 0 ||
-    lowLevel ||
-    tel.knbFlagDone === true ||
-    Number(tel.knbDone || 0) >= knbCap ||
-    tel.knbRem === 0 ||
-    cantAffordSynced;
+    : (typeof tel.goldNow === 'number' && tel.goldNow < 10000 && settledForAffordable);
+  const knbOk = tel.knbServerConfirmed === true
+    ? (
+      onlyTower ||
+      knbCap === 0 ||
+      lowLevel ||
+      Number(tel.knbDone || 0) >= Math.min(knbCap, 1000) ||
+      tel.knbRem === 0 ||
+      (hasAffordableField && tel.knbAffordable <= 0)
+    )
+    : (
+      onlyTower ||
+      knbCap === 0 ||
+      lowLevel ||
+      tel.knbFlagDone === true ||
+      Number(tel.knbDone || 0) >= knbCap ||
+      tel.knbRem === 0 ||
+      cantAffordSynced
+    );
 
   const needsDhb =
     !onlyTower &&
     Array.isArray(ac.doiNguyenLieu) &&
     ac.doiNguyenLieu.some((x) => normNoAccent(x).includes('dai hong bao'));
-  const dhbExchangedOk =
-    !needsDhb ||
-    Number(tel.dhbDone || 0) >= 1 ||
-    tel.evAllDone === true ||
-    tel.dhbUnavailable === true ||
-    String(tel.daiHongBao || '').startsWith('1/');
+  const dhbExchangedOk = tel.evServerConfirmed === true
+    ? (
+      !needsDhb ||
+      tel.evActive === false ||
+      Number(tel.dhbDone || 0) >= 1 ||
+      tel.evAllDone === true ||
+      String(tel.daiHongBao || '').startsWith('1/')
+    )
+    : (
+      !needsDhb ||
+      Number(tel.dhbDone || 0) >= 1 ||
+      tel.evAllDone === true ||
+      tel.dhbUnavailable === true ||
+      String(tel.daiHongBao || '').startsWith('1/')
+    );
 
   const dhbOpenedOk = onlyTower || ac.dungDaiHongBao === false || Number(tel.dhbInBag || 0) === 0;
   const ldOk = onlyTower || !ac.lienDau || lowLevel || tel.lienDauDone === true;
-  const phase1Done = dtOk && pbOk && knbOk && dhbExchangedOk && dhbOpenedOk && ldOk;
+  const tbkOk = onlyTower || !ac.tbk || lowLevel || tel.tbkDone === true;
+  const stOk = onlyTower || !ac.st || lowLevel || tel.stDone === true;
+  const quaOk = onlyTower || !ac.qua || tel.quaDone !== false;
+  const khanOk = onlyTower || !ac.khan || lowLevel || tel.khanDone !== false;
+
+  const phase1Done = dtOk && pbOk && knbOk && dhbExchangedOk && dhbOpenedOk && ldOk && tbkOk && stOk && quaOk && khanOk;
   const effectiveNeedTower = needsTower && !deferTower;
   const towerOk = !effectiveNeedTower || towerDonePersisted || tel.towerDone === true;
 
   const waitingFor = [];
   if (!dtOk) waitingFor.push('DT');
-  if (!pbOk) waitingFor.push('PB');
+  if (!pbOk) waitingFor.push(Number(tel.pbRem || 0) > 0 ? `PB (còn ${tel.pbRem})` : 'PB');
   if (!knbOk) waitingFor.push('KNB');
   if (!dhbExchangedOk) waitingFor.push('ĐHB');
-  if (!dhbOpenedOk) waitingFor.push('Mở ĐHB');
+  if (!dhbOpenedOk) waitingFor.push(Number(tel.dhbInBag || 0) > 0 ? `Mở ĐHB (${tel.dhbInBag})` : 'Mở ĐHB');
   if (!ldOk) waitingFor.push('Liên Đấu');
+  if (!tbkOk) waitingFor.push(Number(tel.tbkRemMin || 0) > 0 ? `TBK (${tel.tbkRemMin}p)` : 'TBK');
+  if (!stOk) waitingFor.push(Number(tel.stLb || 0) > 0 ? `Sát Thủ (${tel.stLb} LB)` : 'Sát Thủ');
+  if (!quaOk) waitingFor.push('Quà');
+  if (!khanOk) waitingFor.push('Khấn');
   if (!towerOk) waitingFor.push('Leo Tháp');
 
   if (waitingFor.length === 0) {
@@ -423,7 +455,7 @@ export function evaluateAccountFarmDone({ account, runtime, settings, vnDate, no
       done: true,
       phase1Done,
       reason: completeReason,
-      checks: { dtOk, pbOk, knbOk, dhbExchangedOk, dhbOpenedOk, ldOk, towerOk },
+      checks: { dtOk, pbOk, knbOk, dhbExchangedOk, dhbOpenedOk, ldOk, tbkOk, stOk, quaOk, khanOk, towerOk },
       waitingFor
     };
   }
@@ -431,9 +463,50 @@ export function evaluateAccountFarmDone({ account, runtime, settings, vnDate, no
     done: false,
     phase1Done,
     reason: (phase1Done && afterTower && !towerOk && !deferTower) ? 'TOWER_CLIMBING' : 'IN_PROGRESS',
-    checks: { dtOk, pbOk, knbOk, dhbExchangedOk, dhbOpenedOk, ldOk, towerOk },
+    checks: { dtOk, pbOk, knbOk, dhbExchangedOk, dhbOpenedOk, ldOk, tbkOk, stOk, quaOk, khanOk, towerOk },
     waitingFor
   };
+}
+
+export function hasIncompleteServerConfirmedDaily(account, tel = {}) {
+  if (!account || !tel || typeof tel !== 'object' || typeof tel.dtDone !== 'boolean') {
+    return { incomplete: false, reasons: [] };
+  }
+  const ac = account.autoConfig || {};
+  if (ac.thapNeDon) return { incomplete: false, reasons: [] };
+  const levelVal = typeof tel.level === 'number' && Number.isFinite(tel.level) ? tel.level : 0;
+  const lowLevel = levelVal > 0 && levelVal < 20;
+  const reasons = [];
+
+  if (ac.dt !== false && !lowLevel && tel.dtDone === false && typeof tel.daTauQuest === 'string' && !tel.daTauQuest.includes('(Xong)')) {
+    reasons.push(`DT (${tel.daTauQuest})`);
+  }
+  if (ac.pb !== false && !lowLevel && tel.pbServerConfirmed === true && (tel.pbDone === false || Number(tel.pbRem || 0) > 0)) {
+    reasons.push(Number(tel.pbRem || 0) > 0 ? `PB (còn ${tel.pbRem})` : 'PB');
+  }
+  const knbCap = Math.min(1000, Math.max(0, Number(ac.knbMua) || 0));
+  if (knbCap > 0 && !lowLevel && tel.knbServerConfirmed === true && Number(tel.knbDone || 0) < knbCap &&
+      (tel.knbRem === null || tel.knbRem === undefined || Number(tel.knbRem) > 0) &&
+      (typeof tel.knbAffordable !== 'number' || tel.knbAffordable > 0)) {
+    reasons.push(`KNB (${tel.knbDone || 0}/${knbCap})`);
+  }
+  const needsDhb = Array.isArray(ac.doiNguyenLieu) && ac.doiNguyenLieu.some((x) => normNoAccent(x).includes('dai hong bao'));
+  if (needsDhb && tel.evServerConfirmed === true && tel.evActive === true && Number(tel.dhbDone || 0) < 1 && tel.evAllDone !== true) {
+    reasons.push('ĐHB (0/1)');
+  }
+  if (ac.dungDaiHongBao !== false && tel.dhbBagServerConfirmed === true && Number(tel.dhbInBag || 0) > 0) {
+    reasons.push(`Mở ĐHB (${tel.dhbInBag})`);
+  }
+  if (ac.tbk && !lowLevel && tel.tbkServerConfirmed === true && tel.tbkDone === false) {
+    reasons.push(Number(tel.tbkRemMin || 0) > 0 ? `TBK (${tel.tbkRemMin}p)` : 'TBK');
+  }
+  if (ac.st && !lowLevel && tel.stDone === false && Number(tel.stLb || 0) > 0) {
+    reasons.push(`Sát Thủ (${tel.stLb} LB)`);
+  }
+  if (ac.lienDau && !lowLevel && tel.lienDauDone === false && Number(tel.lienDauRem || 0) > 0) {
+    reasons.push(`Liên Đấu (${tel.lienDauRem})`);
+  }
+  return { incomplete: reasons.length > 0, reasons };
 }
 
 export function selectNextAccountsForDynamicQueue({

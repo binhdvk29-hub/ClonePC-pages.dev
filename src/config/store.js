@@ -557,11 +557,26 @@ export class ConfigStore {
     return this.data.accounts.find((a) => a.id === id) || null;
   }
 
+  _didEnableNewDailyActivity(prevAc = {}, nextAc = {}) {
+    const fold = (s) => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[đĐ]/g, 'd').toLowerCase();
+    for (const key of ['dt', 'pb', 'tbk', 'st', 'lienDau']) {
+      if (!prevAc[key] && Boolean(nextAc[key])) return true;
+    }
+    if ((Number(nextAc.knbMua) || 0) > (Number(prevAc.knbMua) || 0)) return true;
+    const hadDhb = Array.isArray(prevAc.doiNguyenLieu) && prevAc.doiNguyenLieu.some((x) => fold(x).includes('dai hong bao'));
+    const hasDhb = Array.isArray(nextAc.doiNguyenLieu) && nextAc.doiNguyenLieu.some((x) => fold(x).includes('dai hong bao'));
+    if (!hadDhb && hasDhb) return true;
+    return false;
+  }
+
   upsertAccount(input) {
     const existing = input.id ? this.getAccount(input.id) : null;
     const acc = normalizeAccount(input, existing);
     if (!acc.username) throw new Error('Thiếu tên đăng nhập');
     if (existing) {
+      if (existing.dailyProgress?.farmDoneDate && this._didEnableNewDailyActivity(existing.autoConfig, acc.autoConfig)) {
+        acc.dailyProgress = { ...acc.dailyProgress, farmDoneDate: '' };
+      }
       const idx = this.data.accounts.findIndex((a) => a.id === acc.id);
       this.data.accounts[idx] = acc;
     } else {
@@ -719,7 +734,8 @@ export class ConfigStore {
           : acc.role === 'CLONE');
       if (!match) continue;
       if (autoConfig && typeof autoConfig === 'object') {
-        const merged = { ...acc.autoConfig, ...autoConfig };
+        const prevAc = acc.autoConfig || {};
+        const merged = { ...prevAc, ...autoConfig };
         if (autoConfig.doiNguyenLieu !== undefined) {
           merged.doiNguyenLieu = normalizeDoiNguyenLieu(merged.doiNguyenLieu);
         }
@@ -728,6 +744,9 @@ export class ConfigStore {
         merged.uyThacWhenOut = Boolean(merged.uyThacWhenOut);
         merged.treoMayToiManHinh = merged.treoMayToiManHinh !== false;
         acc.autoConfig = merged;
+        if (acc.dailyProgress?.farmDoneDate && this._didEnableNewDailyActivity(prevAc, merged)) {
+          acc.dailyProgress.farmDoneDate = '';
+        }
       }
       if (transferConfig && typeof transferConfig === 'object' && (!applyAll || acc.role === 'CLONE')) {
         acc.transferConfig = { ...acc.transferConfig, ...transferConfig };
@@ -812,6 +831,16 @@ export class ConfigStore {
     const d = String(vnDate || '');
     if (dp.farmDoneDate === d) return true;
     dp.farmDoneDate = d;
+    this.save();
+    return true;
+  }
+
+  clearAccountFarmDone(accId) {
+    const acc = this.getAccount(accId);
+    if (!acc) return false;
+    const dp = this._ensureDailyProgress(acc);
+    if (!dp.farmDoneDate) return false;
+    dp.farmDoneDate = '';
     this.save();
     return true;
   }

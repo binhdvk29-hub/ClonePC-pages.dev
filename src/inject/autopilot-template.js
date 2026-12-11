@@ -134,15 +134,53 @@
       .trim();
   }
 
+  var STATIC_DUNGEONS = [
+    { id: 'dvc', lv: 20 },
+    { id: 'tbk', lv: 50 },
+    { id: 'lal', lv: 80 },
+    { id: 'pdq', lv: 110 },
+    { id: 'kct', lv: 140 },
+    { id: 'mcb', lv: 170 },
+    { id: 'hsl', lv: 190 }
+  ];
+
+  function h5Get(sym) {
+    try {
+      if (window.H5 && typeof window.H5.G === 'function') return window.H5.G(sym);
+    } catch (eG) {}
+    return undefined;
+  }
+
+  function recordBossHkSlotDone(slotId) {
+    var clean = String(slotId || '').trim();
+    if (!clean) return getBossHkKillCountToday();
+    try {
+      var curDay = vnDay();
+      var k = dayKey('bossHkSlots');
+      var o = JSON.parse(localStorage.getItem(k) || 'null');
+      var list = (o && o.d === curDay && Array.isArray(o.slots)) ? o.slots.slice() : [];
+      if (list.indexOf(clean) < 0) list.push(clean);
+      localStorage.setItem(k, JSON.stringify({ d: curDay, slots: list }));
+      localStorage.setItem(dayKey('bossHkKills'), JSON.stringify({ d: curDay, n: Math.min(4, list.length) }));
+      return Math.min(4, list.length);
+    } catch (eB1) { return getBossHkKillCountToday(); }
+  }
+
   function getBossHkKillCountToday() {
     try {
+      var curDay = vnDay();
+      var sObj = JSON.parse(localStorage.getItem(dayKey('bossHkSlots')) || 'null');
+      if (sObj && sObj.d === curDay && Array.isArray(sObj.slots) && sObj.slots.length > 0) {
+        return Math.min(4, sObj.slots.length);
+      }
       var o = JSON.parse(localStorage.getItem(dayKey('bossHkKills')) || 'null');
-      if (o && o.d === vnDay() && isFinite(o.n)) return Math.max(0, Math.min(4, Math.floor(o.n)));
+      if (o && o.d === curDay && isFinite(o.n)) return Math.max(0, Math.min(4, Math.floor(o.n)));
     } catch (eB) {}
     return 0;
   }
 
-  function addBossHkKillCountToday() {
+  function addBossHkKillCountToday(slotId) {
+    if (slotId) return recordBossHkSlotDone(slotId);
     try {
       var cur = getBossHkKillCountToday();
       if (cur >= 4) return cur;
@@ -159,7 +197,7 @@
       kLow.indexOf('hongbaodai') >= 0;
   }
 
-  function countDhbInBag(I) {
+  function countDhbInBagLegacy(I) {
     var total = 0;
     try {
       var tui = (I && I.tui && typeof I.tui === 'object') ? I.tui
@@ -178,46 +216,243 @@
     return total;
   }
 
+  function countDhbInBag(I) {
+    try {
+      var amat = window.H5 && window.H5.st && window.H5.st.amat;
+      if (amat && typeof amat === 'object') {
+        return Math.max(0, amat.dhb | 0);
+      }
+    } catch (eAmat) {}
+    return countDhbInBagLegacy(I);
+  }
+
+  async function syncServerTruthAux(I) {
+    try {
+      if (!window.H5 || typeof window.H5.call !== 'function' || !window.H5.st) return;
+      if (A.cfg.tbk && !A.cfg.thapNeDon && (!window.H5.tbkSt || ready('sync_tbk_xem', 30000))) {
+        try {
+          var tbkRes = await window.H5.call('tbk.xem', {});
+          if (tbkRes && tbkRes.st && typeof tbkRes.st === 'object') {
+            window.H5.tbkSt = tbkRes.st;
+            window.H5.tbkAt = Date.now();
+          }
+        } catch (eTbkSync) {}
+      }
+      var hasEvCfg = !!(A.cfg.doiNguyenLieu && A.cfg.doiNguyenLieu.length > 0);
+      if (hasEvCfg && ready('sync_ev_info', 60000)) {
+        var gsObj = h5Get('GS');
+        var ngObj = h5Get('NG');
+        if (gsObj && (gsObj.bat || !gsObj.t)) {
+          try {
+            var gsRes = await window.H5.call('gs.info', {});
+            var gsApplyFn = h5Get('gsApply');
+            if (typeof gsApplyFn === 'function' && gsRes) {
+              gsApplyFn(gsRes, h5Get('SLOT'));
+            }
+          } catch (eGsSync) {}
+        }
+        if (ngObj && (ngObj.bat || !ngObj.t)) {
+          try {
+            var ngRes = await window.H5.call('ng.info', {});
+            var ngApplyFn = h5Get('ngApply');
+            if (typeof ngApplyFn === 'function' && ngRes) {
+              ngApplyFn(ngRes, h5Get('SLOT'));
+            }
+          } catch (eNgSync) {}
+        }
+      }
+    } catch (eAux) {}
+  }
+
+  function readServerTruth(I) {
+    var inf = I || A.info || {};
+    var h5 = (typeof window !== 'undefined' && window.H5) ? window.H5 : null;
+    var h5st = (h5 && h5.st && typeof h5.st === 'object') ? h5.st : null;
+    var charObj = (h5st && h5st.char && typeof h5st.char === 'object') ? h5st.char : null;
+    var lvl = (inf && (inf.lvl | 0) > 0) ? (inf.lvl | 0) : ((charObj && (charObj.lvl | 0) > 0) ? (charObj.lvl | 0) : 0);
+    var reborn = (inf && (inf.cs | 0) > 0) ? (inf.cs | 0) : ((charObj && (charObj.reborn | 0) > 0) ? (charObj.reborn | 0) : 0);
+
+    // 1. Gold (exact luong on H5.st.char.gold / S.gold)
+    var goldNow = null;
+    var goldServerConfirmed = false;
+    if (charObj && typeof charObj.gold === 'number' && isFinite(charObj.gold)) {
+      goldNow = Math.max(0, Math.floor(charObj.gold));
+      goldServerConfirmed = true;
+    } else {
+      var gameS = h5Get('S');
+      if (gameS && typeof gameS.gold === 'number' && isFinite(gameS.gold)) {
+        goldNow = Math.max(0, Math.floor(gameS.gold));
+        goldServerConfirmed = true;
+      } else if (A.st && typeof A.st.luong === 'number' && isFinite(A.st.luong)) {
+        goldNow = Math.max(0, Math.floor(A.st.luong) * 10000);
+      } else if (inf && typeof inf.luong === 'number' && isFinite(inf.luong)) {
+        goldNow = Math.max(0, Math.floor(inf.luong) * 10000);
+      }
+    }
+
+    // 2. Da Tau
+    var dt = (inf && inf.dt && typeof inf.dt === 'object') ? inf.dt : {};
+    var hasDtApi = !!(inf && inf.ok && !inf._fallback && inf.dt);
+    var dtToday = (dt.today !== undefined) ? (dt.today | 0) : 0;
+    var dtMax = (dt.max !== undefined && (dt.max | 0) > 0) ? (dt.max | 0) : 200;
+    var dtExtraRem = (typeof dt.con === 'number') ? (dt.con | 0) : 0;
+    var ldtHave = inf.ldt | 0;
+    var ldtMua = inf.ldtMua | 0;
+    var ldtMax = inf.ldtMax | 0;
+    var ldtGia = (inf.gia && (inf.gia.ldt | 0) > 0) ? (inf.gia.ldt | 0) : 20;
+    var canBuyMoreLdt = !!(A.cfg.ldtMua && !dt.du && dtExtraRem > 0 && (ldtMax <= 0 || ldtMua < ldtMax) && ((inf.knb | 0) + (inf.knbk | 0)) >= ldtGia);
+    var dtConNow = hasDtApi && !dt.du && ((dtToday < dtMax) || ((dtExtraRem > 0) && (ldtHave > 0 || canBuyMoreLdt)));
+    var dtDone = hasDtApi && !dtConNow;
+
+    // 3. Pho Ban (H5.st.used.dg)
+    var usedDg = (h5st && h5st.used && typeof h5st.used.dg === 'object' && h5st.used.dg) ? h5st.used.dg : null;
+    var rawDgRuns = Number(h5Get('DG_RUNS'));
+    var dgRuns = (isFinite(rawDgRuns) && rawDgRuns > 0) ? Math.floor(rawDgRuns) : 2;
+    var rawDungeons = h5Get('DUNGEONS');
+    var dungeonList = (Array.isArray(rawDungeons) && rawDungeons.length > 0) ? rawDungeons : STATIC_DUNGEONS;
+    var pbServerConfirmed = !!(usedDg && (lvl > 0 || reborn > 0));
+    var pbUsed = 0, pbTotal = 0, pbRem = 0, pbDone = false;
+    if (pbServerConfirmed) {
+      for (var di = 0; di < dungeonList.length; di++) {
+        var dItem = dungeonList[di];
+        if (!dItem || !dItem.id) continue;
+        if (lvl >= (dItem.lv | 0) || reborn > 0) {
+          pbTotal += dgRuns;
+          pbUsed += Math.min(dgRuns, Math.max(0, usedDg[dItem.id] | 0));
+        }
+      }
+      pbRem = Math.max(0, pbTotal - pbUsed);
+      pbDone = (pbTotal === 0) || (pbRem <= 0 && !inf.dg);
+    } else {
+      pbDone = !inf.dg && !!pbXong();
+    }
+
+    // 4. KNB ngay (H5.st.knbDay + H5.st.knbMua + goldNow)
+    var knbCap = Math.min(KNB_NGAY, Math.max(0, A.cfg.knbMua | 0));
+    var knbDayObj = (h5st && h5st.knbDay && typeof h5st.knbDay.used === 'number') ? h5st.knbDay : null;
+    var knbMuaObj = (h5st && h5st.knbMua && typeof h5st.knbMua === 'object') ? h5st.knbMua : null;
+    var knbServerConfirmed = !!knbDayObj;
+    var knbDayMax = (knbDayObj && (knbDayObj.max | 0) > 0) ? (knbDayObj.max | 0) : KNB_NGAY;
+    var knbUsed = knbServerConfirmed ? Math.max(0, knbDayObj.used | 0) : demKnb();
+    var knbTarget = Math.min(knbCap, knbDayMax);
+    var knbSrvRem = knbServerConfirmed
+      ? ((knbMuaObj && typeof knbMuaObj.con === 'number')
+        ? Math.max(0, Math.min(knbDayMax - knbUsed, knbMuaObj.con | 0))
+        : Math.max(0, knbDayMax - knbUsed))
+      : null;
+    var knbRem = knbServerConfirmed
+      ? (knbCap > 0 ? Math.min(Math.max(0, knbTarget - knbUsed), knbSrvRem) : knbSrvRem)
+      : ((inf && typeof inf.knbCon === 'number') ? Math.max(0, inf.knbCon | 0) : null);
+    var knbAffordable = (goldNow !== null) ? Math.max(0, Math.floor((goldNow - sanKnb()) / 10000)) : null;
+    var knbDone = (knbCap <= 0) || (lvl > 0 && lvl < 20 && reborn === 0) ||
+      (knbServerConfirmed ? (knbUsed >= knbTarget || knbSrvRem <= 0) : (dayGet('knbDone') > 0 || knbUsed >= knbCap));
+
+    // 5. Dai Hong Bao trong tui (H5.st.amat.dhb)
+    var amatObj = (h5st && h5st.amat && typeof h5st.amat === 'object') ? h5st.amat : null;
+    var dhbBagServerConfirmed = !!amatObj;
+    var dhbInBag = dhbBagServerConfirmed ? Math.max(0, amatObj.dhb | 0) : countDhbInBagLegacy(inf);
+
+    // 6. Su kien doi nguyen lieu (GS / NG)
+    var gsObj = h5Get('GS');
+    var ngObj = h5Get('NG');
+    var gsOnFn = h5Get('gsOn');
+    var ngOnFn = h5Get('ngOn');
+    var gsActive = !!(typeof gsOnFn === 'function' && gsOnFn());
+    var ngActive = !!(typeof ngOnFn === 'function' && ngOnFn());
+    var evKey = gsActive ? 'gs' : (ngActive ? 'ng' : '');
+    var evObj = gsActive ? gsObj : (ngActive ? ngObj : null);
+    var evStFn = gsActive ? h5Get('gsSt') : (ngActive ? h5Get('ngSt') : null);
+    var evSt = (typeof evStFn === 'function') ? evStFn() : null;
+    var evDoiArr = gsActive ? h5Get('GS_DOI') : (ngActive ? h5Get('NG_DOI') : null);
+    var evQArr = gsActive ? h5Get('GS_Q') : (ngActive ? h5Get('NG_Q') : null);
+    var hasEvSynced = !!(gsActive || ngActive || (gsObj && (gsObj.t | 0) > 0) || (ngObj && (ngObj.t | 0) > 0));
+    var evServerConfirmed = hasEvSynced;
+    var evActive = !!(gsActive || ngActive);
+    var dhbDone = evActive ? Math.max(0, (evObj && evObj.hbd && evObj.hbd.dhb) | 0) : dayGet('evDhb');
+    var hbDone = evActive ? Math.max(0, (evObj && evObj.hbd && evObj.hbd.hb) | 0) : dayGet('evHb');
+
+    // 7. Thien Bao Kho (H5.tbkSt)
+    var tbkObj = (h5 && h5.tbkSt && typeof h5.tbkSt === 'object') ? h5.tbkSt : null;
+    var tbkServerConfirmed = !!(tbkObj && typeof tbkObj.con === 'number');
+    var tbkMaxMin = (tbkObj && (tbkObj.phut | 0) > 0) ? (tbkObj.phut | 0) : 60;
+    var tbkUsedMin = (tbkObj && typeof tbkObj.dung === 'number') ? Math.min(tbkMaxMin, Math.max(0, Math.round(tbkObj.dung / 60000))) : 0;
+    var tbkRemMin = tbkServerConfirmed ? Math.max(0, Math.ceil(tbkObj.con / 60000)) : -1;
+    var tbkIn = !!(tbkObj && tbkObj.dang);
+    var tbkHasBoss = !!(tbkObj && tbkObj.gbVao);
+    var tbkIneligible = !!(tbkObj && (!tbkObj.bat || (tbkObj.cua | 0) < 1 || ((tbkObj.cua | 0) === 1 && !tbkObj.cua1)));
+    var tbkCanExpandTv = !!(A.cfg.tbkTinVat && tbkServerConfirmed && tbkMaxMin <= 60 && dayGet('tbkTvUse') < 1 && dayGet('tbkTv2') < 1 && !tbkIneligible);
+    var tbkDone = !A.cfg.tbk || (lvl > 0 && lvl < 20 && reborn === 0) || (tbkServerConfirmed
+      ? (tbkIneligible || (!tbkIn && tbkObj.con <= 0 && !tbkHasBoss && !tbkCanExpandTv))
+      : !!tbkXong());
+
+    // 8. Boss Sat Thu
+    var stCap = A.cfg.stUseMax | 0;
+    var stUsed = dayGet('stDailyUsed');
+    var lbHave = inf.lb | 0;
+    var lbMua = inf.lbMua | 0;
+    var lbMax = inf.lbMax | 0;
+    var lbCfgCap = A.cfg.lbMua | 0;
+    var lbGia = (inf.gia && (inf.gia.lb | 0) > 0) ? (inf.gia.lb | 0) : 100;
+    var stQuotaHit = (stCap > 0 && stUsed >= stCap);
+    var canBuyMoreLb = !!(A.cfg.st && lbCfgCap > 0 && dayGet('lb') < lbCfgCap && (lbMax <= 0 || lbMua < lbMax) && ((inf.knb | 0) + (inf.knbk | 0)) >= lbGia && !stQuotaHit);
+    var stDone = !A.cfg.st || (lvl > 0 && lvl < 20 && reborn === 0) || (!inf.sat && (stQuotaHit || (lbHave <= 0 && !canBuyMoreLb)));
+
+    // 9. Qua & Khan
+    var quaObj = (inf && inf.qua && typeof inf.qua === 'object') ? inf.qua : {};
+    var quaPending = ((quaObj.login | 0) > 0) || ((quaObj.lvms | 0) > 0);
+    var quaDone = !A.cfg.qua || (hasDtApi && !quaPending);
+    var khanDone = !A.cfg.khan || (lvl > 0 && lvl < 20 && reborn === 0) || !!(inf && inf.khan === true) || dayGet('khanDone') > 0;
+
+    // 10. Boss Hoang Kim (H5.st.gb)
+    var gbObj = (h5st && ('gb' in h5st)) ? h5st.gb : undefined;
+    var gbServerConfirmed = !!(h5st && ('gb' in h5st));
+    var gbKilled = !!(gbObj && gbObj.key && gbObj.killed === true);
+
+    return {
+      lvl: lvl,
+      reborn: reborn,
+      goldNow: goldNow,
+      goldServerConfirmed: goldServerConfirmed,
+      dt: { done: dtDone, conNow: dtConNow, today: dtToday, max: dtMax, extraRem: dtExtraRem },
+      pb: { serverConfirmed: pbServerConfirmed, used: pbUsed, total: pbTotal, rem: pbRem, done: pbDone },
+      knb: { serverConfirmed: knbServerConfirmed, cap: knbCap, used: knbUsed, dayMax: knbDayMax, rem: knbRem, srvRem: knbSrvRem, affordable: knbAffordable, done: knbDone },
+      dhbBag: { serverConfirmed: dhbBagServerConfirmed, count: dhbInBag },
+      event: { serverConfirmed: evServerConfirmed, active: evActive, key: evKey, evObj: evObj, evSt: evSt, doiArr: evDoiArr, qArr: evQArr, dhbDone: dhbDone, dhbMax: 1, hbDone: hbDone, hbMax: 3 },
+      tbk: { serverConfirmed: tbkServerConfirmed, usedMin: tbkUsedMin, maxMin: tbkMaxMin, remMin: tbkRemMin, inTbk: tbkIn, hasBoss: tbkHasBoss, ineligible: tbkIneligible, raw: tbkObj, done: tbkDone },
+      st: { done: stDone, lb: lbHave, quotaHit: stQuotaHit, canBuyMoreLb: canBuyMoreLb, inSat: !!inf.sat },
+      quaDone: quaDone,
+      khanDone: khanDone,
+      gb: { serverConfirmed: gbServerConfirmed, raw: gbObj, killed: gbKilled }
+    };
+  }
+
   function publishLiveTelemetry(extraStatus) {
     try {
       if (!window.AndroidBridge || !window.AndroidBridge.onLiveTelemetry) return;
       var I = A.info || {};
-      var dt = I.dt || {};
-      var dtToday = (dt.today !== undefined) ? (dt.today | 0) : 0;
-      var dtMax = (dt.max !== undefined && (dt.max | 0) > 0) ? (dt.max | 0) : 200;
-      var dtRemZero = (typeof dt.con === 'number' && dt.con <= 0);
-      var dtConNow = !!(I && I.ok && I.dt) && !dt.du && !dtRemZero &&
-        ((dtToday < dtMax) || (((I.ldt | 0) > 0) && ((dt.con | 0) > 0)));
-      var dtDoneNow = !!(I && I.ok && I.dt) && !dtConNow;
-      var dtStr = dtDoneNow ? (dtToday + '/' + dtMax + ' (Xong)') : (dtToday + '/' + dtMax);
+      var truth = readServerTruth(I);
+      var dtStr = truth.dt.done ? (truth.dt.today + '/' + truth.dt.max + ' (Xong)') : (truth.dt.today + '/' + truth.dt.max);
 
-      var pbApiNow = (typeof getPbApiRem === 'function') ? getPbApiRem(I) : { hasPos: false, hasZero: false };
-      var pbSoftSkipNow = !!(A.cool && A.cool.pb_soft_skip && Date.now() < A.cool.pb_soft_skip);
-      var pbDoneNow = !(I && I.dg) && (
-        ((typeof pbXong === 'function') && !!pbXong()) ||
-        !!pbApiNow.hasZero ||
-        (pbSoftSkipNow && !A.pbSoftSkipConfirmedHasTurns)
-      );
+      var pbDoneNow = truth.pb.done;
+      var pbSummary = truth.pb.serverConfirmed
+        ? (truth.pb.done ? (truth.pb.used + '/' + truth.pb.total + ' (Xong)') : (truth.pb.used + '/' + truth.pb.total))
+        : (pbDoneNow ? 'Xong' : 'Chưa');
 
-      var knbCap = Math.min(KNB_NGAY, Math.max(0, A.cfg.knbMua | 0));
-      var knbDone = demKnb();
-      var knbStr = knbCap > 0 ? (knbDone + '/' + knbCap) : (knbDone + '/0');
-
-      var dhbDone = dayGet('evDhb');
-      var hbDone = dayGet('evHb');
-      var bossHkDone = getBossHkKillCountToday();
-      var dhbInBag = countDhbInBag(I);
-      var activeBossSlot = (typeof getActiveBossHkSlot === 'function') ? (getActiveBossHkSlot() || '') : '';
-      var clearedBossSlot = A.bossHkClearedSlot || ((typeof bossHkClearedGet === 'function') ? bossHkClearedGet() : '') || '';
-      var viNow = (typeof viKnb === 'function') ? viKnb(I) : null;
-      var knbAffordable = (viNow !== null) ? Math.max(0, Math.floor((viNow - sanKnb()) / KNB_GIA)) : null;
-      var goldNow = (viNow !== null)
-        ? viNow
-        : ((I && typeof I.luong === 'number')
-          ? (I.luong | 0)
-          : ((A.st && typeof A.st.luong === 'number') ? (A.st.luong | 0) : null));
-      var knbSyncedNow = (A.knbDomSyncedDay === vnDay()) ||
+      var knbStr = truth.knb.cap > 0 ? (truth.knb.used + '/' + truth.knb.cap) : (truth.knb.used + '/0');
+      var knbSyncedNow = truth.knb.serverConfirmed || (A.knbDomSyncedDay === vnDay()) ||
         !!(I && typeof I.knbCon === 'number' && isFinite(I.knbCon));
+
+      var evUnavailable = truth.event.serverConfirmed ? !truth.event.active : (A.dhbMissingDay === vnDay());
+      var dhbStr = (truth.event.serverConfirmed && !truth.event.active) ? 'Không SK' : (truth.event.dhbDone + '/1');
+
+      var activeBossSlot = (typeof getActiveBossHkSlot === 'function') ? (getActiveBossHkSlot() || '') : '';
+      if (truth.gb.killed && activeBossSlot && A.bossHkClearedSlot !== activeBossSlot) {
+        A.bossHkClearedSlot = activeBossSlot;
+        if (typeof bossHkClearedSet === 'function') bossHkClearedSet(activeBossSlot);
+        recordBossHkSlotDone(activeBossSlot);
+      }
+      var bossHkDone = getBossHkKillCountToday();
+      var clearedBossSlot = A.bossHkClearedSlot || ((typeof bossHkClearedGet === 'function') ? bossHkClearedGet() : '') || '';
 
       var twSnap = (typeof readExactTowerSnapshot === 'function') ? readExactTowerSnapshot() : null;
       var twTodayVal = (twSnap && twSnap.today >= 0)
@@ -231,15 +466,26 @@
       var ldBuyTarget = Math.max(0, A.cfg.lienDauMua | 0);
       var ldDoneVal = !ldEnabled || !!(A.ldState && A.ldState.done) || (dayGet('ldDone') > 0 && A.ldLastTarget === ldBuyTarget);
 
+      var tbkSummary = !A.cfg.tbk ? '' : (truth.tbk.serverConfirmed
+        ? (truth.tbk.done ? (truth.tbk.usedMin + '/' + truth.tbk.maxMin + 'p (Xong)') : (truth.tbk.usedMin + '/' + truth.tbk.maxMin + 'p'))
+        : (truth.tbk.done ? 'Xong' : (A.tbkStatus && A.tbkStatus.maxMin > 0 ? (A.tbkStatus.usedMin + '/' + A.tbkStatus.maxMin + 'p') : 'Chờ')));
+      var stSummary = !A.cfg.st ? '' : (truth.st.done ? 'Xong' : (truth.st.lb + ' LB'));
+
       var payload = {
-        daiHongBao: dhbDone + '/1',
-        hongBao: hbDone + '/3',
+        serverTruthReady: !!(window.H5 && window.H5.st),
+        daiHongBao: dhbStr,
+        hongBao: truth.event.hbDone + '/3',
         bossHoangKim: bossHkDone + '/4 lượt',
         daTauQuest: dtStr,
         knbSummary: knbStr,
         actionStatus: extraStatus ? String(extraStatus) : '',
-        dtDone: dtDoneNow,
+        dtDone: truth.dt.done,
         pbDone: pbDoneNow,
+        pbUsed: truth.pb.used,
+        pbTotal: truth.pb.total,
+        pbRem: truth.pb.rem,
+        pbServerConfirmed: truth.pb.serverConfirmed,
+        pbSummary: pbSummary,
         towerDone: twDoneVal,
         towerServerConfirmed: !!(twSnap && twSnap.fromServer),
         inTower: (typeof isInTowerNow === 'function') ? !!isInTowerNow() : !!(I && I.tower),
@@ -253,22 +499,38 @@
         lienDauXu: A.ldState ? (A.ldState.xu | 0) : 0,
         lienDauSummary: (ldEnabled && A.ldState && A.ldState.summary) ? A.ldState.summary : '',
         blackScreenOn: !!A._lastBlackWant,
-        knbDone: knbDone,
-        knbCap: knbCap,
-        knbRem: (I && typeof I.knbCon === 'number') ? (I.knbCon | 0) : null,
+        knbDone: truth.knb.used,
+        knbCap: truth.knb.cap,
+        knbRem: truth.knb.rem,
         knbSynced: knbSyncedNow,
-        knbFlagDone: dayGet('knbDone') > 0,
-        knbAffordable: knbAffordable,
-        goldNow: goldNow,
-        dhbDone: dhbDone,
-        dhbInBag: dhbInBag,
+        knbServerConfirmed: truth.knb.serverConfirmed,
+        knbFlagDone: truth.knb.done,
+        knbAffordable: truth.knb.affordable,
+        goldNow: truth.goldNow,
+        dhbDone: truth.event.dhbDone,
+        dhbInBag: truth.dhbBag.count,
+        dhbBagServerConfirmed: truth.dhbBag.serverConfirmed,
         evAllDone: dayGet('evAllDone') > 0,
-        dhbSynced: A.evDomSyncedDay === vnDay(),
-        dhbUnavailable: A.dhbMissingDay === vnDay(),
-        level: (I && typeof I.lvl === 'number') ? (I.lvl | 0) : null,
+        evActive: truth.event.active,
+        evServerConfirmed: truth.event.serverConfirmed,
+        dhbSynced: truth.event.serverConfirmed || A.evDomSyncedDay === vnDay(),
+        dhbUnavailable: evUnavailable,
+        tbkDone: truth.tbk.done,
+        tbkUsedMin: truth.tbk.usedMin,
+        tbkMaxMin: truth.tbk.maxMin,
+        tbkRemMin: truth.tbk.remMin,
+        tbkServerConfirmed: truth.tbk.serverConfirmed,
+        tbkSummary: tbkSummary,
+        stDone: truth.st.done,
+        stLb: truth.st.lb,
+        stSummary: stSummary,
+        quaDone: truth.quaDone,
+        khanDone: truth.khanDone,
+        level: truth.lvl > 0 ? truth.lvl : ((I && typeof I.lvl === 'number') ? (I.lvl | 0) : null),
         bossHkSlot: activeBossSlot,
         bossHkClearedSlot: clearedBossSlot,
-        bossHkKills: bossHkDone
+        bossHkKills: bossHkDone,
+        bossHkServerKilled: truth.gb.killed
       };
       window.AndroidBridge.onLiveTelemetry(TAB, JSON.stringify(payload));
     } catch (eTel) {}
@@ -280,9 +542,10 @@
     var na = noAccent(raw);
     // Đếm Boss Hoàng Kim đã hạ (tối đa 4 lượt/ngày); KHÔNG tính Boss Sát Thủ
     var isSatThuEvent = (na.indexOf('sat thu') >= 0 || (A.st && A.st.noi === 'satthu') || (A.info && A.info.sat));
-    if (!isSatThuEvent && (na.indexOf('ha boss hoang kim') >= 0 || na.indexOf('boss hoang kim') >= 0) &&
+    if (!isSatThuEvent && !(window.H5 && window.H5.st && ('gb' in window.H5.st)) &&
+        (na.indexOf('ha boss hoang kim') >= 0 || na.indexOf('boss hoang kim') >= 0) &&
         (na.indexOf('ha ') >= 0 || na.indexOf('xong') >= 0 || na.indexOf('tieu diet') >= 0 || na.indexOf('da ha') >= 0)) {
-      addBossHkKillCountToday();
+      addBossHkKillCountToday(getActiveBossHkSlot());
     }
 
     var now = Date.now();
@@ -849,6 +1112,22 @@
       A.bossHkLostAt = 0;
       A.bossHkBaseLogSet = snapshotBossHkChatSet();
     }
+    var h5Gb = (window.H5 && window.H5.st && ('gb' in window.H5.st)) ? window.H5.st.gb : undefined;
+    if (h5Gb && h5Gb.key) {
+      if (h5Gb.killed === true) {
+        A.bossHkClearedSlot = slotId;
+        bossHkClearedSet(slotId);
+        recordBossHkSlotDone(slotId);
+        publishLiveTelemetry();
+        return 'dead';
+      }
+      if (h5Gb.ok) {
+        A.bossHkSeenAliveSlot = slotId;
+        A.bossHkSeenAliveAt = now;
+        A.bossHkLostAt = 0;
+        return 'alive';
+      }
+    }
     var bossAliveNow = !!(I && I.bossHkAlive === true);
     try {
       var uBoss = document.getElementById('u20boss');
@@ -911,9 +1190,9 @@
     if (bossDead) {
       A.bossHkClearedSlot = slotId;
       bossHkClearedSet(slotId);
-      if (A.bossHkCountedSlot !== slotId && getBossHkKillCountToday() <= (A.bossHkBaseKills | 0)) {
+      if (A.bossHkCountedSlot !== slotId) {
         A.bossHkCountedSlot = slotId;
-        addBossHkKillCountToday();
+        recordBossHkSlotDone(slotId);
       }
       publishLiveTelemetry();
       return 'dead';
@@ -1558,7 +1837,20 @@
   var MODE_VI = { farm: 'Luyện Công', dg: 'Phó Bản', tower: 'Leo Tháp', quest: 'Nhiệm Vụ' };
   var pbXong = function () { return dayGet('pbx') > 0; };
   var getPbApiRem = function (I) {
-    var out = { hasPos: false, hasZero: false, maxPos: 0 };
+    var out = { hasPos: false, hasZero: false, maxPos: 0, serverConfirmed: false };
+    try {
+      var truthPb = readServerTruth(I || A.info).pb;
+      if (truthPb && truthPb.serverConfirmed) {
+        out.serverConfirmed = true;
+        if (truthPb.rem > 0) {
+          out.hasPos = true;
+          out.maxPos = truthPb.rem;
+        } else {
+          out.hasZero = true;
+        }
+        return out;
+      }
+    } catch (ePbT) {}
     if (!I) return out;
     var vals = [I.pbCon, I.dgCon, I.dgLeft, (I.pb ? I.pb.con : null)];
     for (var vi = 0; vi < vals.length; vi++) {
@@ -1699,8 +1991,7 @@
     if (A.cfg.thapNeDon && !isTowerDailyDoneForRun(I)) return;
     var dt = I.dt || {};
     var dtMax = (dt.max | 0) > 0 ? (dt.max | 0) : 200;
-    var dtRemZero = (typeof dt.con === 'number' && dt.con <= 0);
-    var dtDoneNow = !!(dt.du || dtRemZero || ((dt.today | 0) >= dtMax && ((I.ldt | 0) <= 0 || dtRemZero)));
+    var dtDoneNow = !!(readServerTruth(I).dt.done);
     var dtStallNow = !!((A.dtLastProgressAt > 0 && (Date.now() - A.dtLastProgressAt > 30 * 60000)) || (A.cool.dt_stall_skip && Date.now() < A.cool.dt_stall_skip));
     var dtPendingNow = !!(!A.cfg.thapNeDon && A.cfg.dt && (I.lvl | 0) >= 20 && !dtDoneNow && !dtStallNow);
     var stDailyCap = (A.cfg.stUseMax | 0);
@@ -3758,6 +4049,133 @@
     };
     if (!canChay() || (A.cool.evHongBao > Date.now()) || isModalLocked()) return;
 
+    var truthEv = readServerTruth(I).event;
+    if (truthEv.serverConfirmed && !truthEv.active) {
+      A.dhbMissingDay = vnDay();
+      A.evDomSyncedDay = vnDay();
+      if (hasAllOthers || items.length > 0) {
+        A.cool.evHongBao = Date.now() + 5 * 60000;
+      }
+      publishLiveTelemetry();
+      return;
+    }
+
+    if (truthEv.active && truthEv.evObj && truthEv.evSt && Array.isArray(truthEv.doiArr) && Array.isArray(truthEv.qArr) &&
+        window.H5 && typeof window.H5.call === 'function') {
+      if (!ready('evHongBao', 35000)) return;
+      try {
+        var evKeyMap = { dhb: 'dai hong bao', hb: 'hong bao', ttsp: 'tien thao lo dac biet', tt: 'tien thao lo', qht: 'que hoa tuu' };
+        var rpcPrefix = truthEv.key; // 'gs' or 'ng'
+        var doiArr = truthEv.doiArr;
+        var qArr = truthEv.qArr;
+        var evObj = truthEv.evObj;
+        var evSt = truthEv.evSt;
+        var qMap = (evSt && evSt.q) ? evSt.q : {};
+        var canPayMats = function (needEach) {
+          for (var qi = 0; qi < qArr.length; qi++) {
+            var qk = qArr[qi] && qArr[qi][0];
+            if (!qk || ((qMap[qk] | 0) < needEach)) return false;
+          }
+          return true;
+        };
+        var rowCurCount = function (row) {
+          var k = row[0], isSrv = !!row[4];
+          return isSrv ? (((evObj.hbd && evObj.hbd[k]) | 0)) : (((evSt.doi && evSt.doi[k]) | 0));
+        };
+        var findDoiRow = function (wantName) {
+          var want = cleanUiLabel(wantName);
+          for (var idx = 0; idx < doiArr.length; idx++) {
+            var r = doiArr[idx];
+            if (!r) continue;
+            var lbl = evKeyMap[r[0]] || cleanUiLabel(r[0]);
+            if (lbl === want || (isDaiHongBao(wantName) && r[0] === 'dhb')) {
+              return { idx: idx, row: r, label: lbl };
+            }
+          }
+          return null;
+        };
+
+        var execRpcItems = items.slice();
+        if (hasAllOthers) {
+          var seenR = {};
+          for (var xi = 0; xi < execRpcItems.length; xi++) seenR[cleanUiLabel(execRpcItems[xi])] = true;
+          for (var di = 0; di < doiArr.length; di++) {
+            var dr = doiArr[di];
+            var dl = evKeyMap[dr && dr[0]] || cleanUiLabel((dr && dr[0]) || '');
+            if (!dl || seenR[dl]) continue;
+            seenR[dl] = true;
+            if (dr[0] === 'dhb') execRpcItems.unshift('Đại Hồng Bao');
+            else execRpcItems.push(dl);
+          }
+        }
+
+        A.evDomSyncedDay = vnDay();
+        A.dhbMissingDay = '';
+        var rpcSeen = 0, rpcAllMax = true, rpcBlockedByDhb = false;
+        for (var ei = 0; ei < execRpcItems.length; ei++) {
+          var itemName = execRpcItems[ei];
+          var foundRow = findDoiRow(itemName);
+          if (!foundRow) { rpcAllMax = false; continue; }
+          var rObj = foundRow.row;
+          var rKey = rObj[0], rNeed = rObj[1] | 0, rMax = rObj[3] | 0;
+          rpcSeen++;
+          var exchangedN = 0;
+          while (rowCurCount(rObj) < rMax && canPayMats(rNeed) && canChay() && exchangedN < rMax) {
+            try {
+              var doiRes = await window.H5.call(rpcPrefix + '.doi', { i: foundRow.idx });
+              if (!doiRes) break;
+              for (var qj = 0; qj < qArr.length; qj++) {
+                var mKey = qArr[qj] && qArr[qj][0];
+                if (mKey) qMap[mKey] = Math.max(0, (qMap[mKey] | 0) - rNeed);
+              }
+              if (rObj[4]) {
+                evObj.hbd = Object.assign({}, evObj.hbd || {}, { [rKey]: Math.min(rMax, rowCurCount(rObj) + 1) });
+              } else {
+                evSt.doi = Object.assign({}, evSt.doi || {}, { [rKey]: Math.min(rMax, rowCurCount(rObj) + 1) });
+              }
+              exchangedN++;
+              await sleep(180);
+            } catch (eDoiRpc) {
+              break;
+            }
+          }
+          if (exchangedN > 0) {
+            note('Đã đổi ' + exchangedN + ' ' + itemName + ' (RPC Sự kiện)');
+            if (rKey === 'dhb') {
+              A.cool.use_dhb = 0;
+              A.cool.use_dhb_tui = 0;
+            }
+            try {
+              var infoRes = await window.H5.call(rpcPrefix + '.info', {});
+              var applyFn = h5Get(rpcPrefix + 'Apply');
+              if (typeof applyFn === 'function' && infoRes) applyFn(infoRes, h5Get('SLOT'));
+            } catch (eRefEv) {}
+          }
+          var afterC = rowCurCount(rObj);
+          if (rKey === 'dhb') daySet('evDhb', afterC);
+          else if (rKey === 'hb') daySet('evHb', afterC);
+          if (afterC < rMax) {
+            rpcAllMax = false;
+            if (rKey === 'dhb' || isDaiHongBao(itemName)) {
+              rpcBlockedByDhb = true;
+              note('[SuKien] Ưu tiên giữ nguyên liệu đổi đủ Đại Hồng Bao (' + afterC + '/' + rMax + ') trước khi đổi loại khác');
+              break;
+            }
+          }
+        }
+        if (rpcSeen === execRpcItems.length && rpcAllMax) {
+          dayAdd('evAllDone', 1);
+          note('[SuKien] Đã đổi đủ 100% các mục đã chọn hôm nay (server xác nhận)');
+        } else if (rpcBlockedByDhb) {
+          A.cool.evHongBao = Date.now() + 2 * 60000;
+        } else if (rpcSeen > 0) {
+          A.cool.evHongBao = Date.now() + 4 * 60000;
+        }
+        publishLiveTelemetry();
+        return;
+      } catch (eEvRpc) {}
+    }
+
     var md = document.getElementById('modal');
     var gift = document.getElementById('giftBtn');
     if (!gift || !isVis(gift)) {
@@ -4106,14 +4524,62 @@
 
     var bagDhbCount = countDhbInBag(I);
     if (bagDhbCount > 0) {
-      if (!ready('use_dhb_tui', 12000)) return;
+      if (!ready('use_dhb_tui', 8000)) return;
     } else {
       if (!ready('use_dhb', 45000)) return;
     }
 
     var usedTotal = 0;
     try {
-      // Phase 1: Mo het moi key DHB trong I.tui / A.st.tui / A.info.tui qua API (lap toi khi het sach)
+      // Phase 0 (Server-Truth): Mo truc tiep qua H5.call('hb.mo', { k: 'dhb', n }) khi co H5.st.amat
+      var amatObj = window.H5 && window.H5.st && window.H5.st.amat;
+      if (amatObj && typeof amatObj === 'object' && typeof window.H5.call === 'function') {
+        var curDhb = Math.max(0, amatObj.dhb | 0);
+        if (curDhb > 0 && !(window.H5.busy && window.H5.busy.hb)) {
+          var totalKnbGain = 0;
+          for (var gHb = 0; gHb < 25 && curDhb > 0; gHb++) {
+            var nBatch = Math.min(10, curDhb);
+            try {
+              var hbRes = await window.H5.call('hb.mo', { k: 'dhb', n: nBatch });
+              var amtsLen = (hbRes && Array.isArray(hbRes.amts) && hbRes.amts.length > 0) ? hbRes.amts.length : nBatch;
+              usedTotal += amtsLen;
+              totalKnbGain += (hbRes && (hbRes.amt | 0) > 0) ? (hbRes.amt | 0) : 0;
+              if (hbRes && typeof hbRes.n === 'number' && window.H5.st && window.H5.st.amat) {
+                window.H5.st.amat.dhb = Math.max(0, hbRes.n | 0);
+                curDhb = window.H5.st.amat.dhb;
+              } else {
+                curDhb = Math.max(0, ((window.H5.st && window.H5.st.amat && (window.H5.st.amat.dhb | 0)) < curDhb)
+                  ? (window.H5.st.amat.dhb | 0)
+                  : (curDhb - amtsLen));
+                if (window.H5.st && window.H5.st.amat) window.H5.st.amat.dhb = curDhb;
+              }
+              await sleep(220);
+            } catch (eHbRpc) {
+              break;
+            }
+          }
+          if (usedTotal > 0) {
+            note('🧧 Đã mở hết Đại Hồng Bao trong túi tài khoản (' + usedTotal + ' gói' + (totalKnbGain > 0 ? (', +' + totalKnbGain + ' KNB không khóa') : '') + ')');
+            try {
+              var Iafter0 = await info();
+              if (Iafter0 && typeof Iafter0 === 'object') {
+                Iafter0._fetchedAt = Date.now();
+                A.info = Iafter0;
+              }
+            } catch (eInf0) {}
+            publishLiveTelemetry();
+            if (countDhbInBag(A.info) > 0) {
+              A.cool.use_dhb_tui = 0;
+            } else {
+              A.cool.use_dhb = Date.now() + 60000;
+            }
+          }
+          return;
+        }
+        return;
+      }
+
+      // Phase 1 (Fallback cu): Mo moi key DHB trong I.tui qua API
       var tuiSources = [(I && I.tui) ? I.tui : {}, (A.st && A.st.tui) ? A.st.tui : {}, (A.info && A.info.tui) ? A.info.tui : {}];
       var mergedTui = {};
       for (var ts = 0; ts < tuiSources.length; ts++) {
@@ -4140,7 +4606,7 @@
         }
       }
 
-      // Phase 2: Luon quet & mo sach tat ca Dai Hong Bao dang nam trong ruong/hanh trang (ke ca DHB co san tu truoc)
+      // Phase 2: Quet DOM ruong/hanh trang (chi khi khong co H5.st.amat)
       var domUsed = 0;
       if (canRunHiddenConsumable()) {
         var bagRes = await scanAndUseOneFromHiddenBagDom('dhb', { useAll: true, maxUses: 100 });
@@ -4197,6 +4663,16 @@
   }
 
   function viKnb(I) {
+    try {
+      var charObj = window.H5 && window.H5.st && window.H5.st.char;
+      if (charObj && typeof charObj.gold === 'number' && isFinite(charObj.gold) && charObj.gold >= 0) {
+        return Math.floor(charObj.gold);
+      }
+      var gameS = h5Get('S');
+      if (gameS && typeof gameS.gold === 'number' && isFinite(gameS.gold) && gameS.gold >= 0) {
+        return Math.floor(gameS.gold);
+      }
+    } catch (eG1) {}
     var l = (A.st && typeof A.st.luong === 'number') ? A.st.luong :
       (I && typeof I.luong === 'number' ? I.luong : null);
     if (typeof l === 'number' && isFinite(l) && l >= 0) return Math.floor(l) * KNB_GIA;
@@ -4730,14 +5206,29 @@
 
   async function muaKnb(I) {
     var cap = A.cfg.knbMua | 0;
-    if (dayGet('knbDone') > 0) return;
     if (knbGhiLoi || !A.cfg.on || cap <= 0 || (I.lvl | 0) < 20 || !ranh()) return;
-    // Mua KNB độc lập (không phụ thuộc Thẻ Giao Dịch), thực hiện từ 00:05 GMT+7 trở đi
     if (I.dg || I.tower || I.sat || I.dead) return;
 
-    var daMua = demKnb();
+    var truthKnb = readServerTruth(I).knb;
+    if (truthKnb.serverConfirmed) {
+      dongBoKnb(truthKnb.used);
+      A.knbDomSyncedDay = vnDay();
+      if (truthKnb.done) {
+        dayAdd('knbDone', 1);
+        publishLiveTelemetry();
+        return;
+      } else if (dayGet('knbDone') > 0) {
+        dayClear('knbDone');
+      }
+    } else if (dayGet('knbDone') > 0) {
+      return;
+    }
+
+    var daMua = truthKnb.used;
     var con = Math.min(cap - daMua, KNB_NGAY - daMua, KNB_NGAY);
-    if (typeof I.knbCon === 'number' && isFinite(I.knbCon)) {
+    if (truthKnb.srvRem !== null) {
+      con = Math.min(con, truthKnb.srvRem);
+    } else if (typeof I.knbCon === 'number' && isFinite(I.knbCon)) {
       con = Math.min(con, Math.max(0, I.knbCon | 0));
       A.knbDomSyncedDay = vnDay();
       if (I.knbCon <= 0) {
@@ -4758,8 +5249,7 @@
     var affordable = Math.floor((vi - sanKnb()) / KNB_GIA);
     con = Math.min(con, affordable);
     if (con <= 0) {
-      // Even when out of silver (or manual buy spent it), probe KTC DOM once today to sync real daily KNB count!
-      if (A.knbDomSyncedDay !== vnDay() && ranh() && !isModalLocked() && ready('knbSyncProbe', 45000)) {
+      if (!truthKnb.serverConfirmed && A.knbDomSyncedDay !== vnDay() && ranh() && !isModalLocked() && ready('knbSyncProbe', 45000)) {
         var mdProbeCheck = document.getElementById('modal');
         if (mdProbeCheck && mdProbeCheck.classList.contains('hidden')) {
           lockModal(15000);
@@ -4785,7 +5275,32 @@
       }
       return;
     }
-    if (!ready('knb', 45000)) return;
+    if (!ready('knb', 30000)) return;
+
+    // Uu tien goi truc tiep RPC H5.call('knb.doi', { n }) (nhanh, chinh xac 100%, khong mo DOM)
+    if (truthKnb.serverConfirmed && window.H5 && typeof window.H5.call === 'function' && window.H5.st && !(window.H5.busy && window.H5.busy.knb)) {
+      try {
+        var beforeUsed = (window.H5.st.knbDay && window.H5.st.knbDay.used) | 0;
+        var rpcBuyRes = await window.H5.call('knb.doi', { n: con });
+        if (rpcBuyRes && rpcBuyRes.knbDay) {
+          window.H5.st.knbDay = rpcBuyRes.knbDay;
+          if (rpcBuyRes.knbMua) window.H5.st.knbMua = rpcBuyRes.knbMua;
+          var afterUsed = Math.max(beforeUsed, rpcBuyRes.knbDay.used | 0);
+          var boughtRpc = Math.max(0, afterUsed - beforeUsed);
+          dongBoKnb(afterUsed);
+          if (readServerTruth(I).knb.done) dayAdd('knbDone', 1);
+          if (boughtRpc > 0) {
+            note('Mua ' + boughtRpc + (rpcBuyRes.khoa ? ' KNB khóa (chưa có Thẻ GD)' : ' KNB') + ' qua Kỳ Trân Các RPC (' + (boughtRpc * KNB_GIA).toLocaleString('vi-VN') + ' lượng)');
+          }
+          publishLiveTelemetry();
+          return;
+        }
+      } catch (eKnbRpc) {
+        if (ready('knb_rpc_err', 30000)) {
+          note('[KNB RPC] ' + (eKnbRpc && (eKnbRpc.msg || eKnbRpc.message) ? (eKnbRpc.msg || eKnbRpc.message) : 'thu lai KTC'));
+        }
+      }
+    }
 
     var n = con;
     var k0 = I.knb | 0;
@@ -5916,6 +6431,11 @@
   }
   function isTbkTimeExhaustedInDom(I) {
     try {
+      var truthTbk = readServerTruth(I).tbk;
+      if (truthTbk && truthTbk.serverConfirmed) {
+        A.tbkStatus = { usedMin: truthTbk.usedMin, maxMin: truthTbk.maxMin };
+        return truthTbk.done;
+      }
       if (I) {
         if (typeof I.tbkCon === 'number' && I.tbkCon <= 0) return true;
         if (typeof I.towerCon === 'number' && I.towerCon <= 0) return true;
@@ -7280,8 +7800,7 @@
       A.dtLastProgressAt = now;
     }
     var stFresh = !!(A.st && (now - A.stT < 20000));
-    var dtRemZero = (typeof t.con === 'number' && t.con <= 0);
-    var dtDoneByApi = !!(t.du || dtRemZero || (dtToday >= ((t.max | 0) > 0 ? (t.max | 0) : 200) && ((I.ldt | 0) <= 0 || dtRemZero)));
+    var dtDoneByApi = !!(t.du || (dtToday >= ((t.max | 0) > 0 ? (t.max | 0) : 200) && ((I.ldt | 0) <= 0 || !(typeof t.con === 'number' && t.con > 0))));
     if (dtProgressed || (I.ldt | 0) > (A.dtLastLdt | 0)) {
       delete A.cool.dt_stall_skip;
       A.dtQuestSince = 0;
@@ -7315,8 +7834,8 @@
       note('Phó Bản quá 3 giờ không dứt → nhả về lịch bình thường (10p quét lại)');
     } else if (A.cfg.pb && !pbXong()) {
       var pbApi = getPbApiRem(I);
-      var pbHetApi = pbApi.hasZero || isDungeonListExhaustedInDom();
-      if (!pbHetApi && !I.dg && A.pbInitProbedDay !== vnDay() && ready('pb_init_probe', 25000)) {
+      var pbHetApi = pbApi.serverConfirmed ? pbApi.hasZero : (pbApi.hasZero || isDungeonListExhaustedInDom());
+      if (!pbApi.serverConfirmed && !pbHetApi && !I.dg && A.pbInitProbedDay !== vnDay() && ready('pb_init_probe', 25000)) {
         var pbInitRes = await probeDungeonInQuestTab();
         if (pbInitRes && pbInitRes.checked) {
           A.pbInitProbedDay = vnDay();
@@ -7777,7 +8296,8 @@
     var stHetApi = !!(!I._fallback && (I.stDu || I.satDu ||
       (typeof I.stCon === 'number' && I.stCon <= 0) ||
       (typeof I.satCon === 'number' && I.satCon <= 0)));
-    if (stHetApi && !stXong()) dayAdd('stx', 1);
+    var truthCheDo = readServerTruth(I);
+    if (stHetApi && !truthCheDo.st.canBuyMoreLb && !stXong()) dayAdd('stx', 1);
     if (I.sat || (A._stLastSpentAt && now - A._stLastSpentAt < 60000) || (typeof A.stLastLb === 'number' && (I.lb | 0) < A.stLastLb)) {
       A.stIdleSince = 0;
       A.stNoHelperSince = 0;
@@ -7826,10 +8346,17 @@
       if (A.cfg.tbkTinVat && (dayGet('tbkTv2') < 1 || dayGet('tbkTvUse') < 1)) {
         await muaVaDungTinVatThienBaoKho(I);
       } else {
-        var verEx = await probeThienBaoKhoInQuestTab(false);
-        if (verEx && verEx.checked && verEx.exhausted) {
+        var truthTbkCheck = readServerTruth(I).tbk;
+        if (truthTbkCheck.serverConfirmed && truthTbkCheck.done) {
           dayAdd('tbkx2', 1);
-          note('Da het thoi gian Thien Bao Kho hom nay (' + verEx.summary + ') -> bo qua toi 00:00');
+          A.tbkStatus = { usedMin: truthTbkCheck.usedMin, maxMin: truthTbkCheck.maxMin };
+          note('Đã hết thời gian Thiên Bảo Khố hôm nay (' + truthTbkCheck.usedMin + '/' + truthTbkCheck.maxMin + 'p) -> bỏ qua tới 00:00');
+        } else {
+          var verEx = await probeThienBaoKhoInQuestTab(false);
+          if (verEx && verEx.checked && verEx.exhausted) {
+            dayAdd('tbkx2', 1);
+            note('Da het thoi gian Thien Bao Kho hom nay (' + verEx.summary + ') -> bo qua toi 00:00');
+          }
         }
       }
     }
@@ -8156,6 +8683,7 @@
   function syncDailyDoneFlags(I) {
     if (!I) return;
     try {
+      var truth = readServerTruth(I);
       if (I.khan === true) dayAdd('khanDone', 1);
       if (!I._fallback) {
         if (isTowerApiExhausted(I)) dayAdd('thap1000Done', 1);
@@ -8173,37 +8701,94 @@
         if ((I.ldtMua | 0) >= (I.ldtMax | 0)) dayAdd('ldtMuaDone', 1);
         else if (dayGet('ldtMuaDone') > 0) dayClear('ldtMuaDone');
       }
-      var knbCap = A.cfg.knbMua | 0;
-      if (knbCap > 0) {
-        var knbDoneNow = demKnb() >= Math.min(knbCap, KNB_NGAY) || (typeof I.knbCon === 'number' && isFinite(I.knbCon) && I.knbCon <= 0);
+
+      // KNB ngay (dong bo truc tiep tu H5.st.knbDay)
+      if (truth.knb.serverConfirmed) {
+        dongBoKnb(truth.knb.used);
+        A.knbDomSyncedDay = vnDay();
+        if (truth.knb.done) dayAdd('knbDone', 1);
+        else if (dayGet('knbDone') > 0) dayClear('knbDone');
+      } else if (truth.knb.cap > 0) {
+        var knbDoneNow = demKnb() >= Math.min(truth.knb.cap, KNB_NGAY) || (typeof I.knbCon === 'number' && isFinite(I.knbCon) && I.knbCon <= 0);
         if (knbDoneNow) dayAdd('knbDone', 1);
       }
+
+      // Event DHB / HB (dong bo truc tiep tu GS / NG)
+      if (truth.event.serverConfirmed) {
+        daySet('evDhb', truth.event.dhbDone);
+        daySet('evHb', truth.event.hbDone);
+        if (truth.event.active && truth.event.dhbDone < 1 && dayGet('evAllDone') > 0) {
+          dayClear('evAllDone');
+        }
+      }
+
+      // Lenh bai Sat Thu
       var lbCap = A.cfg.lbMua | 0;
       if (A.cfg.st && lbCap > 0) {
         var lbDoneNow = dayGet('lb') >= lbCap || ((I.lbMax | 0) > 0 && (I.lbMua | 0) >= (I.lbMax | 0));
         if (lbDoneNow) dayAdd('lbDone', 1);
       }
-      var pbApiSync = getPbApiRem(I);
-      var pbConApi = pbApiSync.hasPos;
-      var pbAllowResetPbx = !(A.pbxDomVerifiedToday === vnDay() && pbApiSync.maxPos <= (A.pbxApiBaseline | 0));
-      if (pbConApi && pbXong() && pbAllowResetPbx) {
-        try {
-          A.pbxDomVerifiedToday = '';
-          A.pbxApiBaseline = 0;
-          var whoPb = dayWho();
-          localStorage.removeItem('vlm_auto_' + (whoPb ? whoPb + '_' : '') + 'pbx');
-          localStorage.removeItem('vlm_auto_pbx');
-        } catch (ePbR) {}
+
+      // Pho Ban (dong bo truc tiep tu H5.st.used.dg + tu chua co pbx sai)
+      if (truth.pb.serverConfirmed) {
+        if (truth.pb.rem > 0 && pbXong()) {
+          try {
+            A.pbxDomVerifiedToday = '';
+            A.pbxApiBaseline = 0;
+            var whoPb0 = dayWho();
+            localStorage.removeItem('vlm_auto_' + (whoPb0 ? whoPb0 + '_' : '') + 'pbx');
+            localStorage.removeItem('vlm_auto_pbx');
+          } catch (ePbS) {}
+        } else if (A.cfg.pb && truth.pb.rem <= 0 && !pbXong()) {
+          dayAdd('pbx', 1);
+        }
+      } else {
+        var pbApiSync = getPbApiRem(I);
+        var pbConApi = pbApiSync.hasPos;
+        var pbAllowResetPbx = !(A.pbxDomVerifiedToday === vnDay() && pbApiSync.maxPos <= (A.pbxApiBaseline | 0));
+        if (pbConApi && pbXong() && pbAllowResetPbx) {
+          try {
+            A.pbxDomVerifiedToday = '';
+            A.pbxApiBaseline = 0;
+            var whoPb = dayWho();
+            localStorage.removeItem('vlm_auto_' + (whoPb ? whoPb + '_' : '') + 'pbx');
+            localStorage.removeItem('vlm_auto_pbx');
+          } catch (ePbR) {}
+        }
+        if (A.cfg.pb && !pbXong()) {
+          if (pbApiSync.hasZero) dayAdd('pbx', 1);
+        }
       }
-      if (A.cfg.pb && !pbXong()) {
-        if (pbApiSync.hasZero) dayAdd('pbx', 1);
+
+      // Thien Bao Kho (dong bo truc tiep tu H5.tbkSt + tu chua co tbkx2 sai)
+      if (truth.tbk.serverConfirmed) {
+        A.tbkStatus = { usedMin: truth.tbk.usedMin, maxMin: truth.tbk.maxMin };
+        if (!truth.tbk.done && tbkXong()) {
+          tbkClearXong();
+        } else if (A.cfg.tbk && truth.tbk.done && !tbkXong()) {
+          dayAdd('tbkx2', 1);
+        }
+      }
+
+      // Sat Thu (tu chua co stx sai neu con LB co the di/mua)
+      if (A.cfg.st && !truth.st.done && stXong()) {
+        try { dayClear('stx'); } catch (eStR0) {}
       }
       var stConApi = !I._fallback && !I.stDu && !I.satDu &&
         !!(I.sat || (typeof I.stCon === 'number' && I.stCon > 0) || (typeof I.satCon === 'number' && I.satCon > 0));
       if (stConApi && stXong()) { try { dayClear('stx'); } catch (eStR) {} }
-      if (A.cfg.st && !stXong()) {
-        var stHetSync = !!(!I._fallback && (I.stDu || I.satDu || (typeof I.stCon === 'number' && I.stCon <= 0) || (typeof I.satCon === 'number' && I.satCon <= 0)));
-        if (stHetSync) dayAdd('stx', 1);
+      if (A.cfg.st && !stXong() && truth.st.done) {
+        dayAdd('stx', 1);
+      }
+
+      // Boss HK (dong bo H5.st.gb.killed)
+      if (truth.gb.killed) {
+        var slotNow = getActiveBossHkSlot();
+        if (slotNow) {
+          A.bossHkClearedSlot = slotNow;
+          bossHkClearedSet(slotNow);
+          recordBossHkSlotDone(slotNow);
+        }
       }
     } catch (eSync) {}
   }
@@ -8212,15 +8797,15 @@
     var todo = [];
     var acts = [];
     var done = [];
-    var lv = (I && (I.lvl | 0) > 0) ? (I.lvl | 0) : 100;
+    var truth = readServerTruth(I);
+    var lv = truth.lvl > 0 ? truth.lvl : 100;
 
     if (A.cfg.qua) {
-      var q = (I && I.qua) || {};
-      if (q.login || q.lvms) todo.push('Qua');
+      if (!truth.quaDone) todo.push('Qua');
       else done.push('Qua');
     }
     if (A.cfg.khan) {
-      if (dayGet('khanDone') > 0 || (I && I.khan)) done.push('Khan');
+      if (truth.khanDone) done.push('Khan');
       else todo.push('Khan');
     }
     if (A.cfg.ldtMua && lv >= 20) {
@@ -8240,13 +8825,17 @@
       if (dayGet('theGd') >= 1) done.push('TheGD');
       else todo.push('TheGD');
     }
-    if ((A.cfg.knbMua | 0) > 0 && lv >= 20) {
-      if (dayGet('knbDone') > 0) done.push('KNB');
-      else todo.push('KNB');
+    if (truth.knb.cap > 0 && lv >= 20) {
+      if (truth.knb.done) done.push('KNB(' + truth.knb.used + '/' + truth.knb.cap + ')');
+      else todo.push('KNB(' + truth.knb.used + '/' + truth.knb.cap + ')');
     }
     if (A.cfg.doiNguyenLieu && A.cfg.doiNguyenLieu.length > 0) {
-      if (dayGet('evAllDone') > 0) done.push('SuKien');
+      if (truth.event.serverConfirmed && !truth.event.active) done.push('SuKien(KhongMo)');
+      else if (truth.event.dhbDone >= 1 || dayGet('evAllDone') > 0) done.push('SuKien');
       else todo.push('SuKien');
+    }
+    if (A.cfg.dungDaiHongBao !== false && truth.dhbBag.count > 0) {
+      todo.push('MoDHB(' + truth.dhbBag.count + ')');
     }
     if (A.cfg.st && (A.cfg.lbMua | 0) > 0 && lv >= 20) {
       if (dayGet('lbDone') > 0) done.push('LB-ST');
@@ -8254,19 +8843,13 @@
     }
 
     if (A.cfg.dt && lv >= 20) {
-      var t = (I && I.dt) || {};
-      var dtMax = (t.max | 0) > 0 ? (t.max | 0) : 200;
-      var dtCon = !!(I && I.ok && I.dt) && !t.du && ((t.today | 0) < dtMax || (((I.ldt | 0) > 0) && ((t.con | 0) > 0)));
-      if (dtCon) acts.push('DaTau(' + (t.today | 0) + '/' + dtMax + ')');
-      else if (I && I.ok && I.dt) done.push('DaTau');
+      if (!truth.dt.done) acts.push('DaTau(' + truth.dt.today + '/' + truth.dt.max + ')');
+      else done.push('DaTau(' + truth.dt.today + '/' + truth.dt.max + ')');
     }
     if (A.cfg.st && lv >= 20) {
       var nowRep = Date.now();
-      var stDoneRep = stXong() || !!(I && (I.stDu || I.satDu || (typeof I.stCon === 'number' && I.stCon <= 0) || (typeof I.satCon === 'number' && I.satCon <= 0)));
-      if (stDoneRep) done.push('SatThu');
-      else if (I && (I.lb | 0) > 0) {
-        acts.push((A.cool.st_soft_skip && nowRep < A.cool.st_soft_skip) ? 'SatThu(cho)' : ('SatThu(' + (I.lb | 0) + ')'));
-      }
+      if (truth.st.done) done.push('SatThu');
+      else acts.push((A.cool.st_soft_skip && nowRep < A.cool.st_soft_skip) ? 'SatThu(cho)' : ('SatThu(' + truth.st.lb + ' LB)'));
     }
     if (I && (I.pldCon > 0)) {
       var nowPldRep = Date.now();
@@ -8276,12 +8859,13 @@
     }
     if (A.cfg.pb) {
       var nowPbRep = Date.now();
-      if (pbXong()) done.push('PhoBan');
-      else acts.push((A.cool.pb_soft_skip && nowPbRep < A.cool.pb_soft_skip) ? 'PhoBan(cho)' : 'PhoBan');
+      var pbLbl = truth.pb.serverConfirmed ? ('PhoBan(' + truth.pb.used + '/' + truth.pb.total + ')') : 'PhoBan';
+      if (truth.pb.done) done.push(pbLbl);
+      else acts.push((A.cool.pb_soft_skip && nowPbRep < A.cool.pb_soft_skip) ? (pbLbl + '(cho)') : pbLbl);
     }
     if (A.cfg.tbk && !A.cfg.thapNeDon) {
-      var tbkTag = (A.tbkStatus && A.tbkStatus.maxMin > 0) ? ('TBK(' + A.tbkStatus.usedMin + '/' + A.tbkStatus.maxMin + 'p)') : 'TBK';
-      if (tbkXong()) done.push(tbkTag);
+      var tbkTag = truth.tbk.serverConfirmed ? ('TBK(' + truth.tbk.usedMin + '/' + truth.tbk.maxMin + 'p)') : 'TBK';
+      if (truth.tbk.done) done.push(tbkTag);
       else acts.push((A.cool.tbk_skip_err && Date.now() < A.cool.tbk_skip_err) ? (tbkTag + '(cho)') : tbkTag);
     }
 
@@ -8406,6 +8990,7 @@
         setTimeout(function () { try { location.reload(); } catch (eRl) {} }, 400);
         return;
       }
+      await syncServerTruthAux(I0);
       syncDailyDoneFlags(I0);
       syncGameBlackScreenMode(I0);
       if (ready('tel_hb', 10000)) publishLiveTelemetry();
@@ -8488,18 +9073,15 @@
         var Iafter = (await info()) || I0;
         syncDailyDoneFlags(Iafter);
         var nowAfter = Date.now();
-        var dtA = Iafter.dt || {};
+        var truthA = readServerTruth(Iafter);
         var lvA = (Iafter.lvl | 0) > 0 ? (Iafter.lvl | 0) : 100;
-        var dtRemZeroA = (typeof dtA.con === 'number' && dtA.con <= 0);
         var dtSkipA = !!(A.cool.dt_stall_skip && nowAfter < A.cool.dt_stall_skip) || !!(A.dtLastProgressAt > 0 && (nowAfter - A.dtLastProgressAt > 30 * 60000));
-        var dtDoneA = dtSkipA || dtRemZeroA || !(A.cfg.dt && lvA >= 20 && !dtA.du && !Iafter._fallback && ((dtA.today | 0) < ((dtA.max | 0) > 0 ? (dtA.max | 0) : 200) || ((Iafter.ldt | 0) > 0 && (dtA.con | 0) > 0)));
-        var stCapA = A.cfg.stUseMax | 0;
-        var stQuotaHitA = (stCapA > 0 && dayGet('stDailyUsed') >= stCapA);
-        var stDoneA = stQuotaHitA || stXong() || !!(A.cool.st_soft_skip && nowAfter < A.cool.st_soft_skip) || !!(Iafter.stDu || Iafter.satDu || (typeof Iafter.stCon === 'number' && Iafter.stCon <= 0) || (typeof Iafter.satCon === 'number' && Iafter.satCon <= 0)) || !(A.cfg.st && lvA >= 20 && (Iafter.lb | 0) > 0);
-        var pbDoneA = pbXong() || !!(A.cool.pb_soft_skip && nowAfter < A.cool.pb_soft_skip) || getPbApiRem(Iafter).hasZero || !A.cfg.pb;
+        var dtDoneA = dtSkipA || !(A.cfg.dt && lvA >= 20 && truthA.dt.conNow);
+        var stDoneA = !!(A.cool.st_soft_skip && nowAfter < A.cool.st_soft_skip) || truthA.st.done;
+        var pbDoneA = !A.cfg.pb || truthA.pb.done || !!(A.cool.pb_soft_skip && nowAfter < A.cool.pb_soft_skip);
         var pldOpenA = (typeof Iafter.pldOpen === 'boolean') ? Iafter.pldOpen : true;
         var pldDoneA = !((Iafter.pldCon > 0) && pldOpenA && !(A.cool.pld_skip && nowAfter < A.cool.pld_skip));
-        var tbkDoneA = !(A.cfg.tbk && !tbkXong() && !(A.cool.tbk_skip_err && nowAfter < A.cool.tbk_skip_err));
+        var tbkDoneA = !A.cfg.tbk || truthA.tbk.done || !!(A.cool.tbk_skip_err && nowAfter < A.cool.tbk_skip_err);
         var curM = readDomModeFallback() || Iafter.mode || 'farm';
         var towerDoneA = isTowerDailyDoneForRun(Iafter);
         var postInfoA = getPostTowerStQuotaInfo(Iafter);

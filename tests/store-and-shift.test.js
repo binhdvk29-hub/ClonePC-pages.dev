@@ -18,6 +18,7 @@ import {
   canStartAccountOnIp,
   computeTowerSpeedEvaluation,
   evaluateAccountFarmDone,
+  hasIncompleteServerConfirmedDaily,
   getBossHkWindow,
   normalizeSlotId,
   selectBossHkWavePlan,
@@ -770,6 +771,149 @@ test('Rolling Phase 2 Tower + 24h Speed Evaluation + Lien Dau daily gate work co
     assert.equal(swapRes.swaps.length, 1);
     assert.equal(swapRes.swaps[0].stopAccount.id, 'slow1');
     assert.equal(swapRes.swaps[0].startAccount.id, 'fast1');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Server-Truth First: strict daily gates (PB, KNB, DHB bag, Event, TBK, ST) and farmDoneDate self-healing', () => {
+  const dir = makeTempDir();
+  try {
+    const vnDate = '2026-12-11';
+    const now = 1_765_440_000_000;
+    const store = new ConfigStore(dir);
+    store.load();
+
+    const acc = store.upsertAccount({
+      username: 'srv_truth',
+      password: '123',
+      role: 'CLONE',
+      autoConfig: {
+        ...compactFarmPreset(),
+        tbk: true,
+        st: true,
+        lienDau: true,
+        qua: true,
+        khan: true
+      }
+    });
+
+    // 1. Server telemetry proves PB has 4 turns left, 2 DHB in bag, TBK has 25p left, ST has 3 LB -> CANNOT finish!
+    const rtIncomplete = {
+      status: 'RUNNING',
+      autoInstalled: true,
+      startedAt: now - 180_000,
+      telemetry: {
+        level: 150,
+        dtDone: false,
+        daTauQuest: '120/200',
+        pbDone: false,
+        pbRem: 4,
+        pbServerConfirmed: true,
+        knbDone: 200,
+        knbRem: 800,
+        knbAffordable: 500,
+        knbServerConfirmed: true,
+        dhbDone: 0,
+        dhbInBag: 2,
+        dhbBagServerConfirmed: true,
+        evActive: true,
+        evServerConfirmed: true,
+        tbkDone: false,
+        tbkRemMin: 25,
+        tbkServerConfirmed: true,
+        stDone: false,
+        stLb: 3,
+        lienDauDone: false,
+        lienDauRem: 5,
+        quaDone: false,
+        khanDone: false
+      }
+    };
+    const resInc = evaluateAccountFarmDone({
+      account: acc,
+      runtime: rtIncomplete,
+      settings: { maxMinutesPerAccount: 120 },
+      vnDate,
+      nowMs: now
+    });
+    assert.equal(resInc.done, false);
+    assert.equal(resInc.phase1Done, false);
+    assert.deepEqual(resInc.waitingFor, [
+      'DT',
+      'PB (còn 4)',
+      'KNB',
+      'ĐHB',
+      'Mở ĐHB (2)',
+      'Liên Đấu',
+      'TBK (25p)',
+      'Sát Thủ (3 LB)',
+      'Quà',
+      'Khấn'
+    ]);
+
+    // 2. Self-healing detects stale farmDoneDate when server reports remaining tasks & store.clearAccountFarmDone clears it
+    store.markAccountFarmDone(acc.id, vnDate);
+    const savedAcc = store.getAccount(acc.id);
+    const incCheck = hasIncompleteServerConfirmedDaily(savedAcc, rtIncomplete.telemetry);
+    assert.equal(incCheck.incomplete, true);
+    assert.ok(incCheck.reasons.includes('PB (còn 4)'));
+    assert.ok(incCheck.reasons.includes('Mở ĐHB (2)'));
+    assert.ok(incCheck.reasons.includes('TBK (25p)'));
+    assert.equal(store.clearAccountFarmDone(acc.id), true);
+    assert.equal(store.getAccount(acc.id).dailyProgress.farmDoneDate, '');
+
+    // 3. Re-enabling a newly ticked daily activity on an account marked farmDoneDate also clears farmDoneDate
+    store.markAccountFarmDone(acc.id, vnDate);
+    assert.equal(store.getAccount(acc.id).dailyProgress.farmDoneDate, vnDate);
+    store.applyPresetToClones({ accountIds: [acc.id], autoConfig: { pd: true, tbk: false } });
+    // Now turn tbk back ON via upsertAccount -> clears farmDoneDate
+    store.upsertAccount({ id: acc.id, username: acc.username, autoConfig: { tbk: true } });
+    assert.equal(store.getAccount(acc.id).dailyProgress.farmDoneDate, '');
+
+    // 4. Server confirms no seasonal event (evServerConfirmed=true, evActive=false) + all other tasks done -> cleanly COMPLETE
+    const rtComplete = {
+      status: 'RUNNING',
+      autoInstalled: true,
+      startedAt: now - 180_000,
+      telemetry: {
+        level: 150,
+        dtDone: true,
+        daTauQuest: '200/200 (Xong)',
+        pbDone: true,
+        pbRem: 0,
+        pbServerConfirmed: true,
+        knbDone: 1000,
+        knbRem: 0,
+        knbAffordable: 500,
+        knbServerConfirmed: true,
+        dhbDone: 0,
+        dhbInBag: 0,
+        dhbBagServerConfirmed: true,
+        evActive: false,
+        evServerConfirmed: true,
+        tbkDone: true,
+        tbkRemMin: 0,
+        tbkServerConfirmed: true,
+        stDone: true,
+        stLb: 0,
+        lienDauDone: true,
+        lienDauRem: 0,
+        quaDone: true,
+        khanDone: true
+      }
+    };
+    const resDone = evaluateAccountFarmDone({
+      account: store.getAccount(acc.id),
+      runtime: rtComplete,
+      settings: { maxMinutesPerAccount: 120 },
+      vnDate,
+      nowMs: now
+    });
+    assert.equal(resDone.done, true);
+    assert.equal(resDone.phase1Done, true);
+    assert.equal(resDone.reason, 'COMPLETE');
+    assert.deepEqual(resDone.waitingFor, []);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

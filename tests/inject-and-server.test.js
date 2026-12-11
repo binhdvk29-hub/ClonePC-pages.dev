@@ -900,3 +900,118 @@ test('Tower 1000 detection ignores static UI description and self-heals false to
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('autopilot-template Server-Truth extracts live H5.st / tbkSt / dt and ignores pb_soft_skip & dt.con=0', () => {
+  const autoSrc = buildAutoPilotInjectScript({ tabIndex: 0, autoConfig: defaultAutoConfig('CLONE'), immediate: true });
+  const normStart = autoSrc.indexOf('var norm = function');
+  const normEnd = autoSrc.indexOf('\n  var DEF =', normStart);
+  const stStart = autoSrc.indexOf('  var STATIC_DUNGEONS =');
+  const stEnd = autoSrc.indexOf('\n  function note(', stStart);
+  assert.ok(normStart > 0 && normEnd > normStart && stStart > 0 && stEnd > stStart);
+
+  const memLs = new Map();
+  let lastTelemetry = null;
+  const A = {
+    cfg: { on: true, dt: true, pb: true, tbk: true, st: true, qua: true, khan: true, knbMua: 1000, knbGiu: 0, doiNguyenLieu: ['Đại Hồng Bao'], dungDaiHongBao: true, lienDau: false },
+    cool: { pb_soft_skip: Date.now() + 300_000 },
+    info: {
+      ok: true,
+      lvl: 90,
+      cs: 0,
+      knb: 200,
+      knbk: 50,
+      lb: 4,
+      ldt: 0,
+      ldtMua: 0,
+      ldtMax: 100,
+      dt: { today: 100, max: 200, con: 0, du: false },
+      qua: { login: 0, lvms: 0 },
+      khan: true,
+      dg: false,
+      sat: false,
+      tower: false
+    }
+  };
+  const h5Sym = {
+    DG_RUNS: 2,
+    DUNGEONS: [{ id: 'dvc', lv: 20 }, { id: 'tbk', lv: 50 }, { id: 'lal', lv: 80 }, { id: 'pdq', lv: 110 }],
+    GS: { bat: true, t: Date.now(), hbd: { dhb: 0, hb: 1 } },
+    gsOn: () => true,
+    gsSt: () => ({ q: { giay: 100, but: 100, muc: 100, hoa: 100 }, doi: {} }),
+    GS_DOI: [['dhb', 100, { dhb: 1 }, 1, 1]],
+    GS_Q: [['giay'], ['but'], ['muc'], ['hoa']],
+    NG: { bat: false, t: 0 },
+    ngOn: () => false
+  };
+  const win = {
+    H5: {
+      st: {
+        char: { lvl: 90, reborn: 0, gold: 2_500_000 },
+        used: { dg: { dvc: 2, tbk: 1, lal: 0 } },
+        knbDay: { used: 350, max: 1000 },
+        knbMua: { con: 650 },
+        amat: { dhb: 3, hb: 1 },
+        gb: { key: 'slot1', ok: true, killed: true }
+      },
+      tbkSt: { bat: true, dang: false, con: 25 * 60_000, dung: 35 * 60_000, phut: 60, cua: 2, cua1: 1 },
+      G: (k) => h5Sym[k]
+    },
+    AndroidBridge: {
+      onLiveTelemetry: (_tab, json) => { lastTelemetry = JSON.parse(json); }
+    }
+  };
+  const dayData = { pbx: 1, knbDone: 1, tbkx2: 1 };
+  const sandbox = {
+    window: win,
+    localStorage: {
+      getItem: (k) => memLs.get(k) || null,
+      setItem: (k, v) => memLs.set(k, String(v)),
+      removeItem: (k) => memLs.delete(k)
+    },
+    A,
+    TAB: 0,
+    KNB_NGAY: 1000,
+    vnDay: () => '2026-12-11',
+    dayKey: (k) => 'vlm_auto_' + k,
+    dayGet: (k) => dayData[k] || 0,
+    daySet: (k, v) => { dayData[k] = v; },
+    demKnb: () => 0,
+    sanKnb: () => 0,
+    pbXong: () => dayData.pbx > 0,
+    tbkXong: () => dayData.tbkx2 > 0,
+    getActiveBossHkSlot: () => '2026-12-11_720',
+    bossHkClearedSet: () => {},
+    readExactTowerSnapshot: () => ({ fromServer: true, today: 120, max: 1000, absFloor: 1120, du: false }),
+    isTowerDailyDoneNow: () => false,
+    isInTowerNow: () => false,
+    readCurrentTowerFloor: () => 1120
+  };
+  vm.runInNewContext(
+    `${autoSrc.slice(normStart, normEnd)}\n${autoSrc.slice(stStart, stEnd)}\npublishLiveTelemetry('test');`,
+    sandbox
+  );
+
+  assert.ok(lastTelemetry);
+  assert.equal(lastTelemetry.dtDone, false, 'dt.today=100 < dt.max=200 must stay NOT done even when dt.con=0');
+  assert.equal(lastTelemetry.pbServerConfirmed, true);
+  assert.equal(lastTelemetry.pbDone, false, 'pb_soft_skip must NOT falsely mark pbDone=true when 3/6 remain');
+  assert.equal(lastTelemetry.pbRem, 3);
+  assert.equal(lastTelemetry.pbSummary, '3/6');
+  assert.equal(lastTelemetry.knbServerConfirmed, true);
+  assert.equal(lastTelemetry.knbDone, 350);
+  assert.equal(lastTelemetry.knbRem, 650);
+  assert.equal(lastTelemetry.knbAffordable, 250);
+  assert.equal(lastTelemetry.dhbBagServerConfirmed, true);
+  assert.equal(lastTelemetry.dhbInBag, 3);
+  assert.equal(lastTelemetry.evServerConfirmed, true);
+  assert.equal(lastTelemetry.evActive, true);
+  assert.equal(lastTelemetry.dhbDone, 0);
+  assert.equal(lastTelemetry.tbkServerConfirmed, true);
+  assert.equal(lastTelemetry.tbkDone, false);
+  assert.equal(lastTelemetry.tbkUsedMin, 35);
+  assert.equal(lastTelemetry.tbkRemMin, 25);
+  assert.equal(lastTelemetry.stDone, false);
+  assert.equal(lastTelemetry.stLb, 4);
+  assert.equal(lastTelemetry.bossHkServerKilled, true);
+  assert.equal(lastTelemetry.bossHkKills, 1);
+});

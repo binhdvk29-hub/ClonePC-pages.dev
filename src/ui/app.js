@@ -161,9 +161,13 @@ function renderAll() {
     const isDoneToday = Boolean(vnDate && acc.dailyProgress?.farmDoneDate === vnDate);
     const tel = rt.telemetry || {};
     const dtTxt = tel.daTauQuest ? `DT: ${esc(tel.daTauQuest)}` : '';
-    const pbTxt = typeof tel.pbDone === 'boolean' ? ` | PB: ${tel.pbDone ? 'Xong' : 'Chưa'}` : '';
+    const pbVal = tel.pbSummary || (typeof tel.pbDone === 'boolean' ? (tel.pbDone ? 'Xong' : 'Chưa') : '');
+    const pbTxt = pbVal ? ` | PB: ${esc(pbVal)}` : '';
     const knbTxt = tel.knbSummary ? ` | KNB: ${esc(tel.knbSummary)}` : '';
-    const dhbTxt = tel.daiHongBao ? ` | ĐHB: ${esc(tel.daiHongBao)}` : '';
+    const dhbBagSuffix = Number(tel.dhbInBag || 0) > 0 ? ` (túi ${Number(tel.dhbInBag || 0)})` : '';
+    const dhbTxt = tel.daiHongBao ? ` | ĐHB: ${esc(tel.daiHongBao)}${dhbBagSuffix}` : '';
+    const tbkTxt = (acc.autoConfig?.tbk && tel.tbkSummary) ? ` | TBK: ${esc(tel.tbkSummary)}` : '';
+    const stTxt = (acc.autoConfig?.st && tel.stSummary) ? ` | ST: ${esc(tel.stSummary)}` : '';
     const ldTxt = (acc.autoConfig?.lienDau && tel.lienDauSummary) ? ` | LD: ${esc(tel.lienDauSummary)}` : '';
     const hkTxt = tel.bossHoangKim ? ` | HK: ${esc(tel.bossHoangKim)}` : '';
     const waitList = Array.isArray(rt.waitingFor) ? rt.waitingFor : [];
@@ -191,7 +195,7 @@ function renderAll() {
       ? `<span class="badge ${spEv.tier === 'FAST' ? 'b-run' : (spEv.tier === 'SLOW' ? 'b-err' : (spEv.tier === 'MEDIUM' ? 'b-info' : 'b-clone'))}" style="margin-right:4px" title="Xếp hạng tốc độ leo tháp (${spEv.rank}/${spEv.totalRanked})">${esc(spEv.label)}</span>`
       : '';
     const doneTag = isDoneToday ? `<span class="badge b-run" style="margin-right:4px">✅ Xong ngày</span>` : '';
-    const progress = [doneTag + towerBadge + speedRankBadge + blackBadge + keepBadge + (rt.actionStatus || rt.phase || ''), dtTxt + pbTxt + knbTxt + dhbTxt + ldTxt + hkTxt, waitTxt].filter(Boolean).join('<br>');
+    const progress = [doneTag + towerBadge + speedRankBadge + blackBadge + keepBadge + (rt.actionStatus || rt.phase || ''), dtTxt + pbTxt + knbTxt + dhbTxt + tbkTxt + stTxt + ldTxt + hkTxt, waitTxt].filter(Boolean).join('<br>');
     const targetPrefix = acc.role === 'MAIN' ? 'Dồn đi' : 'Về';
 
     return `
