@@ -168,7 +168,8 @@ export function buildPreloadScript({
     function scheduleTick() {
       if (loopRunning) return;
       loopRunning = true;
-      setTimeout(flushRaf, targetInterval);
+      var effectiveInterval = window.__vlmOrbitSpyActive ? Math.min(targetInterval, 40) : targetInterval;
+      setTimeout(flushRaf, effectiveInterval);
     }
 
     window.requestAnimationFrame = function (cb) {

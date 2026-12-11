@@ -45,7 +45,7 @@
 
   var DEF = { on: false, theGiaoDich: false, dt: true, ldtMua: true, k2k: 0, pd: true, st: true, stUseMax: 0, lbMua: 0,
     knbMua: 0, knbGiu: 0, qua: true, evHb: false, evDhb: false, khan: true, ttl: true,
-    ttlMua: false, tt2: true, tt2Mua: false, pb: true, afterDailyEnabled: false, afterDailyFarm: false, farmMap: '', tbk: false, thap: false, thapAfterMode: 'NORMAL', thapNeDon: false, thapNeDonStyle: 'AUTO', thapMainSkill: '', qht: false, qhtMua: false,
+    ttlMua: false, tt2: true, tt2Mua: false, pb: true, afterDailyEnabled: false, afterDailyFarm: false, farmMap: '', tbk: false, thap: false, thapAfterMode: 'NORMAL', thapNeDon: false, thapNeDonStyle: 'AUTO', thapOrbitSpeed: 'FAST', thapMainSkill: '', qht: false, qhtMua: false,
     onlyTowerHetAction: 'FARM', onlyTowerStMax: 0, afterTowerHetAction: 'FARM', afterTowerStMax: 0 };
 
   var A = {
@@ -410,6 +410,27 @@
     return 'AUTO';
   }
 
+  function normalizeOrbitSpeedJs(raw) {
+    var s = String(raw || '').toUpperCase().trim();
+    if (s === 'NORMAL' || s === 'FAST' || s === 'TURBO') return s;
+    return 'FAST';
+  }
+
+  function getOrbitSpeedKey() {
+    return normalizeOrbitSpeedJs(A.cfg && A.cfg.thapOrbitSpeed);
+  }
+
+  function getOrbitPollMs() {
+    var spd = getOrbitSpeedKey();
+    if (spd === 'TURBO') return 50;
+    if (spd === 'FAST') return 60;
+    return 90;
+  }
+
+  function getOrbitAutoPauseMs() {
+    return getOrbitSpeedKey() === 'NORMAL' ? 80 : 0;
+  }
+
   function setCfg(j, t, imm) {
     var prevOn = !!A.cfg.on;
     var prevSt = !!A.cfg.st;
@@ -425,7 +446,7 @@
       var c = (typeof j === 'string') ? JSON.parse(j) : (j || {});
       var __prevFarmKey = (A.cfg && A.cfg.farmMap) ? normalizeMapCompareKey(A.cfg.farmMap) : '';
       var __prevEvJson = JSON.stringify((A.cfg && A.cfg.doiNguyenLieu) || []);
-      var __prevTowerCfgSig = String((A.cfg && A.cfg.thapMainSkill) || '') + '|' + String((A.cfg && A.cfg.thapNeDonStyle) || '') + '|' + String((A.cfg && A.cfg.thapAfterMode) || '');
+      var __prevTowerCfgSig = String((A.cfg && A.cfg.thapMainSkill) || '') + '|' + String((A.cfg && A.cfg.thapNeDonStyle) || '') + '|' + String((A.cfg && A.cfg.thapAfterMode) || '') + '|' + normalizeOrbitSpeedJs(A.cfg && A.cfg.thapOrbitSpeed);
       A.cfg = Object.assign({}, DEF, c || {});
       A.cfg.afterDailyEnabled = !!A.cfg.afterDailyEnabled;
       A.cfg.afterDailyFarm = !!A.cfg.afterDailyFarm;
@@ -439,7 +460,7 @@
         A.cfg.thap = false;
         A.cfg.thapNeDon = false;
       }
-      var __newTowerCfgSig = String(A.cfg.thapMainSkill || '') + '|' + String(A.cfg.thapNeDonStyle || '') + '|' + String(A.cfg.thapAfterMode || '');
+      var __newTowerCfgSig = String(A.cfg.thapMainSkill || '') + '|' + String(A.cfg.thapNeDonStyle || '') + '|' + String(A.cfg.thapAfterMode || '') + '|' + normalizeOrbitSpeedJs(A.cfg.thapOrbitSpeed);
       if (__newTowerCfgSig !== __prevTowerCfgSig) {
         A._autoTowerProfile = null;
         A._lastOrbitStyleLogSig = '';
@@ -483,6 +504,7 @@
       A.cfg.thapAfterMode = (String(A.cfg.thapAfterMode || '').toUpperCase().trim() === 'ORBIT') ? 'ORBIT' : 'NORMAL';
       A.cfg.thapNeDon = !!A.cfg.thapNeDon;
       A.cfg.thapNeDonStyle = normalizeOrbitStyleJs(A.cfg.thapNeDonStyle);
+      A.cfg.thapOrbitSpeed = normalizeOrbitSpeedJs(A.cfg.thapOrbitSpeed);
       A.cfg.thapMainSkill = String(A.cfg.thapMainSkill || '').trim();
       A.cfg.stUseMax = Math.max(0, A.cfg.stUseMax | 0);
       A.cfg.onlyTowerHetAction = (String(A.cfg.onlyTowerHetAction || '').toUpperCase().trim() === 'SAT_THU') ? 'SAT_THU' : 'FARM';
@@ -8773,7 +8795,8 @@
 
       if (btn && state === 'off') {
         O.lastAutoRestoreAt = now;
-        O.autoPauseUntil = now + 80;
+        var pauseMs1 = getOrbitAutoPauseMs();
+        if (pauseMs1 > 0) O.autoPauseUntil = now + pauseMs1;
         try { btn.click(); } catch (eClk) {}
         return true;
       }
@@ -8782,7 +8805,8 @@
         var sigNow = autoBtnVisualSignature(btn);
         if (sigNow && sigNow !== O.autoPreMoveSig) {
           O.lastAutoRestoreAt = now;
-          O.autoPauseUntil = now + 80;
+          var pauseMs2 = getOrbitAutoPauseMs();
+          if (pauseMs2 > 0) O.autoPauseUntil = now + pauseMs2;
           try { btn.click(); } catch (eClk2) {}
           return true;
         }
@@ -9302,14 +9326,53 @@
     return best;
   }
 
-  // Công thức elip mặt đất isometric đồng nhất cho Đánh gần (R=90, 12 nhịp/vòng) và Đánh xa (R=400, 18 nhịp/vòng)
+  // Công thức elip mặt đất isometric đồng nhất cho Đánh gần (R=90) và Đánh xa (R=400), hỗ trợ 3 mức tốc độ né quái (NORMAL / FAST / TURBO)
   function computeOrbitParams(style, stageRect) {
     var minDim = stageRect ? Math.min(stageRect.width, stageRect.height) : 360;
     var isMelee = (style === 'melee');
+    var spd = getOrbitSpeedKey();
     var rx = isMelee
       ? Math.max(54, Math.min(76, minDim * 0.165))   // R=90: ôm sát ngay ngoài hitbox thân quái
       : Math.max(125, Math.min(185, minDim * 0.38)); // R=400: giữ tầm xa rộng quanh mục tiêu
+    if (spd === 'TURBO') {
+      return {
+        speed: 'TURBO',
+        speedLabel: 'Siêu nhanh',
+        isMelee: isMelee,
+        worldRadius: isMelee ? 90 : 400,
+        stepsPerCircle: isMelee ? 8 : 12,
+        stepRad: isMelee ? (Math.PI * 0.24) : (Math.PI * 0.17),
+        rx: rx,
+        ry: rx * (isMelee ? 0.74 : 0.78),
+        minStridePx: isMelee ? 70 : 85,
+        maxStridePx: isMelee ? 165 : Math.max(165, Math.min(250, minDim * 0.56)),
+        cycleMs: isMelee ? 175 : 200,
+        retClickMs: 85,
+        orbitPollMs: 50,
+        autoRestoreDelayMs: 45
+      };
+    }
+    if (spd === 'FAST') {
+      return {
+        speed: 'FAST',
+        speedLabel: 'Nhanh',
+        isMelee: isMelee,
+        worldRadius: isMelee ? 90 : 400,
+        stepsPerCircle: isMelee ? 10 : 14,
+        stepRad: isMelee ? (Math.PI * 0.20) : (Math.PI * 0.14),
+        rx: rx,
+        ry: rx * (isMelee ? 0.74 : 0.78),
+        minStridePx: isMelee ? 58 : 68,
+        maxStridePx: isMelee ? 135 : Math.max(135, Math.min(210, minDim * 0.48)),
+        cycleMs: isMelee ? 260 : 300,
+        retClickMs: 110,
+        orbitPollMs: 60,
+        autoRestoreDelayMs: 55
+      };
+    }
     return {
+      speed: 'NORMAL',
+      speedLabel: 'Vừa',
       isMelee: isMelee,
       worldRadius: isMelee ? 90 : 400,
       stepsPerCircle: isMelee ? 12 : 18,
@@ -9318,7 +9381,10 @@
       ry: rx * (isMelee ? 0.74 : 0.78),
       minStridePx: isMelee ? 42 : 48,
       maxStridePx: isMelee ? 95 : Math.max(95, Math.min(155, minDim * 0.36)),
-      cycleMs: isMelee ? 480 : 500
+      cycleMs: isMelee ? 480 : 500,
+      retClickMs: 170,
+      orbitPollMs: 90,
+      autoRestoreDelayMs: 80
     };
   }
 
@@ -9767,7 +9833,7 @@
         ensureGameAutoOn(true);
         return true;
       }
-      if (now - (O.lastRetClickAt || 0) >= 170) {
+      if (now - (O.lastRetClickAt || 0) >= (params.retClickMs || 170)) {
         O.lastRetClickAt = now;
         // Bù tỷ lệ isometric 2:1 (trục ngang hình thoi rộng hơn trục dọc ~1.45 lần)
         var toCx = -mapPos.ndx * 1.45;
@@ -9835,14 +9901,14 @@
 
     setTimeout(function () {
       try { if (A.cfg.on) ensureGameAutoOn(true); } catch (eA) {}
-    }, 80);
+    }, params.autoRestoreDelayMs || 55);
 
     if (!O.active) {
       O.active = true;
       if (now - O.lastNoteAt > 20000) {
         O.lastNoteAt = now;
         var skInfo = O.skillName ? (' · ' + O.skillName) : '';
-        note('🌀 Leo Tháp: xoay vòng tròn tránh cạnh/góc (' + (style === 'melee' ? 'Đánh gần R90' : 'Đánh xa R400') + skInfo + ')');
+        note('🌀 Leo Tháp: xoay vòng tròn tránh cạnh/góc (' + (style === 'melee' ? 'Đánh gần R90' : 'Đánh xa R400') + ' · Tốc độ: ' + params.speedLabel + skInfo + ')');
       }
     }
     return true;
@@ -9864,6 +9930,7 @@
         active: O.active,
         moving: O.moving,
         style: O.style,
+        speed: getOrbitSpeedKey(),
         skill: O.skillName,
         theta: O.theta,
         orbitDir: O.orbitDir,
@@ -9888,8 +9955,8 @@
     }
     var inTower = false;
     try { inTower = !!orbitTick(); } catch (eOrb) { inTower = false; }
-    // Tối ưu CPU/pin trên điện thoại, giả lập & cloudphone: 90ms trong Tháp, 900ms ngoài Tháp (giữ nhạy nếu đang Leo Tháp), 2400ms khi tắt auto/ngủ/nền
-    var delayMs = inTower ? 90 : ((!A.cfg.on || window.__isSleepMode || (window.__isAppInBackground && !isTowerOrbitEnabled())) ? 2400 : 900);
+    // Tối ưu CPU/pin trên điện thoại, giả lập & cloudphone: 50-90ms trong Tháp tùy mức tốc độ, 900ms ngoài Tháp, 2400ms khi tắt auto/ngủ/nền
+    var delayMs = inTower ? getOrbitPollMs() : ((!A.cfg.on || window.__isSleepMode || (window.__isAppInBackground && !isTowerOrbitEnabled())) ? 2400 : 900);
     window.__vlmOrbitTimer = setTimeout(scheduleNextOrbitTick, delayMs);
   }
 

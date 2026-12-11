@@ -32,6 +32,7 @@ export function defaultAutoConfig(role = 'CLONE') {
     thapAfterMode: 'NORMAL',
     thapNeDon: false,
     thapNeDonStyle: 'AUTO',
+    thapOrbitSpeed: 'FAST',
     thapMainSkill: '',
     qht: false,
     qhtMua: false,

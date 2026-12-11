@@ -57,9 +57,10 @@ test('ConfigStore persists accounts, bulk import, presets, and transfer stats', 
     );
     assert.equal(bulk.added.length, 3);
     assert.deepEqual(bulk.skipped, ['clone01']);
+    assert.equal(store.listAccounts().find((a) => a.username === 'clone01').autoConfig.thapOrbitSpeed, 'FAST');
 
     const updated = store.applyPresetToClones({
-      autoConfig: { onlyTowerHetAction: 'SAT_THU', stUseMax: 25 },
+      autoConfig: { onlyTowerHetAction: 'SAT_THU', stUseMax: 25, thapOrbitSpeed: 'TURBO' },
       transferConfig: { keepKnb: 250, sendKnbThreshold: 1000 }
     });
     assert.equal(updated, 2);
@@ -69,6 +70,7 @@ test('ConfigStore persists accounts, bulk import, presets, and transfer stats', 
     const cl1 = store2.listAccounts().find((a) => a.username === 'clone01');
     assert.equal(cl1.autoConfig.onlyTowerHetAction, 'SAT_THU');
     assert.equal(cl1.autoConfig.stUseMax, 25);
+    assert.equal(cl1.autoConfig.thapOrbitSpeed, 'TURBO');
     assert.equal(cl1.transferConfig.keepKnb, 250);
     assert.equal(cl1.transferConfig.sendKnbThreshold, 1000);
 

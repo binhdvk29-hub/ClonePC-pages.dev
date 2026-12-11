@@ -212,7 +212,7 @@ function openAccountDialog({ kind, account = null }) {
   const ac = account?.autoConfig || {
     on: true, dt: true, ldtMua: true, pd: true, st: true, stUseMax: 0, pb: true, tbk: true,
     afterDailyEnabled: !isPreset || true, afterDailyFarm: true, farmMap: 'Mạc Bắc Thảo Nguyên',
-    thap: false, thapNeDon: false, thapAfterMode: 'NORMAL', thapNeDonStyle: 'AUTO',
+    thap: false, thapNeDon: false, thapAfterMode: 'NORMAL', thapNeDonStyle: 'AUTO', thapOrbitSpeed: 'FAST',
     onlyTowerHetAction: 'FARM', onlyTowerStMax: 0, afterTowerHetAction: 'FARM', afterTowerStMax: 0,
     qua: true, khan: true, ttl: true, tt2: true, theGiaoDich: false, knbMua: 0,
     doiNguyenLieu: []
@@ -221,6 +221,8 @@ function openAccountDialog({ kind, account = null }) {
   const towerModeVal = String(ac.thapAfterMode || 'NORMAL').toUpperCase() === 'ORBIT' ? 'ORBIT' : 'NORMAL';
   const rawStyle = String(ac.thapNeDonStyle || 'AUTO').toUpperCase();
   const towerStyleVal = ['AUTO', 'RANGED', 'MELEE'].includes(rawStyle) ? rawStyle : 'AUTO';
+  const rawSpeed = String(ac.thapOrbitSpeed || 'FAST').toUpperCase();
+  const towerSpeedVal = ['NORMAL', 'FAST', 'TURBO'].includes(rawSpeed) ? rawSpeed : 'FAST';
   const dnlList = Array.isArray(ac.doiNguyenLieu) ? ac.doiNguyenLieu : [];
   const normDnl = (s) => String(s || '')
     .trim()
@@ -297,6 +299,13 @@ function openAccountDialog({ kind, account = null }) {
           <option value="AUTO" ${towerStyleVal === 'AUTO' ? 'selected' : ''}>Tự nhận diện theo chiêu / phái</option>
           <option value="RANGED" ${towerStyleVal === 'RANGED' ? 'selected' : ''}>Đánh xa (chạy vòng rộng)</option>
           <option value="MELEE" ${towerStyleVal === 'MELEE' ? 'selected' : ''}>Đánh gần (chạy vòng sát)</option>
+        </select>
+      </div>
+      <div class="field"><label>Tốc độ di chuyển khi Né quái (Chạy vòng tròn)</label>
+        <select id="aThapSpeed">
+          <option value="NORMAL" ${towerSpeedVal === 'NORMAL' ? 'selected' : ''}>Vừa (cân bằng đánh &amp; chạy)</option>
+          <option value="FAST" ${towerSpeedVal === 'FAST' ? 'selected' : ''}>⚡ Nhanh (Khuyên dùng)</option>
+          <option value="TURBO" ${towerSpeedVal === 'TURBO' ? 'selected' : ''}>🚀 Siêu nhanh (né liên tục)</option>
         </select>
       </div>
       <div class="field"><label>Hết 1000 tầng Tháp → Làm gì</label>
@@ -387,6 +396,7 @@ function openAccountDialog({ kind, account = null }) {
     const afterEl = document.getElementById('aAfterAction');
     const modeEl = document.getElementById('aThapMode');
     const styleEl = document.getElementById('aThapStyle');
+    const speedEl = document.getElementById('aThapSpeed');
     const hintEl = document.getElementById('aTowerHint');
     const onlyOn = Boolean(onlyEl?.checked);
     const isOrbit = modeEl?.value === 'ORBIT';
@@ -394,11 +404,13 @@ function openAccountDialog({ kind, account = null }) {
     if (afterEl) afterEl.disabled = onlyOn;
     if (modeEl) modeEl.disabled = !usingTower;
     if (styleEl) styleEl.disabled = !usingTower || !isOrbit;
+    if (speedEl) speedEl.disabled = !usingTower || !isOrbit;
+    const spdLabel = speedEl?.value === 'TURBO' ? 'Siêu nhanh' : (speedEl?.value === 'NORMAL' ? 'Vừa' : 'Nhanh');
     if (hintEl) {
       if (onlyOn) {
-        hintEl.textContent = `🗼 Đang chọn Chỉ Leo Tháp (${isOrbit ? 'Né quái — Chạy vòng tròn' : 'Đánh bình thường'}) → bỏ qua các hoạt động ngày khác để vào thẳng Tháp.`;
+        hintEl.textContent = `🗼 Đang chọn Chỉ Leo Tháp (${isOrbit ? `Né quái — Chạy vòng tròn · Tốc độ: ${spdLabel}` : 'Đánh bình thường'}) → bỏ qua các hoạt động ngày khác để vào thẳng Tháp.`;
       } else if (afterEl?.value === 'TOWER') {
-        hintEl.textContent = `🗼 Sau khi xong hết hoạt động ngày sẽ tự chuyển sang Leo Tháp (${isOrbit ? 'Né quái — Chạy vòng tròn' : 'Đánh bình thường'}).`;
+        hintEl.textContent = `🗼 Sau khi xong hết hoạt động ngày sẽ tự chuyển sang Leo Tháp (${isOrbit ? `Né quái — Chạy vòng tròn · Tốc độ: ${spdLabel}` : 'Đánh bình thường'}).`;
       } else {
         hintEl.textContent = 'Đang tắt Leo Tháp (chỉ chạy hoạt động ngày đã chọn).';
       }
@@ -408,6 +420,7 @@ function openAccountDialog({ kind, account = null }) {
   document.getElementById('aAfterAction')?.addEventListener('change', syncTowerUi);
   document.getElementById('aThapMode')?.addEventListener('change', syncTowerUi);
   document.getElementById('aThapStyle')?.addEventListener('change', syncTowerUi);
+  document.getElementById('aThapSpeed')?.addEventListener('change', syncTowerUi);
   syncTowerUi();
 }
 
@@ -443,6 +456,7 @@ function collectAutoAndTransferForm() {
   const afterAction = document.getElementById('aAfterAction').value;
   const thapAfterMode = document.getElementById('aThapMode').value === 'ORBIT' ? 'ORBIT' : 'NORMAL';
   const thapNeDonStyle = document.getElementById('aThapStyle').value || 'AUTO';
+  const thapOrbitSpeed = document.getElementById('aThapSpeed')?.value || 'FAST';
 
   const autoConfig = {
     on: document.getElementById('aOn').checked,
@@ -457,6 +471,7 @@ function collectAutoAndTransferForm() {
     thapNeDon: onlyTower,
     thapAfterMode,
     thapNeDonStyle,
+    thapOrbitSpeed,
     qua: document.getElementById('aQua').checked,
     khan: document.getElementById('aKhan').checked,
     ttl: document.getElementById('aTtl').checked,

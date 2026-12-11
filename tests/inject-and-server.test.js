@@ -42,10 +42,15 @@ test('All generated browser injection scripts parse with zero syntax errors and 
   const mailSend = buildCloneSendMailScript({ targetMainCharName: 'DaiCa', keepKnb: 100, sendKnbThreshold: 500 });
   const mailClaim = buildMainClaimMailScript();
 
+  assert.equal(preload.includes('__vlmOrbitSpyActive'), true);
+  assert.equal(preload.includes('Math.min(targetInterval, 40)'), true);
+  assert.equal(preload.includes('Math.min(Math.max(0, elapsed), 155)'), true);
   assert.equal(auto.includes('__TAB__'), false);
   assert.equal(auto.includes('__CFG__'), false);
   assert.equal(auto.includes('__VER__'), false);
   assert.equal(auto.includes(SCRIPT_VER), true);
+  assert.equal(auto.includes('thapOrbitSpeed'), true);
+  assert.equal(auto.includes('getOrbitPollMs'), true);
   assert.equal(auto.includes('discoverAllExchangeNames'), true);
   assert.equal(auto.includes('__ALL_OTHERS__'), true);
   assert.equal(auto.includes('suDungDaiHongBao'), true);
