@@ -281,6 +281,18 @@ export function createDashboardServer({ store, coordinator, shutdownToken = '', 
           skipped: result.skipped
         });
       }
+      if (m === 'POST' && p === '/api/accounts/reorder') {
+        const body = await readJsonBody(req);
+        const list = store.reorderAccounts({
+          orderedIds: Array.isArray(body.orderedIds) ? body.orderedIds : null,
+          accountId: String(body.accountId || ''),
+          direction: String(body.direction || ''),
+          targetIndex: body.targetIndex !== undefined ? body.targetIndex : null,
+          sortBy: String(body.sortBy || '')
+        });
+        broadcast('state', coordinator.getDashboardSnapshot());
+        return sendJson(res, 200, { ok: true, count: list.length });
+      }
       if (m === 'POST' && p === '/api/accounts/preset') {
         const body = await readJsonBody(req);
         const scope = String(body.scope || 'CLONE').toUpperCase() === 'ALL' ? 'ALL' : 'CLONE';

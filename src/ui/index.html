@@ -193,12 +193,22 @@
     <div class="card">
       <div class="section-head">
         <h2>Danh sách Tài Khoản (Main &amp; Clone)</h2>
-        <span class="muted" id="accCountHint"></span>
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+          <label class="chk" style="font-size:12px" title="Chỉ thay đổi hiển thị để dễ theo dõi tab đang mở; bỏ chọn để trở lại đúng thứ tự đã lưu"><input type="checkbox" id="chkPinRunningTop" /> 📌 Ghim đang chạy lên đầu</label>
+          <select id="selQuickSort" style="width:auto;padding:4px 8px;font-size:12px" title="Sắp xếp &amp; lưu thứ tự cố định">
+            <option value="">↕ Sắp xếp nhanh...</option>
+            <option value="role_keep">Main → 📌 Giữ chạy → Clone</option>
+            <option value="username">Tên tài khoản (A → Z)</option>
+            <option value="proxy">Theo Nhóm IP / Proxy</option>
+          </select>
+          <span class="muted" id="accCountHint"></span>
+        </div>
       </div>
       <div class="table-wrap">
         <table>
           <thead>
             <tr>
+              <th style="width:78px">#</th>
               <th>Vai trò</th>
               <th>Tài khoản / Nhân vật</th>
               <th>IP / Proxy</th>

@@ -56,6 +56,8 @@ test('All generated browser injection scripts parse with zero syntax errors and 
   assert.equal(auto.includes('discoverAllExchangeNames'), true);
   assert.equal(auto.includes('__ALL_OTHERS__'), true);
   assert.equal(auto.includes('suDungDaiHongBao'), true);
+  assert.equal(auto.includes('isDhbTuiKey'), true);
+  assert.equal(auto.includes("useAll: true, maxUses: 100"), true);
   assert.equal(auto.includes("kind === 'dhb'"), true);
   assert.equal(mailSend.includes('u20mail'), true);
   assert.equal(mailSend.includes('knbTop'), true);
@@ -221,6 +223,15 @@ test('Dashboard HTTP server serves UI, state API, proxy CRUD, account CRUD, and 
     assert.equal(bulkUpdJson.updatedCount, 1);
     assert.equal(store.getAccount(cloneDto.id).password, 'secretUpdated');
     assert.equal(store.getAccount(cloneDto.id).keepRunningAfterDaily, false);
+
+    // Account reorder endpoint
+    const reorderRes = await fetch(`${base}/api/accounts/reorder`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ accountId: cloneDto.id, direction: 'up' })
+    });
+    assert.equal(reorderRes.status, 200);
+    assert.equal(store.listAccounts()[0].id, cloneDto.id);
 
     // Health endpoint
     const healthRes = await fetch(`${base}/api/health`);

@@ -578,6 +578,19 @@ test('exportAccountsText, updateExisting bulk import, and unlimited bossHkMaxFig
     assert.equal(acc1Loaded.charName, 'NhanVatMoi');
     assert.equal(acc1Loaded.keepRunningAfterDaily, true);
     assert.equal(acc1Loaded.dailyProgress.farmDoneDate, '2026-12-11');
+
+    // Reorder accounts by direction, orderedIds, and sortBy, verifying persistence
+    store2.reorderAccounts({ accountId: id1, direction: 'down' });
+    assert.deepEqual(store2.listAccounts().map((a) => a.username), ['acc2', 'acc1', 'acc3']);
+    store2.reorderAccounts({ sortBy: 'username' });
+    assert.deepEqual(store2.listAccounts().map((a) => a.username), ['acc1', 'acc2', 'acc3']);
+    store2.reorderAccounts({ sortBy: 'role_keep' });
+    assert.deepEqual(store2.listAccounts().map((a) => a.username), ['acc1', 'acc2', 'acc3']); // acc1 & acc2 MAIN, acc3 CLONE keepRunning
+    const ids = store2.listAccounts().map((a) => a.id);
+    store2.reorderAccounts({ orderedIds: [ids[2], ids[0], ids[1]] });
+    const store3 = new ConfigStore(dir);
+    store3.load();
+    assert.deepEqual(store3.listAccounts().map((a) => a.username), ['acc3', 'acc1', 'acc2']);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

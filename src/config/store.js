@@ -617,6 +617,77 @@ export class ConfigStore {
     this.save();
   }
 
+  reorderAccounts({ orderedIds = null, accountId = '', direction = '', targetIndex = null, sortBy = '' } = {}) {
+    const list = this.data.accounts;
+    if (list.length <= 1) return list;
+    let next = list;
+
+    if (Array.isArray(orderedIds) && orderedIds.length > 0) {
+      const byId = new Map(list.map((a) => [a.id, a]));
+      const seen = new Set();
+      const reordered = [];
+      for (const id of orderedIds) {
+        const key = String(id || '').trim();
+        if (!key || seen.has(key) || !byId.has(key)) continue;
+        seen.add(key);
+        reordered.push(byId.get(key));
+      }
+      for (const acc of list) {
+        if (!seen.has(acc.id)) reordered.push(acc);
+      }
+      next = reordered;
+    } else if (sortBy) {
+      const key = String(sortBy).trim().toLowerCase();
+      next = list.map((acc, idx) => ({ acc, idx })).sort((a, b) => {
+        if (key === 'role_keep') {
+          const rank = (x) => (x.role === 'MAIN' ? 0 : (x.keepRunningAfterDaily ? 1 : 2));
+          const rDiff = rank(a.acc) - rank(b.acc);
+          return rDiff !== 0 ? rDiff : a.idx - b.idx;
+        }
+        if (key === 'username') {
+          const uDiff = String(a.acc.username || '').localeCompare(String(b.acc.username || ''), 'en', { sensitivity: 'base' });
+          return uDiff !== 0 ? uDiff : a.idx - b.idx;
+        }
+        if (key === 'proxy') {
+          const pa = String(a.acc.proxyGroupId || 'direct');
+          const pb = String(b.acc.proxyGroupId || 'direct');
+          const pRankA = pa === 'direct' ? 0 : 1;
+          const pRankB = pb === 'direct' ? 0 : 1;
+          if (pRankA !== pRankB) return pRankA - pRankB;
+          const pDiff = pa.localeCompare(pb);
+          return pDiff !== 0 ? pDiff : a.idx - b.idx;
+        }
+        return a.idx - b.idx;
+      }).map((x) => x.acc);
+    } else if (accountId) {
+      const idx = list.findIndex((a) => a.id === accountId);
+      if (idx >= 0) {
+        let toIdx = idx;
+        if (targetIndex !== null && targetIndex !== undefined && Number.isFinite(Number(targetIndex))) {
+          toIdx = Math.max(0, Math.min(list.length - 1, Math.floor(Number(targetIndex))));
+        } else {
+          const dir = String(direction || '').trim().toLowerCase();
+          if (dir === 'up') toIdx = Math.max(0, idx - 1);
+          else if (dir === 'down') toIdx = Math.min(list.length - 1, idx + 1);
+          else if (dir === 'top') toIdx = 0;
+          else if (dir === 'bottom') toIdx = list.length - 1;
+        }
+        if (toIdx !== idx) {
+          next = [...list];
+          const [item] = next.splice(idx, 1);
+          next.splice(toIdx, 0, item);
+        }
+      }
+    }
+
+    const changed = next.length === list.length && next.some((a, i) => a.id !== list[i].id);
+    if (changed) {
+      this.data.accounts = next;
+      this.save();
+    }
+    return this.data.accounts;
+  }
+
   applyPresetToClones({ autoConfig, transferConfig, accountIds = null, scope = 'CLONE' }) {
     const applyAll = String(scope || 'CLONE').toUpperCase() === 'ALL';
     let count = 0;

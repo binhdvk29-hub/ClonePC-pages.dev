@@ -151,20 +151,26 @@
     } catch (eB2) { return 0; }
   }
 
+  function isDhbTuiKey(k) {
+    var kLow = noAccent(k).toLowerCase();
+    return kLow === 'dhb' || kLow.indexOf('daihongbao') >= 0 || kLow.indexOf('dai_hong_bao') >= 0 ||
+      kLow.indexOf('evdhb') >= 0 || kLow.indexOf('hbdai') >= 0 || kLow.indexOf('hb_dai') >= 0 ||
+      kLow.indexOf('hongbaodai') >= 0;
+  }
+
   function countDhbInBag(I) {
     var total = 0;
     try {
-      var tui = (I && I.tui && typeof I.tui === 'object') ? I.tui : null;
+      var tui = (I && I.tui && typeof I.tui === 'object') ? I.tui
+        : ((A.st && A.st.tui && typeof A.st.tui === 'object') ? A.st.tui
+          : ((A.info && A.info.tui && typeof A.info.tui === 'object') ? A.info.tui : null));
       if (tui) {
         var keys = Object.keys(tui);
         for (var i = 0; i < keys.length; i++) {
           var k = keys[i];
           var qty = tui[k] | 0;
           if (qty <= 0) continue;
-          var kLow = noAccent(k).toLowerCase();
-          if (kLow === 'dhb' || kLow.indexOf('daihongbao') >= 0 || kLow.indexOf('dai_hong_bao') >= 0) {
-            total += qty;
-          }
+          if (isDhbTuiKey(k)) total += qty;
         }
       }
     } catch (eBag) {}
@@ -2309,7 +2315,7 @@
   }
 
   function isPlainStackCount(raw) {
-    var s = String(raw || '').trim();
+    var s = String(raw || '').trim().replace(/^[x×]\s*/i, '');
     if (!s || s.length > 5) return false;
     for (var k = 0; k < s.length; k++) {
       var c = s.charCodeAt(k);
@@ -2420,15 +2426,19 @@
     return false;
   }
 
-  async function scanAndUseOneFromHiddenBagDom(kind) {
-    if (!await ensureHiddenModalReady()) return { scanned: false, used: false, reason: 'busy_or_modal' };
+  async function scanAndUseOneFromHiddenBagDom(kind, opts) {
+    if (!await ensureHiddenModalReady()) return { scanned: false, used: false, usedCount: 0, reason: 'busy_or_modal' };
+    var useAllMode = !!(opts && opts.useAll && kind === 'dhb');
+    var maxTotalUses = Math.max(1, (opts && opts.maxUses) ? (opts.maxUses | 0) : (useAllMode ? 100 : 1));
+    var totalUsedAll = 0;
+    var lastReason = 'not_found';
 
-    lockModal(22000);
+    lockModal(useAllMode ? 35000 : 22000);
     stealthObj().enter();
     var ctx = null;
     try {
       ctx = await openHiddenBagModal();
-      if (!ctx || !ctx.root) return { scanned: false, used: false, reason: 'cannot_open_bag' + (A._bagDiag ? ':' + A._bagDiag : '') };
+      if (!ctx || !ctx.root) return { scanned: false, used: false, usedCount: 0, reason: 'cannot_open_bag' + (A._bagDiag ? ':' + A._bagDiag : '') };
 
       var readyEnd = Date.now() + getCloudSafeDomTiming().bagReadyWaitMs;
       var bagRendered = false;
@@ -2444,7 +2454,7 @@
         if (txtLen > 12 && (ctx.root.querySelectorAll('button, tr, li, div, img').length > 0)) {
           bagRendered = true;
         } else {
-          return { scanned: false, used: false, reason: 'bag_not_rendered' };
+          return { scanned: false, used: false, usedCount: 0, reason: 'bag_not_rendered' };
         }
       }
 
@@ -2459,6 +2469,10 @@
         if (t.indexOf('het') >= 0 || t.indexOf('tat ca') >= 0) return false;
         return t === 'dung 1' || t === 'dung' || t === 'dung ngay' ||
           t === 'su dung' || t === 'su dung 1' || t === 'an' || t === 'uong' || t === 'mo';
+      };
+
+      var isBulkAllBtnLabel = function (lbl) {
+        return lbl === 'dung het' || lbl === 'mo het' || lbl === 'su dung tat ca' || lbl === 'mo tat ca';
       };
 
       var hasOtherConsumable = function (txtNA) {
@@ -2476,7 +2490,7 @@
         for (var j = 0; j < btns.length; j++) {
           if (!isVis(btns[j]) || btns[j].disabled) continue;
           var lbl = cleanUiLabel(btns[j].textContent || '');
-          if (kind === 'dhb' && (lbl === 'dung het' || lbl === 'mo het' || lbl === 'su dung tat ca' || lbl === 'mo tat ca')) {
+          if (kind === 'dhb' && isBulkAllBtnLabel(lbl)) {
             return btns[j];
           }
           if (lbl === 'dung 1' || lbl === 'su dung 1') return btns[j];
@@ -2486,82 +2500,46 @@
       };
 
       var tryUseInsidePopup = async function (popupEl, slotSig) {
-        if (!popupEl || !isVis(popupEl)) return false;
+        if (!popupEl || !isVis(popupEl)) return 0;
         var pTxt = noAccent(popupEl.textContent || '');
-        if (!matchConsumableRowText(pTxt, kind) || hasOtherConsumable(pTxt)) return false;
+        if (!matchConsumableRowText(pTxt, kind) || hasOtherConsumable(pTxt)) return 0;
         var uBtn = findUseBtnInScope(popupEl);
-        if (!uBtn) return false;
+        if (!uBtn) return 0;
         if (slotSig) {
           if (!A._slotSigCache) A._slotSigCache = {};
           A._slotSigCache[kind] = slotSig;
         }
-        try { uBtn.click(); } catch (eU0) {}
-        try { dispatchRealUiClick(uBtn); } catch (eU1) {}
-        await sleep(360);
-        // Neu co hop thoai xac nhan phu thi bam Xac nhan / Dong y
-        var cf = findGuildConfirmButton(uBtn);
-        if (cf && isVis(cf)) {
-          try { cf.click(); } catch (eU2) {}
-          await sleep(280);
+        var clicksDone = 0;
+        var maxClicksHere = useAllMode ? Math.max(1, maxTotalUses - totalUsedAll) : 1;
+        for (var ci = 0; ci < maxClicksHere; ci++) {
+          if (!isVis(popupEl)) break;
+          var txtNow = noAccent(popupEl.textContent || '');
+          if (!matchConsumableRowText(txtNow, kind) || hasOtherConsumable(txtNow)) break;
+          var btnNow = findUseBtnInScope(popupEl);
+          if (!btnNow || !isVis(btnNow) || btnNow.disabled) break;
+          var lblNow = cleanUiLabel(btnNow.textContent || '');
+          var isBulkAll = (kind === 'dhb' && isBulkAllBtnLabel(lblNow));
+          try { btnNow.click(); } catch (eU0) {}
+          try { dispatchRealUiClick(btnNow); } catch (eU1) {}
+          clicksDone++;
+          await sleep(useAllMode ? 240 : 360);
+          var cf = findGuildConfirmButton(btnNow);
+          if (cf && isVis(cf)) {
+            try { cf.click(); } catch (eU2) {}
+            await sleep(220);
+          }
+          recordConsumableLocalTimer(kind);
+          if (!useAllMode || isBulkAll) break;
         }
-        recordConsumableLocalTimer(kind);
         await closeItemDetailPopupOnly(popupEl);
-        return true;
+        return clicksDone;
       };
 
-      // PASS 1: Khop nhanh qua metadata (title / data-* / text / img alt)
-      var allNodes = ctx.root.querySelectorAll('.qrow, .item, .bag-item, .inv-item, .item-slot, [data-bag], [data-inv], [data-iid], [data-slot], [data-item], tr, li, div, span, p, button, img');
-      var matches = [];
-      for (var ri = 0; ri < allNodes.length; ri++) {
-        var el = allNodes[ri];
-        if (!isVis(el)) continue;
-        var meta = noAccent(extractNodeMeta(el));
-        if (!matchConsumableRowText(meta, kind)) continue;
-        if (hasOtherConsumable(meta)) continue;
-        matches.push({ el: el, len: meta.length });
-      }
-      matches.sort(function (a, b) { return a.len - b.len; });
-
-      for (var mi = 0; mi < Math.min(matches.length, 4); mi++) {
-        var targetEl = matches[mi].el;
-        var directUse = null;
-        var cur = targetEl;
-        for (var depth = 0; depth < 4 && cur && cur !== ctx.root && cur !== document.body; depth++) {
-          var curTxt = noAccent((cur.textContent || '').replace(/\s+/g, ' ').trim());
-          if (curTxt.length > 320 || hasOtherConsumable(curTxt)) break;
-          directUse = findUseBtnInScope(cur);
-          if (directUse) break;
-          cur = cur.parentElement;
-        }
-        if (directUse) {
-          try { directUse.click(); } catch (eD0) {}
-          await sleep(350);
-          recordConsumableLocalTimer(kind);
-          return { scanned: true, used: true, reason: 'used_inline' };
-        }
-        try { targetEl.click(); } catch (eT0) {}
-        try { dispatchRealUiClick(targetEl); } catch (eT1) {}
-        var pWait = Date.now() + 750;
-        var pop = null;
-        while (Date.now() < pWait) {
-          pop = findOpenItemDetailPopup(ctx.root);
-          if (pop) break;
-          await sleep(75);
-        }
-        if (pop) {
-          if (await tryUseInsidePopup(pop, getSlotVisualSig(targetEl))) {
-            return { scanned: true, used: true, reason: 'used_meta_popup' };
-          }
-          await closeItemDetailPopupOnly(pop);
-        }
-      }
-
-      // PASS 2: Do luoi o bieu tuong (Hanh trang dang icon + so xep chong)
       var collectStackableSlots = function (rootEl) {
         var list = [];
         var seenEl = [];
         var nodes = rootEl.querySelectorAll('div, button, li, span, a');
-        var cap = Math.min(nodes.length, 600);
+        var cap = Math.min(nodes.length, 700);
         for (var i = 0; i < cap; i++) {
           var n = nodes[i];
           if (!n || !isVis(n) || n === rootEl) continue;
@@ -2572,7 +2550,9 @@
             if (Math.abs(r.width - r.height) > Math.max(22, Math.max(r.width, r.height) * 0.75)) continue;
           }
           var rawT = String(n.textContent || '').trim();
-          if (!isPlainStackCount(rawT)) continue;
+          var isCountText = isPlainStackCount(rawT);
+          // Voi DHB trong hanh trang/ruong: o co 1 tui thuong khong hien chu so luong -> van cho phep do o co anh
+          if (!isCountText && !(useAllMode && rawT === '')) continue;
           var hasVisual = !!(n.querySelector && n.querySelector('img, canvas, svg')) ||
             (n.style && n.style.backgroundImage && n.style.backgroundImage !== 'none');
           if (!hasVisual && window.getComputedStyle) {
@@ -2583,13 +2563,15 @@
           var clickNode = n;
           if (clickNode.parentElement && clickNode.parentElement !== rootEl) {
             var pr = clickNode.parentElement.getBoundingClientRect ? clickNode.parentElement.getBoundingClientRect() : null;
-            if (pr && pr.width <= 180 && pr.height <= 180 && isPlainStackCount(clickNode.parentElement.textContent || '')) {
-              clickNode = clickNode.parentElement;
+            if (pr && pr.width <= 180 && pr.height <= 180) {
+              var pRaw = String(clickNode.parentElement.textContent || '').trim();
+              if (isPlainStackCount(pRaw) || (useAllMode && pRaw === '')) clickNode = clickNode.parentElement;
             }
           }
           if (seenEl.indexOf(clickNode) >= 0) continue;
           seenEl.push(clickNode);
-          list.push({ el: clickNode, sig: getSlotVisualSig(clickNode), cnt: Number(rawT) || 0 });
+          var cntNum = Number(rawT.replace(/^[x×]\s*/i, '')) || (rawT === '' ? 1 : 0);
+          list.push({ el: clickNode, sig: getSlotVisualSig(clickNode), cnt: cntNum });
         }
         return list;
       };
@@ -2613,69 +2595,168 @@
         return best;
       };
 
-      var cachedSig = (A._slotSigCache && A._slotSigCache[kind]) ? A._slotSigCache[kind] : '';
-      var probedSigs = {};
-      var probedNodes = [];
-      var probedCount = 0;
-      var maxProbe = 36;
-      var totalSlotsSeen = 0;
-      var scrollBox = findScrollableBagBox(ctx.root);
-      var origScrollTop = scrollBox ? (scrollBox.scrollTop || 0) : 0;
-      var maxScrollPass = scrollBox ? 3 : 0;
+      var outerMax = useAllMode ? 12 : 1;
+      for (var outerRound = 0; outerRound < outerMax && totalUsedAll < maxTotalUses && A.cfg.on; outerRound++) {
+        var usedThisRound = 0;
 
-      try {
-        for (var sp = 0; sp <= maxScrollPass && probedCount < maxProbe; sp++) {
-          if (sp > 0 && scrollBox) {
-            var nextTop = Math.min(scrollBox.scrollHeight, (scrollBox.scrollTop || 0) + Math.max(80, Math.floor(scrollBox.clientHeight * 0.8)));
-            if (nextTop <= (scrollBox.scrollTop || 0) + 4) break;
-            scrollBox.scrollTop = nextTop;
-            await sleep(90);
+        // PASS 1: Khop nhanh qua metadata (title / data-* / text / img alt)
+        var allNodes = ctx.root.querySelectorAll('.qrow, .item, .bag-item, .inv-item, .item-slot, [data-bag], [data-inv], [data-iid], [data-slot], [data-item], tr, li, div, span, p, button, img');
+        var matches = [];
+        for (var ri = 0; ri < allNodes.length; ri++) {
+          var el = allNodes[ri];
+          if (!isVis(el)) continue;
+          var meta = noAccent(extractNodeMeta(el));
+          if (!matchConsumableRowText(meta, kind)) continue;
+          if (hasOtherConsumable(meta)) continue;
+          matches.push({ el: el, len: meta.length });
+        }
+        matches.sort(function (a, b) { return a.len - b.len; });
+
+        for (var mi = 0; mi < Math.min(matches.length, useAllMode ? 12 : 4) && totalUsedAll < maxTotalUses; mi++) {
+          var targetEl = matches[mi].el;
+          if (!targetEl || !targetEl.isConnected || !isVis(targetEl)) continue;
+          var directUse = null;
+          var cur = targetEl;
+          for (var depth = 0; depth < 4 && cur && cur !== ctx.root && cur !== document.body; depth++) {
+            var curTxt = noAccent((cur.textContent || '').replace(/\s+/g, ' ').trim());
+            if (curTxt.length > 320 || hasOtherConsumable(curTxt)) break;
+            directUse = findUseBtnInScope(cur);
+            if (directUse) break;
+            cur = cur.parentElement;
           }
-          var slots = collectStackableSlots(ctx.root);
-          if (slots.length > totalSlotsSeen) totalSlotsSeen = slots.length;
-          if (cachedSig && slots.length > 1) {
-            slots.sort(function (a, b) {
-              return (b.sig === cachedSig ? 1 : 0) - (a.sig === cachedSig ? 1 : 0);
-            });
-          }
-
-          for (var si = 0; si < slots.length && probedCount < maxProbe; si++) {
-            var sl = slots[si];
-            if (probedNodes.indexOf(sl.el) >= 0) continue;
-            if (sl.sig && sl.sig !== cachedSig && probedSigs[sl.sig]) continue;
-            probedNodes.push(sl.el);
-            if (sl.sig) probedSigs[sl.sig] = true;
-            probedCount++;
-
-            try { if (sl.el.scrollIntoView) sl.el.scrollIntoView({ block: 'nearest' }); } catch (eSv) {}
-            try { sl.el.click(); } catch (eSl0) {
-              try { dispatchRealUiClick(sl.el); } catch (eSl1) { continue; }
+          if (directUse) {
+            var lblD = cleanUiLabel(directUse.textContent || '');
+            var isBulkD = (kind === 'dhb' && isBulkAllBtnLabel(lblD));
+            var loopD = (useAllMode && !isBulkD) ? Math.max(1, maxTotalUses - totalUsedAll) : 1;
+            var inlineHits = 0;
+            for (var idClk = 0; idClk < loopD; idClk++) {
+              if (!isVis(directUse) || directUse.disabled) break;
+              try { directUse.click(); } catch (eD0) {}
+              inlineHits++;
+              await sleep(240);
+              recordConsumableLocalTimer(kind);
             }
-            var popEnd = Date.now() + 420;
-            var pop2 = null;
-            while (Date.now() < popEnd) {
-              pop2 = findOpenItemDetailPopup(ctx.root);
-              if (pop2) {
-                try { stealthObj().hideNode(pop2); } catch (eHp2) {}
-                break;
+            if (inlineHits > 0) {
+              usedThisRound += inlineHits;
+              totalUsedAll += inlineHits;
+              lastReason = 'used_inline';
+              if (!useAllMode) return { scanned: true, used: true, usedCount: totalUsedAll, reason: lastReason };
+              continue;
+            }
+          }
+          try { targetEl.click(); } catch (eT0) {}
+          try { dispatchRealUiClick(targetEl); } catch (eT1) {}
+          var pWait = Date.now() + 750;
+          var pop = null;
+          while (Date.now() < pWait) {
+            pop = findOpenItemDetailPopup(ctx.root);
+            if (pop) break;
+            await sleep(75);
+          }
+          if (pop) {
+            var usedPop = await tryUseInsidePopup(pop, getSlotVisualSig(targetEl));
+            if (usedPop > 0) {
+              usedThisRound += usedPop;
+              totalUsedAll += usedPop;
+              lastReason = 'used_meta_popup';
+              if (!useAllMode) return { scanned: true, used: true, usedCount: totalUsedAll, reason: lastReason };
+              continue;
+            }
+            await closeItemDetailPopupOnly(pop);
+          }
+        }
+
+        if (usedThisRound > 0 && useAllMode) {
+          await sleep(180);
+          continue;
+        }
+
+        // PASS 2: Do luoi o bieu tuong (Hanh trang dang icon + so xep chong / o don)
+        var cachedSig = (A._slotSigCache && A._slotSigCache[kind]) ? A._slotSigCache[kind] : '';
+        var probedSigs = {};
+        var probedNodes = [];
+        var probedCount = 0;
+        var maxProbe = useAllMode ? 64 : 36;
+        var totalSlotsSeen = 0;
+        var scrollBox = findScrollableBagBox(ctx.root);
+        var origScrollTop = scrollBox ? (scrollBox.scrollTop || 0) : 0;
+        var maxScrollPass = scrollBox ? (useAllMode ? 5 : 3) : 0;
+        if (scrollBox && useAllMode) {
+          try { scrollBox.scrollTop = 0; await sleep(60); } catch (eS0) {}
+        }
+
+        try {
+          for (var sp = 0; sp <= maxScrollPass && probedCount < maxProbe && totalUsedAll < maxTotalUses; sp++) {
+            if (sp > 0 && scrollBox) {
+              var nextTop = Math.min(scrollBox.scrollHeight, (scrollBox.scrollTop || 0) + Math.max(80, Math.floor(scrollBox.clientHeight * 0.8)));
+              if (nextTop <= (scrollBox.scrollTop || 0) + 4) break;
+              scrollBox.scrollTop = nextTop;
+              await sleep(90);
+            }
+            var slots = collectStackableSlots(ctx.root);
+            if (slots.length > totalSlotsSeen) totalSlotsSeen = slots.length;
+            if (slots.length > 1) {
+              slots.sort(function (a, b) {
+                var aCache = (cachedSig && a.sig === cachedSig) ? 1 : 0;
+                var bCache = (cachedSig && b.sig === cachedSig) ? 1 : 0;
+                if (bCache !== aCache) return bCache - aCache;
+                return (b.cnt > 1 ? 1 : 0) - (a.cnt > 1 ? 1 : 0);
+              });
+            }
+
+            for (var si = 0; si < slots.length && probedCount < maxProbe && totalUsedAll < maxTotalUses; si++) {
+              var sl = slots[si];
+              if (!sl.el || !sl.el.isConnected) continue;
+              if (probedNodes.indexOf(sl.el) >= 0) continue;
+              if (!useAllMode && sl.sig && sl.sig !== cachedSig && probedSigs[sl.sig]) continue;
+              probedNodes.push(sl.el);
+              if (sl.sig) probedSigs[sl.sig] = true;
+              probedCount++;
+
+              try { if (sl.el.scrollIntoView) sl.el.scrollIntoView({ block: 'nearest' }); } catch (eSv) {}
+              try { sl.el.click(); } catch (eSl0) {
+                try { dispatchRealUiClick(sl.el); } catch (eSl1) { continue; }
               }
-              await sleep(55);
+              var popEnd = Date.now() + 420;
+              var pop2 = null;
+              while (Date.now() < popEnd) {
+                pop2 = findOpenItemDetailPopup(ctx.root);
+                if (pop2) {
+                  try { stealthObj().hideNode(pop2); } catch (eHp2) {}
+                  break;
+                }
+                await sleep(55);
+              }
+              if (!pop2) continue;
+              var usedPop2 = await tryUseInsidePopup(pop2, sl.sig);
+              if (usedPop2 > 0) {
+                usedThisRound += usedPop2;
+                totalUsedAll += usedPop2;
+                lastReason = 'used_grid_probe';
+                if (!useAllMode) return { scanned: true, used: true, usedCount: totalUsedAll, reason: lastReason };
+                break; // Refetch grid cleanly after stack changes
+              }
+              await closeItemDetailPopupOnly(pop2);
+              await sleep(35);
             }
-            if (!pop2) continue;
-            if (await tryUseInsidePopup(pop2, sl.sig)) {
-              return { scanned: true, used: true, reason: 'used_grid_probe' };
-            }
-            await closeItemDetailPopupOnly(pop2);
-            await sleep(35);
+            if (usedThisRound > 0) break;
+          }
+        } finally {
+          if (scrollBox) {
+            try { scrollBox.scrollTop = origScrollTop; } catch (eSr) {}
           }
         }
-      } finally {
-        if (scrollBox) {
-          try { scrollBox.scrollTop = origScrollTop; } catch (eSr) {}
+
+        if (usedThisRound === 0) {
+          if (totalUsedAll === 0) {
+            lastReason = 'not_found_in_bag(slots=' + totalSlotsSeen + ',probed=' + probedCount + ')';
+          }
+          break;
         }
+        await sleep(180);
       }
 
-      return { scanned: true, used: false, reason: 'not_found_in_bag(slots=' + totalSlotsSeen + ',probed=' + probedCount + ')' };
+      return { scanned: true, used: totalUsedAll > 0, usedCount: totalUsedAll, reason: lastReason };
     } finally {
       await closeHiddenBagModal(ctx);
       stealthObj().leave();
@@ -3741,7 +3822,10 @@
           await sleep(120);
         }
         if (count > 0) {
-          if (isDaiHongBao(ten)) A.cool.use_dhb = 0;
+          if (isDaiHongBao(ten)) {
+            A.cool.use_dhb = 0;
+            A.cool.use_dhb_tui = 0;
+          }
           note('Da doi ' + count + ' ' + ten + ' (Su kien Giang Sinh)');
         }
         var dAfter = dem(nutTheoTen(ten));
@@ -3785,46 +3869,65 @@
 
     var bagDhbCount = countDhbInBag(I);
     if (bagDhbCount > 0) {
-      if (!ready('use_dhb_tui', 15000)) return;
+      if (!ready('use_dhb_tui', 12000)) return;
     } else {
-      if (!ready('use_dhb', 150000)) return;
+      if (!ready('use_dhb', 45000)) return;
     }
 
     var usedTotal = 0;
     try {
-      var tui = (I && I.tui && typeof I.tui === 'object') ? I.tui : null;
-      if (tui) {
-        var keys = Object.keys(tui);
-        for (var i = 0; i < keys.length; i++) {
-          var k = keys[i];
-          var qty = tui[k] | 0;
-          if (qty <= 0) continue;
-          var kLow = noAccent(k).toLowerCase();
-          if (kLow === 'dhb' || kLow.indexOf('daihongbao') >= 0 || kLow.indexOf('dai_hong_bao') >= 0) {
-            var r = await api('dungTui', { k: k, n: qty }, 4000);
-            if (r && r.ok && (r.n | 0) > 0) usedTotal += (r.n | 0);
-          }
+      // Phase 1: Mo het moi key DHB trong I.tui / A.st.tui / A.info.tui qua API (lap toi khi het sach)
+      var tuiSources = [(I && I.tui) ? I.tui : {}, (A.st && A.st.tui) ? A.st.tui : {}, (A.info && A.info.tui) ? A.info.tui : {}];
+      var mergedTui = {};
+      for (var ts = 0; ts < tuiSources.length; ts++) {
+        var srcObj = tuiSources[ts];
+        if (!srcObj || typeof srcObj !== 'object') continue;
+        var sKeys = Object.keys(srcObj);
+        for (var sk = 0; sk < sKeys.length; sk++) {
+          var keyName = sKeys[sk];
+          if ((srcObj[keyName] | 0) > (mergedTui[keyName] | 0)) mergedTui[keyName] = srcObj[keyName] | 0;
         }
       }
-      if (usedTotal > 0) {
-        note('🧧 Đã dùng ' + usedTotal + ' Đại Hồng Bao (nhận KNB không khóa)');
-        publishLiveTelemetry();
-        return;
+      var keys = Object.keys(mergedTui);
+      for (var i = 0; i < keys.length; i++) {
+        var k = keys[i];
+        var rem = mergedTui[k] | 0;
+        if (rem <= 0 || !isDhbTuiKey(k)) continue;
+        for (var guard = 0; guard < 40 && rem > 0; guard++) {
+          var r = await api('dungTui', { k: k, n: rem }, 4000);
+          var gotN = (r && r.ok) ? (r.n | 0) : 0;
+          if (gotN <= 0) break;
+          usedTotal += gotN;
+          rem = Math.max(0, rem - gotN);
+          await sleep(140);
+        }
       }
 
+      // Phase 2: Luon quet & mo sach tat ca Dai Hong Bao dang nam trong ruong/hanh trang (ke ca DHB co san tu truoc)
+      var domUsed = 0;
       if (canRunHiddenConsumable()) {
-        for (var step = 0; step < 5 && A.cfg.on && !isModalLocked(); step++) {
-          var bagRes = await scanAndUseOneFromHiddenBagDom('dhb');
-          if (bagRes && bagRes.used) {
-            usedTotal++;
-            await sleep(350);
-          } else {
-            break;
-          }
+        var bagRes = await scanAndUseOneFromHiddenBagDom('dhb', { useAll: true, maxUses: 100 });
+        if (bagRes && bagRes.usedCount > 0) {
+          domUsed = bagRes.usedCount | 0;
+          usedTotal += domUsed;
         }
-        if (usedTotal > 0) {
-          note('🧧 Đã mở Đại Hồng Bao trong hành trang (nhận KNB không khóa)');
-          publishLiveTelemetry();
+      }
+
+      if (usedTotal > 0) {
+        note('🧧 Đã mở hết Đại Hồng Bao trong rương/hành trang (' + usedTotal + ' lượt, nhận KNB không khóa)');
+        try {
+          var Iafter = await info();
+          if (Iafter && typeof Iafter === 'object') {
+            Iafter._fetchedAt = Date.now();
+            A.info = Iafter;
+          }
+        } catch (eInf) {}
+        publishLiveTelemetry();
+        if (countDhbInBag(A.info) > 0 || domUsed >= 100) {
+          A.cool.use_dhb_tui = 0;
+          A.cool.use_dhb = 0;
+        } else {
+          A.cool.use_dhb = Date.now() + 90000;
         }
       }
     } catch (eDhb) {}
