@@ -300,7 +300,10 @@
     var ldtMua = inf.ldtMua | 0;
     var ldtMax = inf.ldtMax | 0;
     var ldtGia = (inf.gia && (inf.gia.ldt | 0) > 0) ? (inf.gia.ldt | 0) : 20;
-    var canBuyMoreLdt = !!(A.cfg.ldtMua && !dt.du && dtExtraRem > 0 && (ldtMax <= 0 || ldtMua < ldtMax) && ((inf.knb | 0) + (inf.knbk | 0)) >= ldtGia);
+    var ldResvInf = (typeof getLienDauKnbkReserve === 'function') ? getLienDauKnbkReserve(inf) : { holdAll: false, reserveKnbk: 0 };
+    var usableKnbkInf = Math.max(0, (inf.knbk | 0) - (ldResvInf.reserveKnbk | 0));
+    var usableK2kInf = (ldResvInf.holdAll || ldResvInf.reserveKnbk > 0) ? 0 : Math.min(Math.max(0, (A.cfg.k2k | 0) - dayGet('k2k')), Math.max(0, inf.knb | 0));
+    var canBuyMoreLdt = !!(A.cfg.ldtMua && !dt.du && dtExtraRem > 0 && (ldtMax <= 0 || ldtMua < ldtMax) && !ldResvInf.holdAll && (usableKnbkInf + usableK2kInf) >= ldtGia);
     var dtConNow = hasDtApi && !dt.du && ((dtToday < dtMax) || ((dtExtraRem > 0) && (ldtHave > 0 || canBuyMoreLdt)));
     var dtDone = hasDtApi && !dtConNow;
 
@@ -3614,6 +3617,23 @@
     throw new Error('Không có cầu H5.call');
   }
 
+  function getLienDauKnbkReserve(I) {
+    if (!A.cfg.lienDau || A.cfg.thapNeDon) return { holdAll: false, reserveKnbk: 0 };
+    var buyGoalCfg = Math.max(0, Math.min(20, A.cfg.lienDauMua | 0));
+    if (buyGoalCfg <= 0) return { holdAll: false, reserveKnbk: 0 };
+    var todayKey = vnDay();
+    if (A.ldBuyMaxedDay === todayKey) return { holdAll: false, reserveKnbk: 0 };
+    if (!A.ldState || !A.ldState.fetchedAt) {
+      return { holdAll: true, reserveKnbk: 999999999 };
+    }
+    if (A.ldState.mo === false) return { holdAll: false, reserveKnbk: 0 };
+    var buyGoal = Math.min(buyGoalCfg, (A.ldState.muaMax | 0) > 0 ? (A.ldState.muaMax | 0) : buyGoalCfg);
+    var remBuy = Math.max(0, buyGoal - (A.ldState.mua | 0));
+    if (remBuy <= 0) return { holdAll: false, reserveKnbk: 0 };
+    var unitGia = (A.ldState.muaGia | 0) > 0 ? (A.ldState.muaGia | 0) : 20;
+    return { holdAll: false, reserveKnbk: remBuy * unitGia };
+  }
+
   async function lienDau(I) {
     if (!A.cfg.lienDau || A.cfg.thapNeDon) return;
     if (I && I._fallback) return;
@@ -3622,10 +3642,17 @@
     var buyGoalCfg = Math.max(0, Math.min(20, A.cfg.lienDauMua | 0));
     var now = Date.now();
     if (A.cool.ld_err && now < A.cool.ld_err) return;
-    if (dayGet('ldDone') > 0 && A.ldLastTarget === buyGoalCfg) {
+    var canTopUpMore = !!(
+      A.ldState &&
+      buyGoalCfg > 0 &&
+      A.ldBuyMaxedDay !== vnDay() &&
+      (A.ldState.mua | 0) < Math.min(buyGoalCfg, (A.ldState.muaMax | 0) > 0 ? (A.ldState.muaMax | 0) : buyGoalCfg) &&
+      ((readKnbkNow(I) | 0) >= ((A.ldState.muaGia | 0) || 20))
+    );
+    if (!canTopUpMore && dayGet('ldDone') > 0 && A.ldLastTarget === buyGoalCfg) {
       if (!ready('ld_recheck_done', 600000)) return;
     } else {
-      var gapMs = (A.ldState && (A.ldState.con | 0) > 0) ? 4500 : 25000;
+      var gapMs = (canTopUpMore || (A.ldState && (A.ldState.con | 0) > 0)) ? 4500 : 25000;
       if (!ready('ld_tick', gapMs)) return;
     }
 
@@ -3664,13 +3691,30 @@
       var buyGoal = Math.min(buyGoalCfg, muaMax > 0 ? muaMax : buyGoalCfg);
       var todayKey = vnDay();
 
-      // Mua thêm lượt bằng KNB khóa nếu đã hết lượt và còn quota mua hôm nay
-      if (con <= 0 && mua < buyGoal && A.ldBuyStopDay !== todayKey) {
-        var knbkNow = readKnbkNow(I);
-        if (knbkNow !== null && muaGia > 0 && knbkNow < muaGia) {
-          A.ldBuyStopDay = todayKey;
-          note('🏆 Liên Đấu: không đủ ' + muaGia + ' KNB khóa để mua thêm lượt (còn ' + knbkNow + ')');
-        } else {
+      // Ưu tiên tuyệt đối: dùng KNB khóa mua FULL lượt Liên Đấu đã cấu hình trước khi đụng tới LBDT
+      if (mua < buyGoal && A.ldBuyMaxedDay !== todayKey) {
+        var knbkCur = readKnbkNow(I);
+        var needBuyTurns = Math.max(0, buyGoal - mua);
+        var unitPrice = muaGia > 0 ? muaGia : 20;
+        var k2kRemLd = Math.max(0, (A.cfg.k2k | 0) - dayGet('k2k'));
+        if (knbkCur !== null && knbkCur < needBuyTurns * unitPrice && k2kRemLd > 0 && (I.knb | 0) >= 10) {
+          var convLd = await k2k((needBuyTurns * unitPrice) - knbkCur);
+          if (convLd > 0) {
+            var Iconv = await info();
+            if (Iconv && !Iconv._fallback) I = Iconv;
+            knbkCur = readKnbkNow(I);
+          }
+        }
+
+        var boughtNow = 0;
+        for (var bi = 0; bi < 20 && mua < buyGoal && A.cfg.on; bi++) {
+          var knbkStep = readKnbkNow(I);
+          if (knbkStep !== null && muaGia > 0 && knbkStep < muaGia) {
+            if (boughtNow === 0 && ready('ld_low_knbk_note', 60000)) {
+              note('🏆 Liên Đấu: cần ' + muaGia + ' KNB khóa/lượt (hiện có ' + knbkStep + ' — giữ ưu tiên chờ thêm KNB khóa trước LBDT)');
+            }
+            break;
+          }
           try {
             var mRes = await h5Rpc('dt.mua', {});
             if (mRes) {
@@ -3679,18 +3723,23 @@
               if (typeof mRes.mua === 'number') mua = Math.max(mua, mRes.mua | 0);
               else mua += 1;
             }
-            note('🏆 Liên Đấu: đã mua +1 lượt (' + mua + '/' + buyGoal + ', -' + muaGia + ' KNB khóa)');
-            await sleep(800);
+            boughtNow++;
+            if (I && typeof I.knbk === 'number' && muaGia > 0) I.knbk = Math.max(0, (I.knbk | 0) - muaGia);
+            if (mua < buyGoal) await sleep(350);
           } catch (eMua) {
             var mMsg = String((eMua && (eMua.msg || eMua.message)) || eMua || '');
             var mLow = noAccent(mMsg);
-            note('🏆 Liên Đấu: không mua được lượt — ' + mMsg);
-            if (mLow.indexOf('khong du') >= 0 || mLow.indexOf('du') >= 0 || mLow.indexOf('het') >= 0) {
-              A.ldBuyStopDay = todayKey;
-            } else {
+            note('🏆 Liên Đấu: dừng mua thêm lượt — ' + mMsg);
+            if (mLow.indexOf('toi da') >= 0 || mLow.indexOf('het luot') >= 0 || mLow.indexOf('da mua du') >= 0 || mLow.indexOf('khong con luot') >= 0) {
+              A.ldBuyMaxedDay = todayKey;
+            } else if (mLow.indexOf('khong du') < 0) {
               A.cool.ld_err = Date.now() + 180000;
             }
+            break;
           }
+        }
+        if (boughtNow > 0) {
+          note('🏆 Liên Đấu: đã mua +' + boughtNow + ' lượt (' + mua + '/' + buyGoal + ', ưu tiên KNB khóa trước LBDT)');
         }
       }
 
@@ -3722,7 +3771,7 @@
       }
 
       var knbkAfter = readKnbkNow(I);
-      var cantBuyMore = (buyGoal <= 0) || (mua >= buyGoal) || (A.ldBuyStopDay === todayKey) ||
+      var cantBuyMore = (buyGoal <= 0) || (mua >= buyGoal) || (A.ldBuyMaxedDay === todayKey) ||
         (knbkAfter !== null && muaGia > 0 && knbkAfter < muaGia);
       var doneNow = (con <= 0) && cantBuyMore;
       if (doneNow) {
@@ -3904,27 +3953,30 @@
       }
     }
 
-    // 1. Mua Lenh Bai Da Tau bang KNB khoa (Ky Tran Cac) - chot xong khi dat max/ngay
+    // 1. Mua Lenh Bai Da Tau bang KNB khoa (chi mua sau khi da giu du KNB khoa cho full luot Lien Dau)
+    var ldResv0 = getLienDauKnbkReserve(I);
     var serverHasLdtRem = ((I.ldtMax | 0) > 0 && (I.ldtMua | 0) < (I.ldtMax | 0));
     var ldtDoneToday = (!serverHasLdtRem && dayGet('ldtMuaDone') >= 1);
-    if (A.cfg.ldtMua && !ldtDoneToday) {
+    if (A.cfg.ldtMua && !ldtDoneToday && !ldResv0.holdAll) {
       var devT = getCloudSafeDomTiming();
       var remKtc0 = Math.max(0, (I.ldtMax | 0) - (I.ldtMua | 0));
       var wantN0 = A.cfg.dt ? Math.min(need(I), remKtc0) : remKtc0;
       var gia0 = (I.gia && I.gia.ldt) || 20;
-      var knbk0 = (I.knbk | 0);
-      var k2kRem0 = Math.max(0, (A.cfg.k2k | 0) - dayGet('k2k'));
+      var knbk0 = Math.max(0, (I.knbk | 0) - ldResv0.reserveKnbk);
+      var k2kRem0 = ldResv0.reserveKnbk > 0 ? 0 : Math.max(0, (A.cfg.k2k | 0) - dayGet('k2k'));
       var canAffordNow0 = Math.floor(knbk0 / gia0);
       var canConvert0 = (k2kRem0 > 0) && ((I.knb | 0) >= 10 || (knbk0 + k2kRem0) >= gia0);
       if (wantN0 > 0 && (canAffordNow0 > 0 || canConvert0) && ready('ldt', 18000)) {
         var got = 0, doi = false;
         for (var i = 0; i < 3; i++) {
+          var ldResvLoop = getLienDauKnbkReserve(I);
+          if (ldResvLoop.holdAll) break;
           var remKtc = Math.max(0, (I.ldtMax | 0) - (I.ldtMua | 0));
           var needNow = A.cfg.dt ? Math.min(need(I), remKtc) : remKtc;
           if (needNow <= 0) break;
           var gia = (I.gia && I.gia.ldt) || 20;
-          var knbkNow = (I.knbk | 0);
-          var k2kRem = Math.max(0, (A.cfg.k2k | 0) - dayGet('k2k'));
+          var knbkNow = Math.max(0, (I.knbk | 0) - ldResvLoop.reserveKnbk);
+          var k2kRem = ldResvLoop.reserveKnbk > 0 ? 0 : Math.max(0, (A.cfg.k2k | 0) - dayGet('k2k'));
           var afford = Math.floor(knbkNow / gia);
           if (afford < needNow && !doi && k2kRem > 0 && (I.knb | 0) >= 10) {
             doi = true;
@@ -3935,7 +3987,8 @@
               if (I3 && !I3._fallback) I = I3;
               remKtc = Math.max(0, (I.ldtMax | 0) - (I.ldtMua | 0));
               needNow = A.cfg.dt ? Math.min(need(I), remKtc) : remKtc;
-              knbkNow = (I.knbk | 0);
+              ldResvLoop = getLienDauKnbkReserve(I);
+              knbkNow = Math.max(0, (I.knbk | 0) - ldResvLoop.reserveKnbk);
               afford = Math.floor(knbkNow / gia);
             }
           }
@@ -9010,13 +9063,13 @@
         return true;
       };
 
-      // BUOC 1: Viec nhe chay qua API (khong can modal, chay moi luc)
+      // BUOC 1: Viec nhe chay qua API (uu tien Lien Dau mua full luot bang KNB khoa TRUOC Da Tau/LBDT)
       var apiTasks = [
         [qua, 'qua'],
         [troThu, 'troThu'],
+        [lienDau, 'lienDau'],
         [daTau, 'daTau'],
-        [muaLb, 'muaLb'],
-        [lienDau, 'lienDau']
+        [muaLb, 'muaLb']
       ];
       for (var ai = 0; ai < apiTasks.length; ai++) {
         if (!await safeStep(apiTasks[ai][0], apiTasks[ai][1])) break;

@@ -1015,3 +1015,166 @@ test('autopilot-template Server-Truth extracts live H5.st / tbkSt / dt and ignor
   assert.equal(lastTelemetry.bossHkServerKilled, true);
   assert.equal(lastTelemetry.bossHkKills, 1);
 });
+
+test('KNB khoa priority: buys full Lien Dau turns before allowing daTau LBDT purchases', async () => {
+  const autoSrc = buildAutoPilotInjectScript({ tabIndex: 0, autoConfig: defaultAutoConfig('CLONE'), immediate: true });
+  // Verify apiTasks executes lienDau before daTau
+  const ldIdx = autoSrc.indexOf("[lienDau, 'lienDau']");
+  const dtIdx = autoSrc.indexOf("[daTau, 'daTau']");
+  assert.ok(ldIdx > 0 && dtIdx > 0 && ldIdx < dtIdx, 'lienDau must run BEFORE daTau in apiTasks');
+
+  const normStart = autoSrc.indexOf('var norm = function');
+  const normEnd = autoSrc.indexOf('\n  var DEF =', normStart);
+  const ldStart = autoSrc.indexOf('  function getLienDauKnbkReserve(');
+  const dtEnd = autoSrc.indexOf('\n  async function muaLb(', ldStart);
+  assert.ok(ldStart > 0 && dtEnd > ldStart);
+
+  const rpcs = [];
+  const apis = [];
+  let serverMe = { con: 2, mua: 0, muaMax: 5, muaGia: 20, xu: 100, pts: 1000, hang: 1 };
+  const A = {
+    cfg: { on: true, dt: true, ldtMua: true, pd: false, lienDau: true, lienDauMua: 5, thapNeDon: false, k2k: 0 },
+    cool: {},
+    ldState: null
+  };
+  const infoObj = {
+    ok: true,
+    lvl: 100,
+    knb: 0,
+    knbk: 120,
+    ldt: 0,
+    ldtMua: 0,
+    ldtMax: 10,
+    dt: { today: 100, max: 120, con: 80, du: false },
+    gia: { ldt: 20 }
+  };
+  const dayData = {};
+  const sandbox = {
+    window: {
+      H5: { inGame: true },
+      AndroidBridge: { onLiveTelemetry: () => {} }
+    },
+    A,
+    sleep: async () => {},
+    vnDay: () => '2026-12-11',
+    dayGet: (k) => dayData[k] || 0,
+    dayAdd: (k, n) => { dayData[k] = (dayData[k] || 0) + n; return true; },
+    dayClear: (k) => { delete dayData[k]; },
+    ready: () => true,
+    note: () => {},
+    info: async () => infoObj,
+    need: () => 5,
+    readKnbkNow: (I) => I.knbk,
+    publishLiveTelemetry: () => {},
+    getCloudSafeDomTiming: () => ({ apiActionMs: 5000 }),
+    buyLdtFromHiddenKtcDom: async () => 0,
+    k2k: async () => 0,
+    h5Rpc: async (cmd) => {
+      rpcs.push(cmd);
+      if (cmd === 'dt.xem') return { mo: true, me: { ...serverMe } };
+      if (cmd === 'dt.mua') {
+        serverMe.mua++;
+        serverMe.con++;
+        return { con: serverMe.con, mua: serverMe.mua };
+      }
+      if (cmd === 'dt.danh') {
+        serverMe.con = Math.max(0, serverMe.con - 1);
+        return { thang: 0, da: 10, xu: 5, me: { ...serverMe }, tran: { ten: ['Me', 'Opp'] } };
+      }
+      return {};
+    },
+    api: async (act, arg) => {
+      apis.push({ act, arg });
+      if (act === 'muaKtc' && arg.k === 'ldt') {
+        const bought = arg.n | 0;
+        infoObj.ldtMua += bought;
+        infoObj.knbk -= bought * 20;
+        return { ok: true, n: bought };
+      }
+      return { ok: false };
+    }
+  };
+  vm.runInNewContext(
+    `${autoSrc.slice(normStart, normEnd)}\n${autoSrc.slice(ldStart, dtEnd)}\nglobalThis.__exp = { getLienDauKnbkReserve, lienDau, daTau };`,
+    sandbox
+  );
+
+  // 1. Before lienDau fetches dt.xem -> holdAll=true, daTau MUST NOT buy LBDT
+  const resvBefore = sandbox.__exp.getLienDauKnbkReserve(infoObj);
+  assert.equal(resvBefore.holdAll, true);
+  await sandbox.__exp.daTau(infoObj);
+  assert.equal(apis.filter((x) => x.act === 'muaKtc').length, 0, 'daTau must hold LBDT before lienDau checks dt.xem');
+
+  // 2. Run lienDau() even with con=2 -> buys ALL 5 turns upfront (100 KNB khoa) FIRST!
+  await sandbox.__exp.lienDau(infoObj);
+  const muaCalls = rpcs.filter((c) => c === 'dt.mua').length;
+  assert.equal(muaCalls, 5, 'lienDau must buy full 5 turns upfront even when free turns con > 0');
+  assert.equal(infoObj.knbk, 20, '120 - 5*20 = 20 KNB khoa remaining for LBDT');
+
+  // 3. Now reserve drops to 0 and daTau buys ONLY 1 LBDT with remaining 20 KNB khoa
+  const resvAfter = sandbox.__exp.getLienDauKnbkReserve(infoObj);
+  assert.equal(resvAfter.holdAll, false);
+  assert.equal(resvAfter.reserveKnbk, 0);
+  await sandbox.__exp.daTau(infoObj);
+  const ldtBuys = apis.filter((x) => x.act === 'muaKtc' && x.arg.k === 'ldt');
+  assert.equal(ldtBuys.length, 1);
+  assert.equal(ldtBuys[0].arg.n, 1, 'daTau buys LBDT strictly from leftover KNB khoa');
+  assert.equal(infoObj.knbk, 0);
+});
+
+test('PC openVisibleInspector keeps AutoPilot running in visible window and forwards live bridge & config updates', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'clone-pc-vis-'));
+  try {
+    const store = new ConfigStore(dir);
+    store.load();
+    const acc = store.upsertAccount({
+      username: 'vis_user',
+      password: 'secret',
+      role: 'CLONE',
+      autoConfig: { ...defaultAutoConfig('CLONE'), treoMayToiManHinh: true, lienDau: true, lienDauMua: 6 }
+    });
+    const coord = new Coordinator(store);
+
+    let capturedOpts = null;
+    const pushedExprs = [];
+    const fakeProc = {
+      pid: 99999,
+      exitCode: null,
+      _handlers: {},
+      once(ev, cb) { this._handlers[ev] = cb; },
+      _visibleHandle: {
+        evaluate: async (expr) => { pushedExprs.push(expr); return 'pushed'; },
+        close: () => {}
+      }
+    };
+    coord.pool.launchVisibleWindow = async (opts) => {
+      capturedOpts = opts;
+      return fakeProc;
+    };
+
+    await coord.openVisibleInspector(acc.id);
+    assert.ok(capturedOpts);
+    assert.ok(capturedOpts.autoInjectScript.length > 1000, 'autoInjectScript must be passed into visible window');
+    assert.ok(capturedOpts.autoInjectScript.includes('"treoMayToiManHinh":false'), 'visible window must keep screen bright');
+
+    capturedOpts.onAutoInstalled();
+    assert.equal(coord._getRuntime(acc.id).autoInstalled, true);
+
+    capturedOpts.onBridgePayload(JSON.stringify({
+      type: 'telemetry',
+      data: { dtDone: false, daTauQuest: '45/200', pbDone: false, knbSummary: '0/0', daiHongBao: '0/1', bossHoangKim: '0/4 lượt' }
+    }));
+    assert.equal(coord._getRuntime(acc.id).telemetry.daTauQuest, '45/200');
+
+    // Live autoConfig edit while visible window is open pushes directly into visible window
+    store.upsertAccount({ id: acc.id, username: acc.username, autoConfig: { lienDauMua: 10, treoMayToiManHinh: true } });
+    await coord.pushAutoConfigToRunning(acc.id);
+    assert.equal(pushedExprs.length, 1);
+    assert.ok(pushedExprs[0].includes('"lienDauMua":10'));
+    assert.ok(pushedExprs[0].includes('"treoMayToiManHinh":false'));
+
+    await coord.stopAll();
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

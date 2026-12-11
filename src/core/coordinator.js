@@ -380,6 +380,10 @@ export class Coordinator extends EventEmitter {
     if (rt.closePage) {
       try { await rt.closePage(); } catch {}
     }
+    if (rt.visibleHandle) {
+      try { rt.visibleHandle.close(); } catch {}
+      rt.visibleHandle = null;
+    }
 
     rt.page = null;
     rt.closePage = null;
@@ -444,8 +448,16 @@ export class Coordinator extends EventEmitter {
       } catch {}
     }
 
+    const visibleAutoConfig = { ...(acc.autoConfig || {}), treoMayToiManHinh: false };
+    const autoInjectScript = buildAutoPilotInjectScript({
+      tabIndex: 0,
+      autoConfig: visibleAutoConfig,
+      immediate: true
+    });
+
     const proc = await this.pool.launchVisibleWindow({
       accountId,
+      tabIndex: 0,
       gameUrl: settings.gameUrl,
       proxyGroup,
       sessionSnapshot: snap,
@@ -456,13 +468,27 @@ export class Coordinator extends EventEmitter {
         password: acc.password,
         charName: acc.charName
       },
+      autoInjectScript,
+      onBridgePayload: (payload) => this._handlePageBridge(accountId, payload),
+      onAutoInstalled: () => {
+        rt.autoInstalled = true;
+        this._log(accountId, '🤖 AutoPilot đang trực tiếp điều khiển trong cửa sổ Xem (bạn chạm chuột/phím sẽ tự nhường tay)');
+        this._emitState();
+      },
+      onStorageSnapshot: (latestSnap) => {
+        if (latestSnap && Object.keys(latestSnap).length > 0) {
+          this.store.saveSessionSnapshot(accountId, latestSnap);
+        }
+      },
       onLog: (msg, level) => this._log(accountId, msg, level)
     });
+    rt.visibleHandle = proc._visibleHandle || null;
     this._visibleProcs.add(proc);
-    this._log(accountId, 'Đã mở cửa sổ hiển thị & tự đồng bộ phiên vào thẳng game (tạm dừng headless tránh đá sess_ok)');
+    this._log(accountId, 'Đã mở cửa sổ Xem trực tiếp — AutoPilot vẫn đang điều khiển & đồng bộ trạng thái realtime');
 
     proc.once('exit', () => {
       this._visibleProcs.delete(proc);
+      if (rt.visibleHandle === proc._visibleHandle) rt.visibleHandle = null;
       if (rt.status === 'PAUSED_VISIBLE') {
         rt.status = 'STOPPED';
         rt.phase = 'OFFLINE';
@@ -1042,7 +1068,18 @@ export class Coordinator extends EventEmitter {
   async pushAutoConfigToRunning(accountId) {
     const acc = this.store.getAccount(accountId);
     const rt = this.workers.get(accountId);
-    if (!acc || !rt || !rt.page || rt.status !== 'RUNNING') return;
+    if (!acc || !rt) return;
+    if (rt.status === 'PAUSED_VISIBLE' && rt.visibleHandle) {
+      await rt.visibleHandle.evaluate(
+        buildPushAutoConfigScript({
+          autoConfig: { ...(acc.autoConfig || {}), treoMayToiManHinh: false },
+          immediate: true
+        })
+      );
+      this._log(accountId, 'Đã cập nhật cấu hình Auto tức thì vào cửa sổ Xem');
+      return;
+    }
+    if (!rt.page || rt.status !== 'RUNNING') return;
     await rt.page.evaluate(buildPushAutoConfigScript({ autoConfig: acc.autoConfig, immediate: true }), false);
     this._log(accountId, 'Đã cập nhật cấu hình Auto tức thì');
   }

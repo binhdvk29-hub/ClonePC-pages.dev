@@ -630,12 +630,17 @@ export class BrowserPoolManager {
    */
   async launchVisibleWindow({
     accountId,
+    tabIndex = 0,
     gameUrl,
     proxyGroup,
     sessionSnapshot = null,
     sessionStorageSnapshot = null,
     cookies = [],
     credentials = null,
+    autoInjectScript = '',
+    onBridgePayload = null,
+    onAutoInstalled = null,
+    onStorageSnapshot = null,
     onLog = null
   }) {
     const settings = this.getSettings();
@@ -714,7 +719,9 @@ export class BrowserPoolManager {
 
     try {
       const client = await new CdpClient(wsUrl).connect();
+      let snapTimer = null;
       proc.once('exit', () => {
+        if (snapTimer) { clearInterval(snapTimer); snapTimer = null; }
         try { client.close(); } catch {}
       });
 
@@ -743,6 +750,15 @@ export class BrowserPoolManager {
         await client.send('Page.enable', {}, sessionId).catch(() => {});
         await client.send('Runtime.enable', {}, sessionId).catch(() => {});
         await client.send('Network.enable', {}, sessionId).catch(() => {});
+        await client.send('Runtime.addBinding', { name: '__pcBridgeEmit' }, sessionId).catch(() => {});
+
+        if (typeof onBridgePayload === 'function') {
+          client.on(`session:${sessionId}:Runtime.bindingCalled`, (ev) => {
+            if (ev && ev.name === '__pcBridgeEmit') {
+              try { onBridgePayload(ev.payload); } catch {}
+            }
+          });
+        }
 
         const needsAuth = Boolean(proxyGroup?.proxyUrl && proxyGroup?.username);
         if (needsAuth) {
@@ -789,45 +805,145 @@ export class BrowserPoolManager {
 
         const hasLocal = sessionSnapshot && typeof sessionSnapshot === 'object' && Object.keys(sessionSnapshot).length > 0;
         const hasSess = sessionStorageSnapshot && typeof sessionStorageSnapshot === 'object' && Object.keys(sessionStorageSnapshot).length > 0;
-        if (hasLocal || hasSess) {
-          const localJson = JSON.stringify(hasLocal ? sessionSnapshot : {});
-          const sessJson = JSON.stringify(hasSess ? sessionStorageSnapshot : {});
-          await client.send('Page.addScriptToEvaluateOnNewDocument', {
-            source: `(function(){try{var dl=${localJson};for(var k in dl)if(Object.prototype.hasOwnProperty.call(dl,k))localStorage.setItem(k,dl[k]);var ds=${sessJson};for(var s in ds)if(Object.prototype.hasOwnProperty.call(ds,s))sessionStorage.setItem(s,ds[s]);}catch(e){}})();`
-          }, sessionId);
-        }
+        const localJson = JSON.stringify(hasLocal ? sessionSnapshot : {});
+        const sessJson = JSON.stringify(hasSess ? sessionStorageSnapshot : {});
+        const accJson = JSON.stringify(String(accountId || ''));
+        const bridgePreload = `(function(){try{
+          window.__pcVisibleInspect = true;
+          window.__pcTabIndex = ${Number(tabIndex) || 0};
+          window.__pcAccountId = ${accJson};
+          var dl = ${localJson};
+          for (var k in dl) if (Object.prototype.hasOwnProperty.call(dl, k)) localStorage.setItem(k, dl[k]);
+          var ds = ${sessJson};
+          for (var s in ds) if (Object.prototype.hasOwnProperty.call(ds, s)) sessionStorage.setItem(s, ds[s]);
+          function emitToHost(type, data) {
+            try {
+              if (typeof window.__pcBridgeEmit === 'function') {
+                window.__pcBridgeEmit(JSON.stringify({ type: type, tab: window.__pcTabIndex, accountId: window.__pcAccountId, at: Date.now(), data: data }));
+              }
+            } catch (eEmit) {}
+          }
+          window.__pcEmitHost = emitToHost;
+          window.AndroidBridge = {
+            onGameLog: function (_tab, formatted) { emitToHost('gameLog', String(formatted || '')); },
+            onLiveTelemetry: function (_tab, jsonStr) {
+              try { emitToHost('telemetry', JSON.parse(String(jsonStr || '{}'))); }
+              catch (eP) { emitToHost('telemetry', { raw: String(jsonStr || '') }); }
+            }
+          };
+          var lastStAt = 0, lastKnb = null, lastGold = null;
+          window.__pcCharName = window.__pcCharName || '';
+          window.addEventListener('message', function (e) {
+            try {
+              var d = e && e.data;
+              if (!d || typeof d !== 'object' || e.source !== window) return;
+              if (d.vlm === 'st' && d.st && typeof d.st === 'object') {
+                window.__pcGameState = d.st;
+                var nm = String(d.st.ten || d.st.name || '').trim();
+                if (nm && nm.toLowerCase() !== 'võ lâm idle' && nm !== window.__pcCharName) {
+                  window.__pcCharName = nm;
+                  emitToHost('charName', nm);
+                }
+                var ck = typeof d.st.knb === 'number' ? d.st.knb : null;
+                var cg = typeof d.st.luong === 'number' ? d.st.luong : null;
+                var nw = Date.now();
+                if (((ck !== lastKnb || cg !== lastGold) && nw - lastStAt >= 400) || (nw - lastStAt >= 2000)) {
+                  lastStAt = nw; lastKnb = ck; lastGold = cg;
+                  emitToHost('gameState', { ten: nm || window.__pcCharName || '', knb: ck, knbk: typeof d.st.knbk === 'number' ? d.st.knbk : null, luong: cg, cap: typeof d.st.cap === 'number' ? d.st.cap : null });
+                }
+              }
+            } catch (eSt) {}
+          });
+        }catch(e){}})();`;
+        await client.send('Page.addScriptToEvaluateOnNewDocument', { source: bridgePreload }, sessionId).catch(() => {});
+
+        proc._visibleHandle = {
+          evaluate: async (expr) => {
+            if (proc.exitCode !== null || client.closed) return null;
+            const res = await client.send('Runtime.evaluate', {
+              expression: expr,
+              returnByValue: true,
+              awaitPromise: true
+            }, sessionId).catch(() => null);
+            return res?.result?.value;
+          },
+          close: () => {
+            if (proc.exitCode === null && proc.pid) {
+              if (process.platform === 'win32') {
+                execFile('taskkill', ['/PID', String(proc.pid), '/T', '/F'], { windowsHide: true }, () => {});
+              } else {
+                try { proc.kill('SIGKILL'); } catch {}
+              }
+            }
+          }
+        };
 
         // Navigate AFTER cookies & storage preload are armed so the game reads them on initial load
         await client.send('Page.navigate', { url: gameUrl }, sessionId).catch(() => {});
 
-        if (credentials && credentials.username) {
-          const probeSrc = buildLoginAndProbeScript({
-            username: credentials.username,
-            password: credentials.password || '',
-            charName: credentials.charName || ''
-          });
-          (async () => {
-            try {
-              for (let attempt = 0; attempt < 45; attempt++) {
-                if (proc.exitCode !== null || client.closed) break;
-                await new Promise((r) => setTimeout(r, 1000));
-                if (proc.exitCode !== null || client.closed) break;
-                const evalRes = await client.send('Runtime.evaluate', {
-                  expression: probeSrc,
-                  returnByValue: true,
-                  awaitPromise: true
-                }, sessionId).catch(() => null);
-                const phase = evalRes?.result?.value?.phase;
-                if (phase === 'IN_GAME') break;
-              }
-            } finally {
-              if (!needsAuth) {
-                try { client.close(); } catch {}
+        const runVisibleBootAndInject = async () => {
+          if (proc.exitCode !== null || client.closed) return;
+          if (credentials && credentials.username) {
+            const probeSrc = buildLoginAndProbeScript({
+              username: credentials.username,
+              password: credentials.password || '',
+              charName: credentials.charName || ''
+            });
+            for (let attempt = 0; attempt < 45; attempt++) {
+              if (proc.exitCode !== null || client.closed) return;
+              await new Promise((r) => setTimeout(r, 1000));
+              if (proc.exitCode !== null || client.closed) return;
+              const evalRes = await client.send('Runtime.evaluate', {
+                expression: probeSrc,
+                returnByValue: true,
+                awaitPromise: true
+              }, sessionId).catch(() => null);
+              const phase = evalRes?.result?.value?.phase;
+              if (phase === 'IN_GAME') break;
+            }
+          }
+          if (proc.exitCode !== null || client.closed) return;
+          if (autoInjectScript) {
+            const alreadyRes = await client.send('Runtime.evaluate', {
+              expression: 'Boolean(window.__vlmAuto && window.__vlmAuto.ver)',
+              returnByValue: true
+            }, sessionId).catch(() => null);
+            if (!alreadyRes?.result?.value) {
+              await client.send('Runtime.evaluate', {
+                expression: autoInjectScript,
+                returnByValue: false,
+                awaitPromise: false
+              }, sessionId).catch(() => {});
+              if (typeof onAutoInstalled === 'function') {
+                try { onAutoInstalled(); } catch {}
               }
             }
-          })();
-        } else if (!needsAuth) {
-          client.close();
+          }
+        };
+
+        let bootRunning = false;
+        const triggerBoot = () => {
+          if (bootRunning) return;
+          bootRunning = true;
+          runVisibleBootAndInject().finally(() => { bootRunning = false; });
+        };
+        triggerBoot();
+        client.on(`session:${sessionId}:Page.loadEventFired`, () => {
+          setTimeout(triggerBoot, 1500);
+        });
+
+        if (typeof onStorageSnapshot === 'function') {
+          snapTimer = setInterval(async () => {
+            if (proc.exitCode !== null || client.closed) return;
+            const resSnap = await client.send('Runtime.evaluate', {
+              expression: '(function(){var o={};try{for(var i=0;i<localStorage.length;i++){var k=localStorage.key(i);if(k)o[k]=localStorage.getItem(k);}}catch(e){}return o;})()',
+              returnByValue: true
+            }, sessionId).catch(() => null);
+            if (resSnap?.result?.value && typeof resSnap.result.value === 'object') {
+              try { onStorageSnapshot(resSnap.result.value); } catch {}
+            }
+          }, 25_000);
+          snapTimer.unref();
         }
       } else {
         if (onLog) onLog('⚠️ Không tìm thấy tab trang web trong cửa sổ Xem.', 'warn');
