@@ -16,6 +16,7 @@ import {
   accountWantsTower,
   buildShiftPlan,
   canStartAccountOnIp,
+  computeTowerSpeedEvaluation,
   evaluateAccountFarmDone,
   getBossHkWindow,
   getVnClock,
@@ -118,6 +119,8 @@ export class Coordinator extends EventEmitter {
         towerMeasureStartAt: 0,
         towerMeasureStartFloor: -1,
         towerLatestFloor: -1,
+        towerAbsFloor: 0,
+        towerTrackDate: '',
         towerLiveFpm: -1,
         towerSampleReady: false,
         lastTowerMetricPersistAt: 0,
@@ -241,6 +244,8 @@ export class Coordinator extends EventEmitter {
     rt.towerMeasureStartAt = 0;
     rt.towerMeasureStartFloor = -1;
     rt.towerLatestFloor = -1;
+    rt.towerAbsFloor = 0;
+    rt.towerTrackDate = '';
     rt.towerLiveFpm = -1;
     rt.towerSampleReady = false;
     rt.lastTowerMetricPersistAt = 0;
@@ -348,9 +353,11 @@ export class Coordinator extends EventEmitter {
     return this._enqueueStaggered(launchFn);
   }
 
-  async stopAccount(accountId, { gracefulLogout = false } = {}) {
+  async stopAccount(accountId, { gracefulLogout = false, allowUyThac = true } = {}) {
     const rt = this._getRuntime(accountId);
+    const acc = this.store.getAccount(accountId);
     rt.launchGen = (rt.launchGen || 0) + 1;
+    let uyThacStarted = false;
     if (rt.page) {
       try {
         const snap = await rt.page.evaluate('window.__pcSnapshotStorage ? window.__pcSnapshotStorage() : null');
@@ -359,7 +366,12 @@ export class Coordinator extends EventEmitter {
 
       if (gracefulLogout) {
         try {
-          await rt.page.evaluate(buildCleanLogoutScript());
+          const enableUyThac = Boolean(allowUyThac && acc?.autoConfig?.uyThacWhenOut !== false);
+          const outRes = await rt.page.evaluate(buildCleanLogoutScript({ enableUyThac }));
+          if (outRes?.uyThac) {
+            uyThacStarted = true;
+            this.store.markAccountUyThac(accountId, Date.now());
+          }
         } catch {}
       }
     }
@@ -374,7 +386,12 @@ export class Coordinator extends EventEmitter {
     rt.phase = 'OFFLINE';
     rt.autoInstalled = false;
     rt.heapMb = 0;
-    this._log(accountId, gracefulLogout ? 'Đã đăng xuất sạch & tắt tab (đổi ca)' : 'Đã dừng tài khoản');
+    this._log(
+      accountId,
+      gracefulLogout
+        ? (uyThacStarted ? '🌙 Đã bật Ủy Thác (Treo máy offline) & tắt tab nhường slot' : 'Đã đăng xuất sạch & tắt tab (đổi ca)')
+        : 'Đã dừng tài khoản'
+    );
     this._emitState();
   }
 
@@ -589,32 +606,63 @@ export class Coordinator extends EventEmitter {
     if (!rt || !tel || typeof tel !== 'object') return;
     const { vnDate } = getVnClock();
     const now = Date.now();
-    if (tel.towerDone === true) {
-      this.store.markAccountTowerDone(accountId, vnDate);
-    }
-
-    const rawToday = typeof tel.towerToday === 'number' && Number.isFinite(tel.towerToday) ? tel.towerToday : -1;
-    const rawFloor = typeof tel.towerFloor === 'number' && Number.isFinite(tel.towerFloor) ? tel.towerFloor : -1;
-    const progressFloor = rawToday >= 0 ? rawToday : (rawFloor > 0 ? rawFloor : -1);
-    if (progressFloor >= 0) {
-      rt.towerLatestFloor = Math.max(rt.towerLatestFloor >= 0 ? rt.towerLatestFloor : 0, progressFloor);
-    }
-
-    if (!tel.inTower || progressFloor < 0) return;
-
-    if (!rt.towerMeasureStartAt) {
-      rt.towerMeasureStartAt = now;
-      rt.towerMeasureStartFloor = progressFloor;
+    if (rt.towerTrackDate && rt.towerTrackDate !== vnDate) {
+      rt.towerLatestFloor = -1;
+      rt.towerMeasureStartAt = 0;
+      rt.towerMeasureStartFloor = -1;
       rt.towerLiveFpm = -1;
       rt.towerSampleReady = false;
-      this.store.updateAccountTowerMetrics(accountId, { floorToday: rt.towerLatestFloor });
+      rt.lastTowerMetricPersistAt = 0;
+    }
+    rt.towerTrackDate = vnDate;
+
+    const towerMax = (typeof tel.towerMax === 'number' && Number.isFinite(tel.towerMax) && tel.towerMax > 0)
+      ? Math.floor(tel.towerMax)
+      : 1000;
+    const rawToday = (typeof tel.towerToday === 'number' && Number.isFinite(tel.towerToday) && tel.towerToday >= 0)
+      ? Math.min(towerMax, Math.floor(tel.towerToday))
+      : -1;
+    const rawAbs = (typeof tel.towerFloor === 'number' && Number.isFinite(tel.towerFloor) && tel.towerFloor > 0)
+      ? Math.floor(tel.towerFloor)
+      : -1;
+    if (rawAbs > 0) {
+      rt.towerAbsFloor = rawAbs;
+    }
+
+    if (tel.towerDone === true || (rawToday >= 0 && rawToday >= towerMax)) {
+      rt.towerLatestFloor = towerMax;
+      this.store.updateAccountTowerMetrics(accountId, {
+        floorToday: towerMax,
+        absFloor: rawAbs > 0 ? rawAbs : null,
+        nowMs: now
+      });
+      this.store.markAccountTowerDone(accountId, vnDate);
+      return;
+    }
+
+    if (rawToday >= 0) {
+      rt.towerLatestFloor = rawToday;
+    }
+
+    if (!tel.inTower || rawToday < 0) return;
+
+    if (!rt.towerMeasureStartAt || rawToday < rt.towerMeasureStartFloor) {
+      rt.towerMeasureStartAt = now;
+      rt.towerMeasureStartFloor = rawToday;
+      rt.towerLiveFpm = -1;
+      rt.towerSampleReady = false;
+      this.store.updateAccountTowerMetrics(accountId, {
+        floorToday: rawToday,
+        absFloor: rawAbs > 0 ? rawAbs : null,
+        nowMs: now
+      });
       return;
     }
 
     const elapsedMs = now - rt.towerMeasureStartAt;
     if (elapsedMs >= TOWER_SAMPLE_MS) {
-      const gained = Math.max(0, progressFloor - Math.max(0, rt.towerMeasureStartFloor));
-      const fpm = Math.round((gained / (elapsedMs / 60_000)) * 100) / 100;
+      const gained = Math.max(0, rawToday - Math.max(0, rt.towerMeasureStartFloor));
+      const fpm = Math.min(120, Math.round((gained / (elapsedMs / 60_000)) * 100) / 100);
       rt.towerLiveFpm = fpm;
       rt.towerSampleReady = true;
       if (!rt.lastTowerMetricPersistAt || (now - rt.lastTowerMetricPersistAt) >= 60_000) {
@@ -622,12 +670,18 @@ export class Coordinator extends EventEmitter {
         this.store.updateAccountTowerMetrics(accountId, {
           speedFpm: fpm,
           speedDate: vnDate,
-          floorToday: rt.towerLatestFloor
+          floorToday: rawToday,
+          absFloor: rawAbs > 0 ? rawAbs : null,
+          nowMs: now
         });
       }
     } else if (!rt.lastTowerMetricPersistAt || (now - rt.lastTowerMetricPersistAt) >= 60_000) {
       rt.lastTowerMetricPersistAt = now;
-      this.store.updateAccountTowerMetrics(accountId, { floorToday: rt.towerLatestFloor });
+      this.store.updateAccountTowerMetrics(accountId, {
+        floorToday: rawToday,
+        absFloor: rawAbs > 0 ? rawAbs : null,
+        nowMs: now
+      });
     }
   }
 
@@ -1196,7 +1250,7 @@ export class Coordinator extends EventEmitter {
           // Trong 30p Boss HK: giết xong lập tức out nhường slot (kể cả acc Giữ chạy & MAIN), KHÔNG chạy gửi Thư làm trễ slot
           if (clearedNow && wavePlan.pendingCount > 0) {
             rt.finishingOut = true;
-            await this.stopAccount(acc.id, { gracefulLogout: true }).catch(() => {});
+            await this.stopAccount(acc.id, { gracefulLogout: true, allowUyThac: false }).catch(() => {});
             this._log(
               acc.id,
               timedOutFight && !clearedByTelemetryOrDb
@@ -1312,17 +1366,17 @@ export class Coordinator extends EventEmitter {
       }
     }
 
-    // Step 2b: 2-Phase Priority (Phase 1: All Clones Complete Daily First -> Phase 2: Tower Speed Race)
+    // Step 2b: Chế độ Cuốn Chiếu — xong Pha 1 tự dồn Thư & chạy thẳng Pha 2 Leo Tháp không chờ acc khác
     const latestAccounts = this.store.listAccounts();
     const pendingDailyCount = latestAccounts.filter((a) => accountNeedsPhase1Daily(a, vnClock.vnDate)).length;
-    const deferTower = pendingDailyCount > 0;
-    const nextPhaseTag = deferTower ? 'DAILY' : 'TOWER';
+    const deferTower = false;
+    const nextPhaseTag = pendingDailyCount > 0 ? 'DAILY' : 'TOWER';
     if (this._lastPhaseBanner && this._lastPhaseBanner !== nextPhaseTag) {
       this._log(
         null,
         nextPhaseTag === 'TOWER'
-          ? '🗼 Pha 1 (HĐ ngày) đã xong 100% → chuyển sang Pha 2: Đua tốc độ Leo Tháp!'
-          : `📋 Pha 1: Đang ưu tiên ${pendingDailyCount} tài khoản hoàn tất HĐ ngày trước khi Leo Tháp`,
+          ? '🗼 Pha 1 (HĐ ngày) đã xong 100% → chạy cuốn chiếu & đánh giá tốc độ Leo Tháp!'
+          : `📋 Pha 1: Đang chạy ${pendingDailyCount} tài khoản HĐ ngày (xong acc nào vào tiếp Pha 2 cuốn chiếu ngay)`,
         'success'
       );
     }
@@ -1359,6 +1413,19 @@ export class Coordinator extends EventEmitter {
         deferTower
       });
       const dhbSettled = !rt.dhbDoneSeenAt || (Date.now() - rt.dhbDoneSeenAt) >= 15_000;
+      if (!evalRes.done && evalRes.phase1Done && acc.dailyProgress?.farmDoneDate !== vnClock.vnDate && dhbSettled) {
+        rt.finishingOut = true;
+        try {
+          if (acc.transferConfig?.enabled !== false) {
+            await this.runTransferForAccount(acc.id).catch(() => {});
+          }
+          this.store.markAccountFarmDone(acc.id, vnClock.vnDate);
+          this._log(acc.id, `✅ [${acc.username}] Xong Pha 1 & đã dồn Thư → chạy tiếp luôn Pha 2 Leo Tháp (cuốn chiếu)!`, 'success');
+        } finally {
+          rt.finishingOut = false;
+        }
+        continue;
+      }
       if (evalRes.done && dhbSettled) {
         if (evalRes.reason === 'DAILY_COMPLETE_DEFER_TOWER') {
           rt.finishingOut = true;
@@ -1651,7 +1718,8 @@ export class Coordinator extends EventEmitter {
     const plan = buildShiftPlan(accounts, proxyGroups, settings);
     const { vnDate } = getVnClock();
     const pendingDailySnapCount = accounts.filter((a) => accountNeedsPhase1Daily(a, vnDate)).length;
-    const deferTowerSnap = pendingDailySnapCount > 0;
+    const deferTowerSnap = false;
+    const towerEval = computeTowerSpeedEvaluation(accounts, vnDate, Date.now());
 
     const enrichedAccounts = accounts.map((acc) => {
       const rt = this._getRuntime(acc.id);
@@ -1664,6 +1732,7 @@ export class Coordinator extends EventEmitter {
         ...acc,
         password: acc.password ? '••••••' : '',
         hasPassword: Boolean(acc.password),
+        towerSpeedEval: towerEval.byAccountId.get(acc.id) || null,
         runtime: {
           status: rt.status,
           phase: rt.phase,
@@ -1677,6 +1746,7 @@ export class Coordinator extends EventEmitter {
           waitingFor,
           towerLiveFpm: rt.towerLiveFpm,
           towerLatestFloor: rt.towerLatestFloor,
+          towerAbsFloor: rt.towerAbsFloor || 0,
           towerSampleReady: Boolean(rt.towerSampleReady),
           heapMb: rt.heapMb,
           startedAt: rt.startedAt,
@@ -1764,6 +1834,9 @@ export class Coordinator extends EventEmitter {
         towerDoneCount,
         towerTotalCount: towerAccounts.length,
         topTowerFpm: Math.round(topTowerFpm * 100) / 100,
+        towerEvalReady: towerEval.evalReady,
+        towerEvalHoursLeft: towerEval.hoursUntilReady,
+        towerMeasuredCount: towerEval.measuredCount,
         pendingMainMailSweep: this.pendingMainMailSweep,
         bossHk: {
           ...bossWin,

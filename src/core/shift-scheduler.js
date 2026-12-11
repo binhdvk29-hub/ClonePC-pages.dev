@@ -236,10 +236,89 @@ export function accountNeedsPhase1Daily(account, vnDate) {
 }
 
 export const TOWER_SAMPLE_MS = 3 * 60_000;
+export const TOWER_EVAL_MIN_AGE_MS = 24 * 60 * 60 * 1000;
 export const TOWER_MIN_SPEED_GAIN_RATIO = 1.15;
 export const TOWER_MIN_SPEED_GAIN_ABS = 0.5;
 export const TOWER_PROTECT_FLOOR = 900;
 export const TOWER_SLOW_COOLDOWN_MS = 10 * 60_000;
+
+export function computeTowerSpeedEvaluation(accounts = [], vnDate = '', nowMs = Date.now()) {
+  const towerAccounts = (accounts || []).filter((a) => a && a.enabled && accountWantsTower(a));
+  let earliestMeasureAt = 0;
+  let hasPriorDay = false;
+  const rankedList = [];
+
+  for (const acc of towerAccounts) {
+    const dp = acc.dailyProgress || {};
+    const fpm = Math.max(0, Number(dp.towerSpeedFpm || 0) || 0);
+    const firstAt = Math.max(0, Number(dp.towerFirstMeasureAt || 0) || 0);
+    const speedDate = String(dp.towerSpeedDate || '');
+    if (firstAt > 0 && (!earliestMeasureAt || firstAt < earliestMeasureAt)) {
+      earliestMeasureAt = firstAt;
+    }
+    if (vnDate && speedDate && speedDate < vnDate && fpm > 0) {
+      hasPriorDay = true;
+    }
+    if (fpm > 0) {
+      rankedList.push({ acc, fpm });
+    }
+  }
+
+  const evalReady = hasPriorDay || (earliestMeasureAt > 0 && (nowMs - earliestMeasureAt) >= TOWER_EVAL_MIN_AGE_MS);
+  const hoursUntilReady = evalReady
+    ? 0
+    : (earliestMeasureAt > 0
+      ? Math.max(1, Math.ceil((TOWER_EVAL_MIN_AGE_MS - (nowMs - earliestMeasureAt)) / 3600_000))
+      : 24);
+
+  rankedList.sort((a, b) => b.fpm - a.fpm);
+  const totalRanked = rankedList.length;
+  const byAccountId = new Map();
+
+  for (let i = 0; i < totalRanked; i++) {
+    const { acc, fpm } = rankedList[i];
+    const rank = i + 1;
+    let tier = 'MEASURING';
+    let label = `📊 Đang đo (${fpm}t/p)`;
+    if (evalReady) {
+      if (totalRanked === 1) {
+        tier = 'FAST';
+        label = `🚀 Nhanh #1 (${fpm}t/p)`;
+      } else if (totalRanked === 2) {
+        tier = rank === 1 ? 'FAST' : 'SLOW';
+        label = rank === 1 ? `🚀 Nhanh #1 (${fpm}t/p)` : `🐢 Chậm #2 (${fpm}t/p)`;
+      } else {
+        const fastCut = Math.max(1, Math.round(totalRanked / 3));
+        const slowCut = Math.max(1, Math.round(totalRanked / 3));
+        if (rank <= fastCut) {
+          tier = 'FAST';
+          label = `🚀 Nhanh #${rank} (${fpm}t/p)`;
+        } else if (rank > totalRanked - slowCut) {
+          tier = 'SLOW';
+          label = `🐢 Chậm #${rank} (${fpm}t/p)`;
+        } else {
+          tier = 'MEDIUM';
+          label = `⚡ TB #${rank} (${fpm}t/p)`;
+        }
+      }
+    }
+    byAccountId.set(acc.id, {
+      fpm,
+      rank,
+      totalRanked,
+      tier,
+      label
+    });
+  }
+
+  return {
+    evalReady,
+    earliestMeasureAt,
+    hoursUntilReady,
+    measuredCount: totalRanked,
+    byAccountId
+  };
+}
 
 export function evaluateAccountFarmDone({ account, runtime, settings, vnDate, nowMs = Date.now(), deferTower = false }) {
   const wantsTower = accountWantsTower(account);
@@ -249,41 +328,41 @@ export function evaluateAccountFarmDone({ account, runtime, settings, vnDate, no
 
   if (account?.dailyProgress?.farmDoneDate && account.dailyProgress.farmDoneDate === vnDate) {
     if (!wantsTower || towerDonePersisted || deferTower) {
-      return { done: true, reason: 'ALREADY_DONE', waitingFor: [] };
+      return { done: true, phase1Done: true, reason: 'ALREADY_DONE', waitingFor: [] };
     }
     if (!runtime || runtime.status !== 'RUNNING' || !runtime.autoInstalled) {
-      return { done: false, reason: 'NOT_READY' };
+      return { done: false, phase1Done: true, reason: 'NOT_READY' };
     }
     const maxMsTower = Math.max(15, Number(settings?.maxMinutesPerAccount || 120)) * 60_000;
     if (runtime.startedAt && (nowMs - runtime.startedAt) >= maxMsTower) {
-      return { done: true, reason: 'TIMEOUT', waitingFor: [] };
+      return { done: true, phase1Done: true, reason: 'TIMEOUT', waitingFor: [] };
     }
     const telTower = runtime.telemetry || {};
     if (!runtime.startedAt || (nowMs - runtime.startedAt) < 60_000 || typeof telTower.dtDone !== 'boolean') {
-      return { done: false, reason: 'SETTLING' };
+      return { done: false, phase1Done: true, reason: 'SETTLING' };
     }
     if (telTower.towerDone === true) {
-      return { done: true, reason: 'TOWER_COMPLETE', waitingFor: [] };
+      return { done: true, phase1Done: true, reason: 'TOWER_COMPLETE', waitingFor: [] };
     }
-    return { done: false, reason: 'TOWER_CLIMBING', waitingFor: ['Leo Tháp'] };
+    return { done: false, phase1Done: true, reason: 'TOWER_CLIMBING', waitingFor: ['Leo Tháp'] };
   }
 
   if (!runtime || runtime.status !== 'RUNNING' || !runtime.autoInstalled) {
-    return { done: false, reason: 'NOT_READY' };
+    return { done: false, phase1Done: false, reason: 'NOT_READY' };
   }
 
   const maxMs = Math.max(15, Number(settings?.maxMinutesPerAccount || 120)) * 60_000;
   if (runtime.startedAt && (nowMs - runtime.startedAt) >= maxMs) {
-    return { done: true, reason: 'TIMEOUT' };
+    return { done: true, phase1Done: false, reason: 'TIMEOUT' };
   }
 
   const tel = runtime.telemetry || {};
   if (!runtime.startedAt || (nowMs - runtime.startedAt) < 60_000 || typeof tel.dtDone !== 'boolean') {
-    return { done: false, reason: 'SETTLING' };
+    return { done: false, phase1Done: false, reason: 'SETTLING' };
   }
 
   if (deferTower && onlyTower) {
-    return { done: true, reason: 'DEFER_ONLY_TOWER', waitingFor: [] };
+    return { done: true, phase1Done: true, reason: 'DEFER_ONLY_TOWER', waitingFor: [] };
   }
 
   const ac = account.autoConfig || {};
@@ -322,6 +401,8 @@ export function evaluateAccountFarmDone({ account, runtime, settings, vnDate, no
     String(tel.daiHongBao || '').startsWith('1/');
 
   const dhbOpenedOk = onlyTower || ac.dungDaiHongBao === false || Number(tel.dhbInBag || 0) === 0;
+  const ldOk = onlyTower || !ac.lienDau || lowLevel || tel.lienDauDone === true;
+  const phase1Done = dtOk && pbOk && knbOk && dhbExchangedOk && dhbOpenedOk && ldOk;
   const effectiveNeedTower = needsTower && !deferTower;
   const towerOk = !effectiveNeedTower || towerDonePersisted || tel.towerDone === true;
 
@@ -331,18 +412,26 @@ export function evaluateAccountFarmDone({ account, runtime, settings, vnDate, no
   if (!knbOk) waitingFor.push('KNB');
   if (!dhbExchangedOk) waitingFor.push('ĐHB');
   if (!dhbOpenedOk) waitingFor.push('Mở ĐHB');
+  if (!ldOk) waitingFor.push('Liên Đấu');
   if (!towerOk) waitingFor.push('Leo Tháp');
 
   if (waitingFor.length === 0) {
     const completeReason = (deferTower && afterTower)
       ? 'DAILY_COMPLETE_DEFER_TOWER'
       : (needsTower ? 'TOWER_COMPLETE' : 'COMPLETE');
-    return { done: true, reason: completeReason, checks: { dtOk, pbOk, knbOk, dhbExchangedOk, dhbOpenedOk, towerOk }, waitingFor };
+    return {
+      done: true,
+      phase1Done,
+      reason: completeReason,
+      checks: { dtOk, pbOk, knbOk, dhbExchangedOk, dhbOpenedOk, ldOk, towerOk },
+      waitingFor
+    };
   }
   return {
     done: false,
-    reason: 'IN_PROGRESS',
-    checks: { dtOk, pbOk, knbOk, dhbExchangedOk, dhbOpenedOk, towerOk },
+    phase1Done,
+    reason: (phase1Done && afterTower && !towerOk && !deferTower) ? 'TOWER_CLIMBING' : 'IN_PROGRESS',
+    checks: { dtOk, pbOk, knbOk, dhbExchangedOk, dhbOpenedOk, ldOk, towerOk },
     waitingFor
   };
 }
@@ -374,6 +463,7 @@ export function selectNextAccountsForDynamicQueue({
   }
 
   const remainingTodayCount = accounts.filter((a) => accountNeedsPhase1Daily(a, vnDate)).length;
+  const evalInfo = computeTowerSpeedEvaluation(accounts, vnDate, nowMs);
   const inTowerPhase = remainingTodayCount === 0;
 
   const eligibleIdle = accounts.filter((a) => a.enabled && !activeIds.has(a.id));
@@ -413,30 +503,30 @@ export function selectNextAccountsForDynamicQueue({
       }
     }
   }
-  // 5. Phase 2: Once ALL clones finish Phase 1 daily tasks, prioritize fast Tower climbers to 1000 floors
-  if (inTowerPhase) {
-    const towerRankScore = (acc) => {
-      const fpm = Number(acc.dailyProgress?.towerSpeedFpm || 0);
-      const measuredDate = String(acc.dailyProgress?.towerSpeedDate || '');
-      if (fpm > 0) return fpm;
-      return measuredDate ? 0 : Number.POSITIVE_INFINITY; // Probe unmeasured accounts once; 0 fpm goes last
-    };
-    const towerCandidates = eligibleIdle
-      .map((acc, idx) => ({ acc, idx }))
-      .filter(({ acc }) => !seenCandidate.has(acc.id) && accountWantsTower(acc) && acc.dailyProgress?.towerDoneDate !== vnDate)
-      .sort((a, b) => {
-        const coolA = (towerSlowCooldownUntil.get(a.acc.id) || 0) > nowMs ? 1 : 0;
-        const coolB = (towerSlowCooldownUntil.get(b.acc.id) || 0) > nowMs ? 1 : 0;
-        if (coolA !== coolB) return coolA - coolB;
+  // 5. Phase 2 (Cuốn chiếu liên tục): fill remaining free slots with Tower climbers immediately without waiting for all Phase 1 accounts
+  const towerRankScore = (acc) => {
+    const fpm = Number(acc.dailyProgress?.towerSpeedFpm || 0);
+    const measuredDate = String(acc.dailyProgress?.towerSpeedDate || '');
+    if (fpm > 0) return fpm;
+    return measuredDate ? 0 : Number.POSITIVE_INFINITY;
+  };
+  const towerCandidates = eligibleIdle
+    .map((acc, idx) => ({ acc, idx }))
+    .filter(({ acc }) => !seenCandidate.has(acc.id) && accountWantsTower(acc) && acc.dailyProgress?.towerDoneDate !== vnDate)
+    .sort((a, b) => {
+      const coolA = (towerSlowCooldownUntil.get(a.acc.id) || 0) > nowMs ? 1 : 0;
+      const coolB = (towerSlowCooldownUntil.get(b.acc.id) || 0) > nowMs ? 1 : 0;
+      if (coolA !== coolB) return coolA - coolB;
+      if (evalInfo.evalReady) {
         const sA = towerRankScore(a.acc);
         const sB = towerRankScore(b.acc);
         if (sA !== sB) return sB - sA;
-        return a.idx - b.idx;
-      });
-    for (const { acc } of towerCandidates) {
-      seenCandidate.add(acc.id);
-      orderedCandidates.push({ account: acc, mailSweepOnly: false });
-    }
+      }
+      return a.idx - b.idx;
+    });
+  for (const { acc } of towerCandidates) {
+    seenCandidate.add(acc.id);
+    orderedCandidates.push({ account: acc, mailSweepOnly: false });
   }
 
   const toStart = [];
@@ -467,7 +557,9 @@ export function selectTowerSpeedSwapPlan({
   towerSlowCooldownUntil = new Map(),
   nowMs = Date.now()
 }) {
-  if (accounts.some((a) => accountNeedsPhase1Daily(a, vnDate))) {
+  // Sau 1 ngày đánh giá tốc độ mới bắt đầu hoán đổi ưu tiên acc nhanh nhường slot acc chậm
+  const evalInfo = computeTowerSpeedEvaluation(accounts, vnDate, nowMs);
+  if (!evalInfo.evalReady) {
     return { swaps: [] };
   }
 

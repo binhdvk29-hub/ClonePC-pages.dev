@@ -29,11 +29,11 @@ import {
 test('All generated browser injection scripts parse with zero syntax errors and no leftover placeholders', () => {
   const preload = buildPreloadScript({ tabIndex: 2, accountId: 'acc-1', fpsHeadlessMs: 115, disableCanvasRender: true, sessionSnapshot: { k: 'v' } });
   const login = buildLoginAndProbeScript({ username: 'u1', password: 'p1', charName: 'TieuLongNu' });
-  const logout = buildCleanLogoutScript();
+  const logout = buildCleanLogoutScript({ enableUyThac: true });
   const scanName = buildScanCharNameScript();
   const auto = buildAutoPilotInjectScript({
     tabIndex: 2,
-    autoConfig: { ...defaultAutoConfig('CLONE'), doiNguyenLieu: ['Đại Hồng Bao', '__ALL_OTHERS__'] },
+    autoConfig: { ...defaultAutoConfig('CLONE'), doiNguyenLieu: ['Đại Hồng Bao', '__ALL_OTHERS__'], lienDau: true, lienDauMua: 3 },
     touchMs: 0,
     immediate: true
   });
@@ -45,6 +45,8 @@ test('All generated browser injection scripts parse with zero syntax errors and 
   assert.equal(preload.includes('__vlmOrbitSpyActive'), true);
   assert.equal(preload.includes('Math.min(targetInterval, 40)'), true);
   assert.equal(preload.includes('Math.min(Math.max(0, elapsed), 155)'), true);
+  assert.equal(login.includes('#utBack'), true);
+  assert.equal(logout.includes('uythac.start'), true);
   assert.equal(auto.includes('__TAB__'), false);
   assert.equal(auto.includes('__CFG__'), false);
   assert.equal(auto.includes('__VER__'), false);
@@ -58,6 +60,11 @@ test('All generated browser injection scripts parse with zero syntax errors and 
   assert.equal(auto.includes('suDungDaiHongBao'), true);
   assert.equal(auto.includes('isDhbTuiKey'), true);
   assert.equal(auto.includes('useAll: true, maxUses: 100'), true);
+  assert.equal(auto.includes('readExactTowerSnapshot'), true);
+  assert.equal(auto.includes('dt.xem'), true);
+  assert.equal(auto.includes('dt.mua'), true);
+  assert.equal(auto.includes('dt.danh'), true);
+  assert.equal(auto.includes('lienDauDone'), true);
   assert.equal(auto.includes('towerFloor'), true);
   assert.equal(auto.includes('towerToday'), true);
   assert.equal(auto.includes("kind === 'dhb'"), true);

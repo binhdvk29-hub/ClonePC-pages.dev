@@ -47,7 +47,8 @@
   var DEF = { on: false, theGiaoDich: false, dt: true, ldtMua: true, k2k: 0, pd: true, st: true, stUseMax: 0, lbMua: 0,
     knbMua: 0, knbGiu: 0, qua: true, evHb: false, evDhb: false, khan: true, ttl: true,
     ttlMua: false, tt2: true, tt2Mua: false, pb: true, afterDailyEnabled: false, afterDailyFarm: false, farmMap: '', tbk: false, thap: false, thapAfterMode: 'NORMAL', thapNeDon: false, thapNeDonStyle: 'AUTO', thapOrbitSpeed: 'FAST', thapMainSkill: '', qht: false, qhtMua: false,
-    onlyTowerHetAction: 'FARM', onlyTowerStMax: 0, afterTowerHetAction: 'FARM', afterTowerStMax: 0 };
+    onlyTowerHetAction: 'FARM', onlyTowerStMax: 0, afterTowerHetAction: 'FARM', afterTowerStMax: 0,
+    lienDau: false, lienDauMua: 0, uyThacWhenOut: true };
 
   var A = {
     cfg: Object.assign({}, DEF, CFG0 || {}),
@@ -218,6 +219,18 @@
       var knbSyncedNow = (A.knbDomSyncedDay === vnDay()) ||
         !!(I && typeof I.knbCon === 'number' && isFinite(I.knbCon));
 
+      var twSnap = (typeof readExactTowerSnapshot === 'function') ? readExactTowerSnapshot() : null;
+      var twTodayVal = (twSnap && twSnap.today >= 0)
+        ? twSnap.today
+        : ((I && typeof I.towerToday === 'number') ? (I.towerToday | 0) : ((I && typeof I.towerCon === 'number') ? Math.max(0, 1000 - (I.towerCon | 0)) : -1));
+      var twMaxVal = (twSnap && twSnap.max > 0)
+        ? twSnap.max
+        : ((I && typeof I.towerMax === 'number' && I.towerMax > 0) ? (I.towerMax | 0) : 1000);
+      var twDoneVal = ((typeof isTowerDailyDoneForRun === 'function') ? !!isTowerDailyDoneForRun(I) : false) || !!(twSnap && twSnap.du);
+      var ldEnabled = !!A.cfg.lienDau && !A.cfg.thapNeDon;
+      var ldBuyTarget = Math.max(0, A.cfg.lienDauMua | 0);
+      var ldDoneVal = !ldEnabled || !!(A.ldState && A.ldState.done) || (dayGet('ldDone') > 0 && A.ldLastTarget === ldBuyTarget);
+
       var payload = {
         daiHongBao: dhbDone + '/1',
         hongBao: hbDone + '/3',
@@ -227,11 +240,17 @@
         actionStatus: extraStatus ? String(extraStatus) : '',
         dtDone: dtDoneNow,
         pbDone: pbDoneNow,
-        towerDone: (typeof isTowerDailyDoneForRun === 'function') ? !!isTowerDailyDoneForRun(I) : false,
+        towerDone: twDoneVal,
         inTower: (typeof isInTowerNow === 'function') ? !!isInTowerNow() : !!(I && I.tower),
-        towerFloor: (typeof readCurrentTowerFloor === 'function') ? (readCurrentTowerFloor() | 0) : -1,
-        towerToday: (I && typeof I.towerToday === 'number') ? (I.towerToday | 0) : ((I && typeof I.towerCon === 'number') ? Math.max(0, 1000 - (I.towerCon | 0)) : -1),
-        towerMax: (I && typeof I.towerMax === 'number' && I.towerMax > 0) ? (I.towerMax | 0) : 1000,
+        towerFloor: (twSnap && twSnap.absFloor > 0) ? twSnap.absFloor : ((typeof readCurrentTowerFloor === 'function') ? (readCurrentTowerFloor() | 0) : -1),
+        towerToday: twTodayVal,
+        towerMax: twMaxVal,
+        lienDauDone: ldDoneVal,
+        lienDauRem: A.ldState ? (A.ldState.con | 0) : -1,
+        lienDauBought: A.ldState ? (A.ldState.mua | 0) : 0,
+        lienDauBuyTarget: ldBuyTarget,
+        lienDauXu: A.ldState ? (A.ldState.xu | 0) : 0,
+        lienDauSummary: (ldEnabled && A.ldState && A.ldState.summary) ? A.ldState.summary : '',
         knbDone: knbDone,
         knbCap: knbCap,
         knbRem: (I && typeof I.knbCon === 'number') ? (I.knbCon | 0) : null,
@@ -640,6 +659,9 @@
       A.bossHkSwitchedSlot = '';
       A.bossHkSwitchedAt = 0;
       A.bossHkCountedSlot = '';
+      A.ldState = null;
+      A.ldLastTarget = -1;
+      A.ldBuyStopDay = '';
       try { if (typeof prevSet === 'function') prevSet(null); } catch (ePr0) {}
       if (!silent) note('đã đặt lại bộ đếm ngày');
     } catch (e) {}
@@ -3229,6 +3251,171 @@
       if (gotLogin) ds.push('điểm danh');
       if (gotLv > 0) ds.push(gotLv + ' mốc cấp');
       note('nhận quà trọn vẹn: ' + ds.join(', '));
+    }
+  }
+
+  function readKnbkNow(I) {
+    try {
+      var h5 = window.H5;
+      if (h5 && h5.st && h5.st.wallet && typeof h5.st.wallet.knbk === 'number' && isFinite(h5.st.wallet.knbk)) {
+        return Math.max(0, h5.st.wallet.knbk | 0);
+      }
+      var sObj = h5 && typeof h5.G === 'function' ? h5.G('S') : null;
+      if (sObj && typeof sObj.knbk === 'number' && isFinite(sObj.knbk)) {
+        return Math.max(0, sObj.knbk | 0);
+      }
+    } catch (eKk) {}
+    if (I && typeof I.knbk === 'number' && isFinite(I.knbk)) return Math.max(0, I.knbk | 0);
+    return null;
+  }
+
+  async function h5Rpc(cmd, arg) {
+    var h5 = window.H5;
+    if (!h5 || !h5.inGame) throw new Error('Chưa vào game');
+    if (typeof h5.call === 'function') return await h5.call(cmd, arg || {});
+    if (typeof h5.cmd === 'function') return await h5.cmd(cmd, arg || {});
+    throw new Error('Không có cầu H5.call');
+  }
+
+  async function lienDau(I) {
+    if (!A.cfg.lienDau || A.cfg.thapNeDon) return;
+    if (I && I._fallback) return;
+    var h5 = window.H5;
+    if (!h5 || !h5.inGame) return;
+    var buyGoalCfg = Math.max(0, Math.min(20, A.cfg.lienDauMua | 0));
+    var now = Date.now();
+    if (A.cool.ld_err && now < A.cool.ld_err) return;
+    if (dayGet('ldDone') > 0 && A.ldLastTarget === buyGoalCfg) {
+      if (!ready('ld_recheck_done', 600000)) return;
+    } else {
+      var gapMs = (A.ldState && (A.ldState.con | 0) > 0) ? 4500 : 25000;
+      if (!ready('ld_tick', gapMs)) return;
+    }
+
+    try {
+      var st = await h5Rpc('dt.xem', {});
+      if (!st) return;
+      if (st.mo === false) {
+        var reqLv = (st.cap | 0) || 0;
+        dayAdd('ldDone', 1);
+        A.ldLastTarget = buyGoalCfg;
+        A.ldState = {
+          mo: false,
+          cap: reqLv,
+          con: 0,
+          mua: 0,
+          muaMax: 0,
+          buyGoal: buyGoalCfg,
+          muaGia: 0,
+          xu: 0,
+          done: true,
+          fetchedAt: Date.now(),
+          summary: 'Chưa mở (cấp ' + (reqLv || '?') + ')'
+        };
+        publishLiveTelemetry();
+        return;
+      }
+
+      var me = st.me || {};
+      var con = Math.max(0, me.con | 0);
+      var mua = Math.max(0, me.mua | 0);
+      var muaMax = Math.max(0, me.muaMax | 0);
+      var muaGia = Math.max(0, me.muaGia | 0);
+      var xu = Math.max(0, me.xu | 0);
+      var pts = me.pts | 0;
+      var hang = me.hang | 0;
+      var buyGoal = Math.min(buyGoalCfg, muaMax > 0 ? muaMax : buyGoalCfg);
+      var todayKey = vnDay();
+
+      // Mua thêm lượt bằng KNB khóa nếu đã hết lượt và còn quota mua hôm nay
+      if (con <= 0 && mua < buyGoal && A.ldBuyStopDay !== todayKey) {
+        var knbkNow = readKnbkNow(I);
+        if (knbkNow !== null && muaGia > 0 && knbkNow < muaGia) {
+          A.ldBuyStopDay = todayKey;
+          note('🏆 Liên Đấu: không đủ ' + muaGia + ' KNB khóa để mua thêm lượt (còn ' + knbkNow + ')');
+        } else {
+          try {
+            var mRes = await h5Rpc('dt.mua', {});
+            if (mRes) {
+              if (typeof mRes.con === 'number') con = Math.max(0, mRes.con | 0);
+              else con += 1;
+              if (typeof mRes.mua === 'number') mua = Math.max(mua, mRes.mua | 0);
+              else mua += 1;
+            }
+            note('🏆 Liên Đấu: đã mua +1 lượt (' + mua + '/' + buyGoal + ', -' + muaGia + ' KNB khóa)');
+            await sleep(800);
+          } catch (eMua) {
+            var mMsg = String((eMua && (eMua.msg || eMua.message)) || eMua || '');
+            var mLow = noAccent(mMsg);
+            note('🏆 Liên Đấu: không mua được lượt — ' + mMsg);
+            if (mLow.indexOf('khong du') >= 0 || mLow.indexOf('du') >= 0 || mLow.indexOf('het') >= 0) {
+              A.ldBuyStopDay = todayKey;
+            } else {
+              A.cool.ld_err = Date.now() + 180000;
+            }
+          }
+        }
+      }
+
+      // Tự động khiêu chiến tối đa 3 trận mỗi nhịp (mô phỏng trực tiếp trên server, không bật replay overlay)
+      var fights = 0;
+      while (con > 0 && fights < 3 && A.cfg.on) {
+        fights++;
+        try {
+          var fRes = await h5Rpc('dt.danh', {});
+          if (fRes && fRes.me) {
+            con = Math.max(0, fRes.me.con | 0);
+            xu = Math.max(0, fRes.me.xu | 0);
+            pts = fRes.me.pts | 0;
+            hang = fRes.me.hang | 0;
+          } else {
+            con = Math.max(0, con - 1);
+          }
+          var oppName = (fRes && fRes.tran && fRes.tran.ten && fRes.tran.ten[1]) ? fRes.tran.ten[1] : 'đối thủ';
+          var daTxt = (fRes && typeof fRes.da === 'number') ? ((fRes.da >= 0 ? '+' : '') + (fRes.da | 0) + 'đ') : '';
+          var xuTxt = (fRes && typeof fRes.xu === 'number') ? ('+' + (fRes.xu | 0) + ' xu') : '';
+          note('🏆 Liên Đấu: ' + (fRes && fRes.thang === 0 ? 'Thắng' : 'Thua') + ' ' + oppName + ' (' + daTxt + (xuTxt ? ', ' + xuTxt : '') + ', còn ' + con + ' lượt)');
+          if (con > 0 && fights < 3) await sleep(1100);
+        } catch (eDanh) {
+          var dMsg = String((eDanh && (eDanh.msg || eDanh.message)) || eDanh || '');
+          note('🏆 Liên Đấu: tạm dừng khiêu chiến — ' + dMsg);
+          A.cool.ld_err = Date.now() + 180000;
+          break;
+        }
+      }
+
+      var knbkAfter = readKnbkNow(I);
+      var cantBuyMore = (buyGoal <= 0) || (mua >= buyGoal) || (A.ldBuyStopDay === todayKey) ||
+        (knbkAfter !== null && muaGia > 0 && knbkAfter < muaGia);
+      var doneNow = (con <= 0) && cantBuyMore;
+      if (doneNow) {
+        dayAdd('ldDone', 1);
+        A.ldLastTarget = buyGoalCfg;
+      } else {
+        dayClear('ldDone');
+      }
+      var sumTxt = doneNow
+        ? ('Xong' + (buyGoal > 0 ? (' · Mua ' + mua + '/' + buyGoal) : '') + ' · ' + xu + ' xu')
+        : ('Còn ' + con + ' lượt' + (buyGoal > 0 ? (' · Mua ' + mua + '/' + buyGoal) : '') + ' · ' + xu + ' xu');
+      A.ldState = {
+        mo: true,
+        con: con,
+        mua: mua,
+        muaMax: muaMax,
+        buyGoal: buyGoal,
+        muaGia: muaGia,
+        xu: xu,
+        pts: pts,
+        hang: hang,
+        done: doneNow,
+        fetchedAt: Date.now(),
+        summary: sumTxt
+      };
+      publishLiveTelemetry();
+    } catch (eLd) {
+      var lMsg = String((eLd && (eLd.msg || eLd.message)) || eLd || '');
+      if (ready('ld_err_log', 60000)) note('🏆 Liên Đấu: lỗi — ' + lMsg);
+      A.cool.ld_err = Date.now() + 180000;
     }
   }
 
@@ -8194,7 +8381,8 @@
         [qua, 'qua'],
         [troThu, 'troThu'],
         [daTau, 'daTau'],
-        [muaLb, 'muaLb']
+        [muaLb, 'muaLb'],
+        [lienDau, 'lienDau']
       ];
       for (var ai = 0; ai < apiTasks.length; ai++) {
         if (!await safeStep(apiTasks[ai][0], apiTasks[ai][1])) break;
@@ -9158,7 +9346,46 @@
     } catch (eTbkNow) {}
     return false;
   }
+  function readExactTowerSnapshot() {
+    var out = { today: -1, max: 1000, du: false, absFloor: -1, best: 0, fromServer: false };
+    try {
+      var h5 = window.H5;
+      if (h5) {
+        if (typeof h5.twNg === 'function') {
+          var ng = h5.twNg();
+          if (ng && typeof ng === 'object') {
+            out.today = Math.max(0, ng.n | 0);
+            out.max = (ng.max | 0) > 0 ? (ng.max | 0) : 1000;
+            out.du = !!ng.du || out.today >= out.max;
+            out.fromServer = true;
+          }
+        }
+        var tw = h5.st && h5.st.tw ? h5.st.tw : null;
+        if (!out.fromServer && tw && (tw.ngMax | 0) > 0) {
+          out.max = tw.ngMax | 0;
+          out.today = (tw.ngD === vnDay()) ? Math.max(0, Math.min(out.max, tw.ngN | 0)) : 0;
+          out.du = out.today >= out.max;
+          out.fromServer = true;
+        }
+        if (tw && (tw.best | 0) > 0) out.best = tw.best | 0;
+        var runF = (h5.st && h5.st.run && h5.st.run.mode === 'tw' && (h5.st.run.f | 0) > 0) ? (h5.st.run.f | 0) : 0;
+        var rF = 0;
+        try {
+          var gR = typeof h5.G === 'function' ? h5.G('R') : null;
+          if (gR && gR.tower && (gR.tower.floor | 0) > 0) rF = gR.tower.floor | 0;
+        } catch (eRf) {}
+        var twFrom = (tw && (tw.from | 0) > 0) ? (tw.from | 0) : 0;
+        if (runF > 0) out.absFloor = runF;
+        else if (rF > 0) out.absFloor = rF;
+        else if (twFrom > 0) out.absFloor = twFrom;
+      }
+    } catch (eTwSnap) {}
+    return out;
+  }
+
   function isTowerApiExhausted(I) {
+    var snap = readExactTowerSnapshot();
+    if (snap && snap.du) return true;
     if (!I || I._fallback) return false;
     if (I.thapHet === true || I.towerHet === true || I.towerDu === true) return true;
     if (typeof I.towerCon === 'number' && I.towerCon <= 0) return true;
@@ -9507,23 +9734,27 @@
 
   function readCurrentTowerFloor() {
     try {
-      if (A.st && Date.now() - A.stT < 15000) {
+      var snap = readExactTowerSnapshot();
+      if (snap && snap.absFloor > 0) return snap.absFloor;
+      var inTw = (typeof isInTowerNow === 'function') ? !!isInTowerNow() : false;
+      if (inTw && A.st && Date.now() - A.stT < 15000) {
         var sf = Number(A.st.thapFloor || A.st.floor || A.st.tang || -1);
         if (isFinite(sf) && sf > 0) return sf;
       }
-      if (A.info) {
+      if (inTw && A.info) {
         var inf = Number(A.info.thapFloor || A.info.floor || A.info.tang || -1);
         if (isFinite(inf) && inf > 0) return inf;
       }
       var stg = document.getElementById('stageLbl');
-      if (stg) {
-        var m = /(\d+)/.exec(stg.textContent || '');
+      if (inTw && stg) {
+        var stgNa = noAccent(stg.textContent || '');
+        var m = /(?:thap|tang)\D*(\d+)/.exec(stgNa);
         if (m) {
           var nf = Number(m[1]);
           if (isFinite(nf) && nf > 0) return nf;
         }
       }
-      if (O.detectedFloorFromCanvas > 0) return O.detectedFloorFromCanvas;
+      if (inTw && O.detectedFloorFromCanvas > 0) return O.detectedFloorFromCanvas;
     } catch (eFl) {}
     return -1;
   }

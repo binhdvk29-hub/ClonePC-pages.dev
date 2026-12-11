@@ -95,6 +95,13 @@ export function buildLoginAndProbeScript({ username, password, charName = '' }) 
     if (canClickCooled('fcOk', 1500)) realClick(fcOk);
   }
 
+  // 2b. Offline Uy Thac screen (#utBack "Vao lai game")
+  var utBack = document.getElementById('utBack');
+  if (isVis(utBack) && !utBack.disabled) {
+    if (canClickCooled('utBack', 3000)) realClick(utBack);
+    return { phase: 'LOGGING_IN', action: 'Rời Ủy Thác vào lại game (#utBack)' };
+  }
+
   // 3. NetGate / server reconnect retry buttons (#ngRetry, #sfRe)
   var retryBtn = pickVis(['ngRetry', 'sfRe']);
   if (retryBtn && !retryBtn.disabled) {
@@ -223,7 +230,7 @@ export function buildLoginAndProbeScript({ username, password, charName = '' }) 
     return { phase: 'LOGGING_IN', action: 'Đang kết nối vào máy chủ...' };
   }
 
-  var anyAuthBlocking = !!pickVis(['ngU', 'ngP', 'ngStart', 'ngIn', 'csel', 'csGo', 'sfRe', 'ngRetry', 'ssHere', 'netGate', 'ngGate']);
+  var anyAuthBlocking = !!pickVis(['ngU', 'ngP', 'ngStart', 'ngIn', 'csel', 'csGo', 'sfRe', 'ngRetry', 'ssHere', 'netGate', 'ngGate', 'utBack']);
   var hasHudEl = !!(
     isVis(document.getElementById('hud')) ||
     isVis(document.getElementById('ktcBtn')) ||
@@ -237,6 +244,10 @@ export function buildLoginAndProbeScript({ username, password, charName = '' }) 
   var inGameHud = !anyAuthBlocking && document.readyState === 'complete' && hasHudEl;
 
   if (inGameHud) {
+    if (mdOpenTxt && (mdOpenTxt.indexOf('ủy thác') >= 0 || mdOpenTxt.indexOf('rời mạng') >= 0) && !mdEl.querySelector('#utBack')) {
+      var utClose = document.getElementById('mClose') || findBtnByText(/^đóng$|^nhận$|^xác nhận$/i, mdEl);
+      if (utClose && canClickCooled('utModalClose', 2000)) realClick(utClose);
+    }
     if (isVis(netBtn)) {
       var netTxt = norm(netBtn.textContent || '');
       if (netTxt.indexOf('chưa đăng nhập') >= 0 || netTxt === 'đăng nhập' || netTxt.indexOf('offline') >= 0) {
@@ -361,10 +372,36 @@ export function buildLoginAndProbeScript({ username, password, charName = '' }) 
 /**
  * Cleanly logs out the online session before rotating to the next IP shift.
  */
-export function buildCleanLogoutScript() {
+export function buildCleanLogoutScript({ enableUyThac = false } = {}) {
   return `(async function () {
   function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
   function click(el) { if (el) { el.click(); return true; } return false; }
+
+  var wantUyThac = ${enableUyThac ? 'true' : 'false'};
+  if (wantUyThac) {
+    try {
+      var h5 = window.H5;
+      var callFn = h5 && (typeof h5.cmd === 'function' ? h5.cmd : (typeof h5.call === 'function' ? h5.call : null));
+      if (h5 && h5.inGame && callFn) {
+        if (h5.st && h5.st.run && h5.st.run.mode) {
+          try { await callFn.call(h5, 'mode.leave', {}); await sleep(500); } catch (eLv) {}
+        }
+        var dayLeft = (h5.st && h5.st.ut && typeof h5.st.ut.dayLeftSecs === 'number') ? h5.st.ut.dayLeftSecs : null;
+        if (dayLeft === null || dayLeft >= 60) {
+          var utRes = await callFn.call(h5, 'uythac.start', {});
+          await sleep(300);
+          try {
+            var netObj = h5.G ? h5.G('NET') : null;
+            if (netObj && netObj.sb && netObj.sb.auth) {
+              netObj.loggingOut = true;
+              await netObj.sb.auth.signOut();
+            }
+          } catch (eSo) {}
+          return { loggedOut: true, uyThac: true, dayLeftSecs: (utRes && typeof utRes.dayLeftSecs === 'number') ? utRes.dayLeftSecs : 0 };
+        }
+      }
+    } catch (eUt) {}
+  }
 
   var netBtn = document.getElementById('u20mail') || document.getElementById('netBtn');
   if (netBtn) {

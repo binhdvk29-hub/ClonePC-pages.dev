@@ -75,11 +75,16 @@ function renderAll() {
 
   const qSum = state.queueSummary || {};
   const bossInfo = qSum.bossHk || {};
+  const towerEvalTxt = (qSum.towerTotalCount > 0)
+    ? (qSum.towerEvalReady
+      ? ` • 🏁 Đã xếp hạng tốc Tháp`
+      : ` • 📊 Đang đo tốc Tháp (đánh giá sau ~${qSum.towerEvalHoursLeft ?? 24}h)`)
+    : '';
   const phaseSub = qSum.phase === 'DAILY'
-    ? `Pha 1 HĐ ngày: <b>${qSum.dailyDoneCount ?? qSum.farmDoneCount ?? 0}/${qSum.dailyTotalCount ?? qSum.totalEnabled}</b>`
+    ? `Pha 1 HĐ ngày: <b>${qSum.dailyDoneCount ?? qSum.farmDoneCount ?? 0}/${qSum.dailyTotalCount ?? qSum.totalEnabled}</b>${towerEvalTxt}`
     : (qSum.phase === 'TOWER'
-      ? `Pha 2 🗼 Tháp: <b>${qSum.towerDoneCount || 0}/${qSum.towerTotalCount || 0}</b>${qSum.topTowerFpm > 0 ? ` • Top ${qSum.topTowerFpm}t/p` : ''}`
-      : `Xong ngày: <b>${qSum.farmDoneCount || 0}/${qSum.totalEnabled}</b>`);
+      ? `Pha 2 🗼 Tháp: <b>${qSum.towerDoneCount || 0}/${qSum.towerTotalCount || 0}</b>${qSum.topTowerFpm > 0 ? ` • Top ${qSum.topTowerFpm}t/p` : ''}${towerEvalTxt}`
+      : `Xong ngày: <b>${qSum.farmDoneCount || 0}/${qSum.totalEnabled}</b>${towerEvalTxt}`);
   const queueSub = qSum.totalEnabled
     ? `${phaseSub} (${qSum.schedulerMode === 'FIXED_SHIFT' ? 'Xoay ca' : 'Cuốn chiếu'})`
     : (state.schedulerRunning ? '🟢 Hệ thống đang chạy' : '⚪ Chế độ chờ');
@@ -159,6 +164,7 @@ function renderAll() {
     const pbTxt = typeof tel.pbDone === 'boolean' ? ` | PB: ${tel.pbDone ? 'Xong' : 'Chưa'}` : '';
     const knbTxt = tel.knbSummary ? ` | KNB: ${esc(tel.knbSummary)}` : '';
     const dhbTxt = tel.daiHongBao ? ` | ĐHB: ${esc(tel.daiHongBao)}` : '';
+    const ldTxt = (acc.autoConfig?.lienDau && tel.lienDauSummary) ? ` | LD: ${esc(tel.lienDauSummary)}` : '';
     const hkTxt = tel.bossHoangKim ? ` | HK: ${esc(tel.bossHoangKim)}` : '';
     const waitList = Array.isArray(rt.waitingFor) ? rt.waitingFor : [];
     const waitTxt = rt.status === 'RUNNING' && waitList.length > 0
@@ -167,17 +173,25 @@ function renderAll() {
     const keepBadge = acc.keepRunningAfterDaily && isDoneToday && rt.status === 'RUNNING'
       ? `<span class="badge b-main" style="margin-right:4px">📌 Đang giữ chạy</span>`
       : '';
+    const uyThacBadge = (!isOnline && acc.dailyProgress?.lastUyThacAt > 0 && (Date.now() - acc.dailyProgress.lastUyThacAt) < 12 * 3600_000)
+      ? `<span class="badge b-clone" style="margin-right:4px" title="Đang bật Ủy thác rời mạng tự động">🌙 Ủy thác</span>`
+      : '';
     const wantsTower = Boolean(acc.autoConfig?.thapNeDon || (acc.autoConfig?.afterDailyEnabled && acc.autoConfig?.thap && !acc.autoConfig?.afterDailyFarm));
     const isTowerDone = Boolean(vnDate && acc.dailyProgress?.towerDoneDate === vnDate);
     const liveFpm = (typeof rt.towerLiveFpm === 'number' && rt.towerLiveFpm >= 0) ? rt.towerLiveFpm : Number(acc.dailyProgress?.towerSpeedFpm || 0);
-    const floorNum = (typeof rt.towerLatestFloor === 'number' && rt.towerLatestFloor > 0) ? rt.towerLatestFloor : Number(acc.dailyProgress?.towerFloorToday || 0);
+    const floorNum = (typeof rt.towerLatestFloor === 'number' && rt.towerLatestFloor >= 0) ? rt.towerLatestFloor : Number(acc.dailyProgress?.towerFloorToday || 0);
+    const absFloor = (typeof rt.towerAbsFloor === 'number' && rt.towerAbsFloor > 0) ? rt.towerAbsFloor : Number(acc.dailyProgress?.towerAbsFloor || 0);
     const towerBadge = isTowerDone
-      ? `<span class="badge b-run" style="margin-right:4px">🏆 Xong Tháp 1000</span>`
-      : ((liveFpm > 0 || (rt.status === 'RUNNING' && floorNum > 0))
-        ? `<span class="badge b-info" style="margin-right:4px">🗼 ${floorNum || '?'}/1000${liveFpm > 0 ? ` ⚡${liveFpm}t/p` : ''}</span>`
+      ? `<span class="badge b-run" style="margin-right:4px">🏆 Xong Tháp 1000${absFloor > 0 ? ` (T.${absFloor})` : ''}</span>`
+      : ((liveFpm > 0 || (rt.status === 'RUNNING' && floorNum >= 0 && wantsTower) || floorNum > 0)
+        ? `<span class="badge b-info" style="margin-right:4px">🗼 ${floorNum}/1000${absFloor > 0 ? ` (T.${absFloor})` : ''}${liveFpm > 0 ? ` ⚡${liveFpm}t/p` : ''}</span>`
         : (isDoneToday && wantsTower ? `<span class="badge b-clone" style="margin-right:4px">🗼 Chờ Pha 2 Tháp</span>` : ''));
+    const spEv = acc.towerSpeedEval;
+    const speedRankBadge = spEv && spEv.label
+      ? `<span class="badge ${spEv.tier === 'FAST' ? 'b-run' : (spEv.tier === 'SLOW' ? 'b-err' : (spEv.tier === 'MEDIUM' ? 'b-info' : 'b-clone'))}" style="margin-right:4px" title="Xếp hạng tốc độ leo tháp (${spEv.rank}/${spEv.totalRanked})">${esc(spEv.label)}</span>`
+      : '';
     const doneTag = isDoneToday ? `<span class="badge b-run" style="margin-right:4px">✅ Xong ngày</span>` : '';
-    const progress = [doneTag + towerBadge + keepBadge + (rt.actionStatus || rt.phase || ''), dtTxt + pbTxt + knbTxt + dhbTxt + hkTxt, waitTxt].filter(Boolean).join('<br>');
+    const progress = [doneTag + towerBadge + speedRankBadge + uyThacBadge + keepBadge + (rt.actionStatus || rt.phase || ''), dtTxt + pbTxt + knbTxt + dhbTxt + ldTxt + hkTxt, waitTxt].filter(Boolean).join('<br>');
     const targetPrefix = acc.role === 'MAIN' ? 'Dồn đi' : 'Về';
 
     return `
@@ -258,6 +272,7 @@ function openAccountDialog({ kind, account = null }) {
     thap: false, thapNeDon: false, thapAfterMode: 'NORMAL', thapNeDonStyle: 'AUTO', thapOrbitSpeed: 'FAST',
     onlyTowerHetAction: 'FARM', onlyTowerStMax: 0, afterTowerHetAction: 'FARM', afterTowerStMax: 0,
     qua: true, khan: true, ttl: true, tt2: true, theGiaoDich: false, knbMua: 0,
+    lienDau: false, lienDauMua: 0, uyThacWhenOut: true,
     doiNguyenLieu: []
   };
   const afterActionVal = !ac.afterDailyEnabled ? 'OFF' : ((ac.thap && !ac.afterDailyFarm) ? 'TOWER' : 'FARM');
@@ -316,12 +331,14 @@ function openAccountDialog({ kind, account = null }) {
       <label class="chk"><input type="checkbox" id="aSt" ${ac.st ? 'checked' : ''} /> Boss Sát Thủ</label>
       <label class="chk"><input type="checkbox" id="aPb" ${ac.pb ? 'checked' : ''} /> Phó Bản</label>
       <label class="chk"><input type="checkbox" id="aTbk" ${ac.tbk ? 'checked' : ''} /> Thủ Bảo Khố</label>
+      <label class="chk"><input type="checkbox" id="aLienDau" ${ac.lienDau ? 'checked' : ''} /> 🏆 Liên Đấu</label>
       <label class="chk"><input type="checkbox" id="aThapOnly" ${ac.thapNeDon ? 'checked' : ''} /> 🗼 Chỉ Leo Tháp</label>
       <label class="chk"><input type="checkbox" id="aQua" ${ac.qua ? 'checked' : ''} /> Nhận Quà</label>
       <label class="chk"><input type="checkbox" id="aKhan" ${ac.khan ? 'checked' : ''} /> Khẩn / Phúc Lợi</label>
       <label class="chk"><input type="checkbox" id="aTtl" ${ac.ttl ? 'checked' : ''} /> Tiên Thảo Lộ</label>
       <label class="chk"><input type="checkbox" id="aTt2" ${ac.tt2 ? 'checked' : ''} /> Tiên Thảo Lộ ĐB</label>
       <label class="chk"><input type="checkbox" id="aGd" ${ac.theGiaoDich ? 'checked' : ''} /> Mua Thẻ Giao Dịch</label>
+      <label class="chk"><input type="checkbox" id="aUyThacOut" ${ac.uyThacWhenOut !== false ? 'checked' : ''} /> 🌙 Tự Ủy thác (Treo máy offline) khi out</label>
     </div>
     <div class="grid-2">
       <div class="field"><label>Sau khi xong hết hoạt động ngày</label>
@@ -365,6 +382,7 @@ function openAccountDialog({ kind, account = null }) {
       </div>
       <div class="field"><label>Số LB Sát Thủ dùng tối đa/ngày (0 = không giới hạn)</label><input type="number" id="aStMax" min="0" value="${ac.stUseMax || 0}" /></div>
       <div class="field"><label>Mua KNB mỗi ngày</label><input type="number" id="aKnbMua" min="0" max="1000" value="${ac.knbMua || 0}" /></div>
+      <div class="field"><label>Mua lượt Liên Đấu/ngày (KNB khóa, 0 = không mua)</label><input type="number" id="aLienDauMua" min="0" max="20" value="${ac.lienDauMua || 0}" /></div>
     </div>
     <div class="muted" id="aTowerHint" style="margin-top:4px"></div>
 
@@ -520,6 +538,9 @@ function collectAutoAndTransferForm() {
     ttl: document.getElementById('aTtl').checked,
     tt2: document.getElementById('aTt2').checked,
     theGiaoDich: document.getElementById('aGd').checked,
+    lienDau: Boolean(document.getElementById('aLienDau')?.checked),
+    lienDauMua: Math.max(0, Math.min(20, Math.floor(Number(document.getElementById('aLienDauMua')?.value || 0)))),
+    uyThacWhenOut: document.getElementById('aUyThacOut') ? document.getElementById('aUyThacOut').checked : true,
     knbMua: Number(document.getElementById('aKnbMua').value || 0),
     afterDailyEnabled: afterAction !== 'OFF',
     afterDailyFarm: afterAction === 'FARM',

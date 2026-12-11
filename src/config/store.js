@@ -46,7 +46,10 @@ export function defaultAutoConfig(role = 'CLONE') {
     onlyTowerHetAction: 'FARM',
     onlyTowerStMax: 0,
     afterTowerHetAction: 'FARM',
-    afterTowerStMax: 0
+    afterTowerStMax: 0,
+    lienDau: false,
+    lienDauMua: 0,
+    uyThacWhenOut: true
   };
 }
 
@@ -82,7 +85,10 @@ export function compactFarmPreset() {
     bangLbdt: false,
     bangPd: false,
     onlyTowerHetAction: 'FARM',
-    afterTowerHetAction: 'FARM'
+    afterTowerHetAction: 'FARM',
+    lienDau: false,
+    lienDauMua: 0,
+    uyThacWhenOut: true
   };
 }
 
@@ -256,6 +262,9 @@ export function normalizeAccount(raw = {}, existing = null) {
   const baseTransfer = existing?.transferConfig || defaultTransferConfig();
   const mergedAuto = { ...baseAuto, ...(raw.autoConfig || {}) };
   mergedAuto.doiNguyenLieu = normalizeDoiNguyenLieu(mergedAuto.doiNguyenLieu);
+  mergedAuto.lienDau = Boolean(mergedAuto.lienDau);
+  mergedAuto.lienDauMua = Math.max(0, Math.min(20, Math.floor(Number(mergedAuto.lienDauMua) || 0)));
+  mergedAuto.uyThacWhenOut = mergedAuto.uyThacWhenOut !== false;
   return {
     id: String(raw.id || existing?.id || crypto.randomUUID()),
     username: String(raw.username ?? existing?.username ?? '').trim(),
@@ -286,7 +295,11 @@ export function normalizeAccount(raw = {}, existing = null) {
       towerDoneDate: String(raw.dailyProgress?.towerDoneDate ?? existing?.dailyProgress?.towerDoneDate ?? ''),
       towerSpeedFpm: Math.max(0, Number(raw.dailyProgress?.towerSpeedFpm ?? existing?.dailyProgress?.towerSpeedFpm ?? 0) || 0),
       towerSpeedDate: String(raw.dailyProgress?.towerSpeedDate ?? existing?.dailyProgress?.towerSpeedDate ?? ''),
-      towerFloorToday: Math.max(0, Number(raw.dailyProgress?.towerFloorToday ?? existing?.dailyProgress?.towerFloorToday ?? 0) || 0),
+      towerFirstMeasureAt: Math.max(0, Number(raw.dailyProgress?.towerFirstMeasureAt ?? existing?.dailyProgress?.towerFirstMeasureAt ?? 0) || 0),
+      towerSpeedSamples: Math.max(0, Math.floor(Number(raw.dailyProgress?.towerSpeedSamples ?? existing?.dailyProgress?.towerSpeedSamples ?? 0) || 0)),
+      towerFloorToday: Math.max(0, Math.min(1000, Math.floor(Number(raw.dailyProgress?.towerFloorToday ?? existing?.dailyProgress?.towerFloorToday ?? 0) || 0))),
+      towerAbsFloor: Math.max(0, Math.floor(Number(raw.dailyProgress?.towerAbsFloor ?? existing?.dailyProgress?.towerAbsFloor ?? 0) || 0)),
+      lastUyThacAt: Math.max(0, Number(raw.dailyProgress?.lastUyThacAt ?? existing?.dailyProgress?.lastUyThacAt ?? 0) || 0),
       bossHkSlotsDone: Array.isArray(raw.dailyProgress?.bossHkSlotsDone)
         ? raw.dailyProgress.bossHkSlotsDone.map(String)
         : (Array.isArray(existing?.dailyProgress?.bossHkSlotsDone) ? [...existing.dailyProgress.bossHkSlotsDone] : []),
@@ -707,6 +720,9 @@ export class ConfigStore {
         if (autoConfig.doiNguyenLieu !== undefined) {
           merged.doiNguyenLieu = normalizeDoiNguyenLieu(merged.doiNguyenLieu);
         }
+        merged.lienDau = Boolean(merged.lienDau);
+        merged.lienDauMua = Math.max(0, Math.min(20, Math.floor(Number(merged.lienDauMua) || 0)));
+        merged.uyThacWhenOut = merged.uyThacWhenOut !== false;
         acc.autoConfig = merged;
       }
       if (transferConfig && typeof transferConfig === 'object' && (!applyAll || acc.role === 'CLONE')) {
@@ -765,18 +781,33 @@ export class ConfigStore {
     return count;
   }
 
+  _ensureDailyProgress(acc) {
+    if (!acc.dailyProgress || typeof acc.dailyProgress !== 'object') {
+      acc.dailyProgress = {
+        farmDoneDate: '',
+        towerDoneDate: '',
+        towerSpeedFpm: 0,
+        towerSpeedDate: '',
+        towerFirstMeasureAt: 0,
+        towerSpeedSamples: 0,
+        towerFloorToday: 0,
+        towerAbsFloor: 0,
+        lastUyThacAt: 0,
+        bossHkSlotsDone: [],
+        bossHkKillsDate: '',
+        bossHkKillsToday: 0
+      };
+    }
+    return acc.dailyProgress;
+  }
+
   markAccountFarmDone(accId, vnDate) {
     const acc = this.getAccount(accId);
     if (!acc) return false;
-    if (!acc.dailyProgress || typeof acc.dailyProgress !== 'object') {
-      acc.dailyProgress = {
-        farmDoneDate: '', towerDoneDate: '', towerSpeedFpm: 0, towerSpeedDate: '', towerFloorToday: 0,
-        bossHkSlotsDone: [], bossHkKillsDate: '', bossHkKillsToday: 0
-      };
-    }
+    const dp = this._ensureDailyProgress(acc);
     const d = String(vnDate || '');
-    if (acc.dailyProgress.farmDoneDate === d) return true;
-    acc.dailyProgress.farmDoneDate = d;
+    if (dp.farmDoneDate === d) return true;
+    dp.farmDoneDate = d;
     this.save();
     return true;
   }
@@ -784,54 +815,69 @@ export class ConfigStore {
   markAccountTowerDone(accId, vnDate) {
     const acc = this.getAccount(accId);
     if (!acc) return false;
-    if (!acc.dailyProgress || typeof acc.dailyProgress !== 'object') {
-      acc.dailyProgress = {
-        farmDoneDate: '', towerDoneDate: '', towerSpeedFpm: 0, towerSpeedDate: '', towerFloorToday: 0,
-        bossHkSlotsDone: [], bossHkKillsDate: '', bossHkKillsToday: 0
-      };
-    }
+    const dp = this._ensureDailyProgress(acc);
     const d = String(vnDate || '');
     let changed = false;
-    if (acc.dailyProgress.towerDoneDate !== d) {
-      acc.dailyProgress.towerDoneDate = d;
+    if (dp.towerDoneDate !== d) {
+      dp.towerDoneDate = d;
       changed = true;
     }
-    if (acc.autoConfig?.thapNeDon && acc.dailyProgress.farmDoneDate !== d) {
-      acc.dailyProgress.farmDoneDate = d;
+    if (acc.autoConfig?.thapNeDon && dp.farmDoneDate !== d) {
+      dp.farmDoneDate = d;
       changed = true;
     }
     if (changed) this.save();
     return true;
   }
 
-  updateAccountTowerMetrics(accId, { speedFpm = null, speedDate = '', floorToday = null } = {}) {
+  markAccountUyThac(accId, ts = Date.now()) {
     const acc = this.getAccount(accId);
     if (!acc) return false;
-    if (!acc.dailyProgress || typeof acc.dailyProgress !== 'object') {
-      acc.dailyProgress = {
-        farmDoneDate: '', towerDoneDate: '', towerSpeedFpm: 0, towerSpeedDate: '', towerFloorToday: 0,
-        bossHkSlotsDone: [], bossHkKillsDate: '', bossHkKillsToday: 0
-      };
-    }
+    const dp = this._ensureDailyProgress(acc);
+    dp.lastUyThacAt = Math.max(0, Math.floor(Number(ts) || Date.now()));
+    this.save();
+    return true;
+  }
+
+  updateAccountTowerMetrics(accId, { speedFpm = null, speedDate = '', floorToday = null, absFloor = null, nowMs = Date.now() } = {}) {
+    const acc = this.getAccount(accId);
+    if (!acc) return false;
+    const dp = this._ensureDailyProgress(acc);
     let changed = false;
     if (typeof speedFpm === 'number' && Number.isFinite(speedFpm) && speedFpm >= 0) {
-      const prev = Number(acc.dailyProgress.towerSpeedFpm || 0);
-      const smoothed = prev > 0
-        ? Math.round((0.6 * speedFpm + 0.4 * prev) * 100) / 100
-        : Math.round(speedFpm * 100) / 100;
-      if (acc.dailyProgress.towerSpeedFpm !== smoothed) {
-        acc.dailyProgress.towerSpeedFpm = smoothed;
+      const clean = Math.min(120, Math.round(speedFpm * 100) / 100);
+      const prev = Number(dp.towerSpeedFpm || 0);
+      if (clean > 0) {
+        if (!dp.towerFirstMeasureAt) {
+          dp.towerFirstMeasureAt = nowMs;
+          changed = true;
+        }
+        dp.towerSpeedSamples = (Number(dp.towerSpeedSamples) || 0) + 1;
         changed = true;
+        const smoothed = prev > 0
+          ? Math.round((0.65 * prev + 0.35 * clean) * 100) / 100
+          : clean;
+        if (dp.towerSpeedFpm !== smoothed) {
+          dp.towerSpeedFpm = smoothed;
+          changed = true;
+        }
       }
-      if (speedDate && acc.dailyProgress.towerSpeedDate !== String(speedDate)) {
-        acc.dailyProgress.towerSpeedDate = String(speedDate);
+      if (speedDate && dp.towerSpeedDate !== String(speedDate)) {
+        dp.towerSpeedDate = String(speedDate);
         changed = true;
       }
     }
     if (typeof floorToday === 'number' && Number.isFinite(floorToday) && floorToday >= 0) {
-      const nextFloor = Math.max(Number(acc.dailyProgress.towerFloorToday || 0), Math.floor(floorToday));
-      if (nextFloor !== acc.dailyProgress.towerFloorToday) {
-        acc.dailyProgress.towerFloorToday = nextFloor;
+      const nextFloor = Math.min(1000, Math.floor(floorToday));
+      if (nextFloor !== dp.towerFloorToday) {
+        dp.towerFloorToday = nextFloor;
+        changed = true;
+      }
+    }
+    if (typeof absFloor === 'number' && Number.isFinite(absFloor) && absFloor > 0) {
+      const nextAbs = Math.floor(absFloor);
+      if (nextAbs !== dp.towerAbsFloor) {
+        dp.towerAbsFloor = nextAbs;
         changed = true;
       }
     }
@@ -872,12 +918,21 @@ export class ConfigStore {
     for (const acc of this.data.accounts) {
       if (accId && acc.id !== accId) continue;
       const keepSpeedFpm = Math.max(0, Number(acc.dailyProgress?.towerSpeedFpm || 0) || 0);
+      const keepSpeedDate = String(acc.dailyProgress?.towerSpeedDate || '');
+      const keepFirstMeasureAt = Math.max(0, Number(acc.dailyProgress?.towerFirstMeasureAt || 0) || 0);
+      const keepSamples = Math.max(0, Math.floor(Number(acc.dailyProgress?.towerSpeedSamples || 0) || 0));
+      const keepAbsFloor = Math.max(0, Math.floor(Number(acc.dailyProgress?.towerAbsFloor || 0) || 0));
+      const keepUyThacAt = Math.max(0, Number(acc.dailyProgress?.lastUyThacAt || 0) || 0);
       acc.dailyProgress = {
         farmDoneDate: '',
         towerDoneDate: '',
         towerSpeedFpm: keepSpeedFpm,
-        towerSpeedDate: '',
+        towerSpeedDate: keepSpeedDate,
+        towerFirstMeasureAt: keepFirstMeasureAt,
+        towerSpeedSamples: keepSamples,
         towerFloorToday: 0,
+        towerAbsFloor: keepAbsFloor,
+        lastUyThacAt: keepUyThacAt,
         bossHkSlotsDone: [],
         bossHkKillsDate: '',
         bossHkKillsToday: 0
