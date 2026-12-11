@@ -226,7 +226,7 @@
       var twMaxVal = (twSnap && twSnap.max > 0)
         ? twSnap.max
         : ((I && typeof I.towerMax === 'number' && I.towerMax > 0) ? (I.towerMax | 0) : 1000);
-      var twDoneVal = ((typeof isTowerDailyDoneForRun === 'function') ? !!isTowerDailyDoneForRun(I) : false) || !!(twSnap && twSnap.du);
+      var twDoneVal = (typeof isTowerDailyDoneNow === 'function') ? !!isTowerDailyDoneNow(I) : !!(twSnap && twSnap.du);
       var ldEnabled = !!A.cfg.lienDau && !A.cfg.thapNeDon;
       var ldBuyTarget = Math.max(0, A.cfg.lienDauMua | 0);
       var ldDoneVal = !ldEnabled || !!(A.ldState && A.ldState.done) || (dayGet('ldDone') > 0 && A.ldLastTarget === ldBuyTarget);
@@ -241,6 +241,7 @@
         dtDone: dtDoneNow,
         pbDone: pbDoneNow,
         towerDone: twDoneVal,
+        towerServerConfirmed: !!(twSnap && twSnap.fromServer),
         inTower: (typeof isInTowerNow === 'function') ? !!isInTowerNow() : !!(I && I.tower),
         towerFloor: (twSnap && twSnap.absFloor > 0) ? twSnap.absFloor : ((typeof readCurrentTowerFloor === 'function') ? (readCurrentTowerFloor() | 0) : -1),
         towerToday: twTodayVal,
@@ -7836,7 +7837,8 @@
     var tbkCon = tbkEnabled && !tbkXong() && !(A.cool.tbk_skip_err && now < A.cool.tbk_skip_err);
     var dailyDone = !dtCon && !stCon && !pldCon && !pbCon && !tbkCon;
     var towerDone = isTowerDailyDoneForRun(I);
-    if (!towerDone && !inTowerRightNow && !I.dead && !A.koWaitingRecovery && detectTower1000InLiveUi()) {
+    var twSnapLive = readExactTowerSnapshot();
+    if (!towerDone && !inTowerRightNow && !I.dead && !A.koWaitingRecovery && !(twSnapLive && twSnapLive.fromServer) && detectTower1000InLiveUi()) {
       dayAdd('thap1000Done', 1);
       towerDone = true;
       note('Thong bao game: Da dat gioi han 1000 tang thap hom nay -> chuyen hoat dong sau Thap');
@@ -8039,7 +8041,8 @@
         ensureGameAutoOn(false);
         logTowerCombatProfileOnce();
       } else {
-        if (detectTower1000InLiveUi()) {
+        var twSnapMode = readExactTowerSnapshot();
+        if (!(twSnapMode && twSnapMode.fromServer) && detectTower1000InLiveUi()) {
           dayAdd('thap1000Done', 1);
           A.towerRejectCount = 0;
           A.towerTryAt = 0;
@@ -9441,6 +9444,15 @@
   }
 
   function isTowerDailyDoneNow(I) {
+    var snap = readExactTowerSnapshot();
+    if (snap && snap.fromServer) {
+      if (snap.du) {
+        dayAdd('thap1000Done', 1);
+        return true;
+      }
+      if (dayGet('thap1000Done') > 0) dayClear('thap1000Done');
+      return false;
+    }
     if (dayGet('thap1000Done') > 0) return true;
     if (isTowerApiExhausted(I)) {
       dayAdd('thap1000Done', 1);
@@ -9485,15 +9497,19 @@
   function isTower1000LimitText(rawTxt) {
     var na = noAccent(rawTxt || '').replace(/\s+/g, ' ').trim();
     if (!na) return false;
-    if (/\b1[.,]?000\s*\/\s*1[.,]?000\b/.test(na) && (na.indexOf('tang') >= 0 || na.indexOf('thap') >= 0)) return true;
-    if (/\b(1000|1[.,]000)\s*tang\b/.test(na) &&
-        (na.indexOf('du ') >= 0 || na.indexOf('dat ') >= 0 || na.indexOf('het') >= 0 ||
-         na.indexOf('gioi han') >= 0 || na.indexOf('toi da') >= 0 || na.indexOf('khong the') >= 0 ||
-         na.indexOf('ngay mai') >= 0 || na.indexOf('hom nay') >= 0)) {
-      return true;
+    if (/\bcon\s+[1-9]\d*\s*tang\b/.test(na)) return false;
+    var ratioM = /(\d+)\s*\/\s*(\d+)\s*tang\b/.exec(na);
+    if (ratioM) {
+      var curT = parseInt(ratioM[1], 10);
+      var maxT = parseInt(ratioM[2], 10);
+      if (isFinite(curT) && isFinite(maxT) && maxT >= 100) {
+        return curT >= maxT;
+      }
     }
+    if (na.indexOf('hom nay da du tang') >= 0 || na.indexOf('da du, 0 gio leo tiep') >= 0) return true;
+    if (na.indexOf('da du 1000 tang') >= 0 || na.indexOf('da dat gioi han 1000 tang') >= 0) return true;
     if ((na.indexOf('thap') >= 0 || na.indexOf('leo thap') >= 0) &&
-        (na.indexOf('het luot hom nay') >= 0 || na.indexOf('het tang hom nay') >= 0 || na.indexOf('da dat gioi han') >= 0)) {
+        (na.indexOf('het luot hom nay') >= 0 || na.indexOf('het tang hom nay') >= 0)) {
       return true;
     }
     return false;
@@ -9501,6 +9517,8 @@
 
   function detectTower1000InLiveUi() {
     try {
+      var snapLive = readExactTowerSnapshot();
+      if (snapLive && snapLive.fromServer) return !!snapLive.du;
       var directNodes = document.querySelectorAll('.card.modec, #toast, #stageLbl');
       for (var di = 0; di < directNodes.length; di++) {
         var el = directNodes[di];
@@ -9517,6 +9535,14 @@
   }
 
   async function probeTowerInQuestTab() {
+    var snapSrv = readExactTowerSnapshot();
+    if (snapSrv && snapSrv.fromServer) {
+      return {
+        checked: true,
+        exhausted: !!snapSrv.du,
+        summary: snapSrv.today + '/' + snapSrv.max + ' tang (server)'
+      };
+    }
     var failOut = { checked: false, exhausted: false, summary: '' };
     if (!await ensureHiddenModalReady()) return failOut;
 
@@ -9533,7 +9559,7 @@
     };
     var findTowerActBtn = function (root) {
       if (!root) return null;
-      var direct = root.querySelector('#actTabs [data-a="tower"], [data-act="tower"], [data-a="tower"]');
+      var direct = root.querySelector('[data-qt="thap"], #actTabs [data-a="thap"], [data-act="thap"], [data-a="thap"]');
       if (direct && isShown(direct)) return direct;
       var els = root.querySelectorAll('button, [role="tab"], [role="button"], .tab, .qtab, li, a');
       for (var i = 0; i < Math.min(els.length, 240); i++) {
@@ -9596,14 +9622,14 @@
       }
 
       var rawTxt = noAccent(root.textContent || '').replace(/\s+/g, ' ').trim();
-      var gTower = root.querySelector('#gTower');
-      var hasLimText = isTower1000LimitText(rawTxt);
-      var btnDis = !!(gTower && gTower.disabled && (rawTxt.indexOf('thap') >= 0 || hasLimText));
-      if (hasLimText || btnDis) {
-        return { checked: true, exhausted: true, summary: hasLimText ? '1000 tang/ngay' : 'nut Vao Thap bi khoa' };
-      }
-      if (gTower && !gTower.disabled) {
+      var gThapVao = root.querySelector('#gThapVao');
+      var gThapRa = root.querySelector('#gThapRa');
+      if ((gThapVao && !gThapVao.disabled) || gThapRa) {
         return { checked: true, exhausted: false, summary: 'con luot leo thap' };
+      }
+      var hasLimText = isTower1000LimitText(rawTxt);
+      if (hasLimText) {
+        return { checked: true, exhausted: true, summary: '1000 tang/ngay' };
       }
       return failOut;
     } finally {

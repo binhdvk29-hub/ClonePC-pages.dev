@@ -628,6 +628,7 @@ export class Coordinator extends EventEmitter {
     }
     rt.towerTrackDate = vnDate;
 
+    const serverConfirmed = tel.towerServerConfirmed === true;
     const towerMax = (typeof tel.towerMax === 'number' && Number.isFinite(tel.towerMax) && tel.towerMax > 0)
       ? Math.floor(tel.towerMax)
       : 1000;
@@ -641,7 +642,20 @@ export class Coordinator extends EventEmitter {
       rt.towerAbsFloor = rawAbs;
     }
 
-    if (tel.towerDone === true || (rawToday >= 0 && rawToday >= towerMax)) {
+    const acc = this.store.getAccount(accountId);
+    // Tự chữa cờ sai đã lưu trước đó nếu server xác nhận hôm nay chưa đủ tầng
+    if (serverConfirmed && rawToday >= 0 && rawToday < towerMax) {
+      if (acc?.dailyProgress?.towerDoneDate === vnDate || (acc?.dailyProgress?.towerFloorToday || 0) >= towerMax) {
+        this.store.clearAccountTowerDone(accountId, { floorToday: rawToday, absFloor: rawAbs > 0 ? rawAbs : null });
+        this._log(accountId, `🔧 [${acc.username}] Đồng bộ lại bộ đếm Tháp từ server: ${rawToday}/${towerMax} tầng (gỡ trạng thái xong ảo)!`, 'warn');
+      }
+    }
+
+    const isTrulyDone = serverConfirmed
+      ? (rawToday >= towerMax)
+      : (tel.towerDone === true || (rawToday >= 0 && rawToday >= towerMax));
+
+    if (isTrulyDone) {
       rt.towerLatestFloor = towerMax;
       this.store.updateAccountTowerMetrics(accountId, {
         floorToday: towerMax,
@@ -654,6 +668,15 @@ export class Coordinator extends EventEmitter {
 
     if (rawToday >= 0) {
       rt.towerLatestFloor = rawToday;
+      if (!tel.inTower && acc && acc.dailyProgress?.towerFloorToday !== rawToday &&
+          (!rt.lastTowerMetricPersistAt || (now - rt.lastTowerMetricPersistAt) >= 30_000)) {
+        rt.lastTowerMetricPersistAt = now;
+        this.store.updateAccountTowerMetrics(accountId, {
+          floorToday: rawToday,
+          absFloor: rawAbs > 0 ? rawAbs : null,
+          nowMs: now
+        });
+      }
     }
 
     if (!tel.inTower || rawToday < 0) return;

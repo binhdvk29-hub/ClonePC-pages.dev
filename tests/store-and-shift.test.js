@@ -628,6 +628,12 @@ test('Rolling Phase 2 Tower + 24h Speed Evaluation + Lien Dau daily gate work co
     store.markAccountTowerDone(tAcc.id, vnDate);
     assert.equal(store.getAccount(tAcc.id).dailyProgress.towerDoneDate, vnDate);
     assert.equal(store.getAccount(tAcc.id).dailyProgress.farmDoneDate, vnDate);
+    store.clearAccountTowerDone(tAcc.id, { floorToday: 0 });
+    assert.equal(store.getAccount(tAcc.id).dailyProgress.towerDoneDate, '');
+    assert.equal(store.getAccount(tAcc.id).dailyProgress.farmDoneDate, '');
+    assert.equal(store.getAccount(tAcc.id).dailyProgress.towerFloorToday, 0);
+    store.markAccountTowerDone(tAcc.id, vnDate);
+    assert.equal(store.getAccount(tAcc.id).dailyProgress.towerDoneDate, vnDate);
     store.markAccountUyThac(tAcc.id, now + 120_000);
     assert.equal(store.getAccount(tAcc.id).dailyProgress.lastUyThacAt, now + 120_000);
     store.resetDailyProgress(tAcc.id);

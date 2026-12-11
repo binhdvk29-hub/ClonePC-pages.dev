@@ -61,6 +61,10 @@ test('All generated browser injection scripts parse with zero syntax errors and 
   assert.equal(auto.includes('isDhbTuiKey'), true);
   assert.equal(auto.includes('useAll: true, maxUses: 100'), true);
   assert.equal(auto.includes('readExactTowerSnapshot'), true);
+  assert.equal(auto.includes('towerServerConfirmed'), true);
+  assert.equal(auto.includes("dayClear('thap1000Done')"), true);
+  assert.equal(auto.includes('gThapVao'), true);
+  assert.equal(auto.includes('[data-qt="thap"]'), true);
   assert.equal(auto.includes('dt.xem'), true);
   assert.equal(auto.includes('dt.mua'), true);
   assert.equal(auto.includes('dt.danh'), true);
@@ -836,6 +840,62 @@ test('createAppUpdater falls back to GitHub branch commit zipball when no releas
     assert.equal(st.githubSource, 'branch');
     assert.equal(st.githubTargetId, 'gh-abcdef1');
     assert.equal(st.githubNotes, 'fix: update autopilot');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Tower 1000 detection ignores static UI description and self-heals false towerDoneDate from server', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'clone-pc-tw-heal-'));
+  try {
+    const autoSrc = buildAutoPilotInjectScript({ tabIndex: 0, autoConfig: defaultAutoConfig('MAIN'), immediate: true });
+    const noAccStart = autoSrc.indexOf('var norm = function');
+    const noAccEnd = autoSrc.indexOf('\n  var DEF =', noAccStart);
+    const limStart = autoSrc.indexOf('function isTower1000LimitText(');
+    const limEnd = autoSrc.indexOf('\n  function detectTower1000InLiveUi(', limStart);
+    assert.equal(noAccStart > 0 && noAccEnd > noAccStart && limStart > 0 && limEnd > limStart, true);
+
+    const checkFn = vm.runInNewContext(
+      `${autoSrc.slice(noAccStart, noAccEnd)}\n${autoSrc.slice(limStart, limEnd)}\nisTower1000LimitText;`
+    );
+    const staticZeroUi = 'Vào Thông Thiên Tháp leo tiếp đúng tầng đang dừng. Mỗi ngày leo tối đa 1000 tầng. Kỷ lục: tầng 31002 Hôm nay: 0 / 1000 tầng · còn 1000 tầng Vào tháp (tầng 31003)';
+    assert.equal(checkFn(staticZeroUi), false);
+    assert.equal(checkFn('Hôm nay: 250 / 1000 tầng · còn 750 tầng'), false);
+    assert.equal(checkFn('Hôm nay: 1000 / 1000 tầng · đã đủ, 0 giờ leo tiếp'), true);
+    assert.equal(checkFn('Thông báo: Đã đạt giới hạn 1000 tầng hôm nay'), true);
+
+    const store = new ConfigStore(dir);
+    store.load();
+    const acc = store.upsertAccount({
+      username: 'Lolololo',
+      password: '123',
+      role: 'MAIN',
+      autoConfig: { ...defaultAutoConfig('MAIN'), afterDailyEnabled: true, afterDailyFarm: false, thap: true }
+    });
+    const vnDate = new Date(Date.now() + 7 * 3600_000).toISOString().slice(0, 10);
+    store.updateAccountTowerMetrics(acc.id, { floorToday: 1000 });
+    store.markAccountTowerDone(acc.id, vnDate);
+    assert.equal(store.getAccount(acc.id).dailyProgress.towerDoneDate, vnDate);
+
+    const coord = new Coordinator(store);
+    const rt = coord._getRuntime(acc.id);
+    // Spurious non-server soft_limit telemetry must not overwrite once server confirms 0/1000
+    coord._updateTowerSpeedTracker(acc.id, rt, {
+      towerServerConfirmed: true,
+      towerToday: 0,
+      towerMax: 1000,
+      towerFloor: 31003,
+      towerDone: false,
+      inTower: false
+    });
+
+    const healed = store.getAccount(acc.id);
+    assert.equal(healed.dailyProgress.towerDoneDate, '');
+    assert.equal(healed.dailyProgress.towerFloorToday, 0);
+    assert.equal(healed.dailyProgress.towerAbsFloor, 31003);
+    assert.equal(rt.towerLatestFloor, 0);
+    assert.equal(rt.towerAbsFloor, 31003);
+    await coord.stopAll();
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

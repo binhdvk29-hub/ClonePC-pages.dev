@@ -834,6 +834,37 @@ export class ConfigStore {
     return true;
   }
 
+  clearAccountTowerDone(accId, { floorToday = null, absFloor = null } = {}) {
+    const acc = this.getAccount(accId);
+    if (!acc) return false;
+    const dp = this._ensureDailyProgress(acc);
+    let changed = false;
+    if (dp.towerDoneDate) {
+      dp.towerDoneDate = '';
+      changed = true;
+    }
+    if (acc.autoConfig?.thapNeDon && dp.farmDoneDate) {
+      dp.farmDoneDate = '';
+      changed = true;
+    }
+    if (typeof floorToday === 'number' && Number.isFinite(floorToday) && floorToday >= 0) {
+      const nextFloor = Math.min(1000, Math.floor(floorToday));
+      if (dp.towerFloorToday !== nextFloor) {
+        dp.towerFloorToday = nextFloor;
+        changed = true;
+      }
+    }
+    if (typeof absFloor === 'number' && Number.isFinite(absFloor) && absFloor > 0) {
+      const nextAbs = Math.floor(absFloor);
+      if (dp.towerAbsFloor !== nextAbs) {
+        dp.towerAbsFloor = nextAbs;
+        changed = true;
+      }
+    }
+    if (changed) this.save();
+    return changed;
+  }
+
   markAccountUyThac(accId, ts = Date.now()) {
     const acc = this.getAccount(accId);
     if (!acc) return false;
