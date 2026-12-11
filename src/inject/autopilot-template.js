@@ -220,6 +220,7 @@
         actionStatus: extraStatus ? String(extraStatus) : '',
         dtDone: dtDoneNow,
         pbDone: pbDoneNow,
+        towerDone: (typeof isTowerDailyDoneForRun === 'function') ? !!isTowerDailyDoneForRun(I) : false,
         knbDone: knbDone,
         knbCap: knbCap,
         knbRem: (I && typeof I.knbCon === 'number') ? (I.knbCon | 0) : null,

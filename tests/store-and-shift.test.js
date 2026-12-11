@@ -336,6 +336,56 @@ test('evaluateAccountFarmDone handles settle delay, DHB bag, insufficient gold, 
   });
   assert.equal(resLowLevel.done, true);
 
+  // Chỉ Leo Tháp (thapNeDon: true) + Né quái (ORBIT) waits solely for towerDone
+  const accOnlyTower = {
+    id: 't1',
+    autoConfig: { ...compactFarmPreset(), thapNeDon: true, thapAfterMode: 'ORBIT', thapNeDonStyle: 'RANGED' },
+    dailyProgress: { farmDoneDate: '' }
+  };
+  const resOnlyTowerWait = evaluateAccountFarmDone({
+    account: accOnlyTower,
+    runtime: { status: 'RUNNING', autoInstalled: true, startedAt: now - 70_000, telemetry: { dtDone: false, pbDone: false, towerDone: false } },
+    settings,
+    vnDate,
+    nowMs: now
+  });
+  assert.equal(resOnlyTowerWait.done, false);
+  assert.deepEqual(resOnlyTowerWait.waitingFor, ['Leo Tháp']);
+
+  const resOnlyTowerDone = evaluateAccountFarmDone({
+    account: accOnlyTower,
+    runtime: { status: 'RUNNING', autoInstalled: true, startedAt: now - 70_000, telemetry: { dtDone: false, pbDone: false, towerDone: true } },
+    settings,
+    vnDate,
+    nowMs: now
+  });
+  assert.equal(resOnlyTowerDone.done, true);
+
+  // Xong hoạt động → Leo Tháp (afterDailyEnabled: true, thap: true, afterDailyFarm: false) waits for Leo Tháp after daily tasks finish
+  const accAfterTower = {
+    id: 't2',
+    autoConfig: { ...compactFarmPreset(), afterDailyEnabled: true, afterDailyFarm: false, thap: true, thapAfterMode: 'ORBIT' },
+    dailyProgress: { farmDoneDate: '' }
+  };
+  const resAfterTowerWait = evaluateAccountFarmDone({
+    account: accAfterTower,
+    runtime: { status: 'RUNNING', autoInstalled: true, startedAt: now - 70_000, telemetry: { dtDone: true, pbDone: true, knbDone: 1000, dhbDone: 1, dhbInBag: 0, towerDone: false } },
+    settings,
+    vnDate,
+    nowMs: now
+  });
+  assert.equal(resAfterTowerWait.done, false);
+  assert.deepEqual(resAfterTowerWait.waitingFor, ['Leo Tháp']);
+
+  const resAfterTowerDone = evaluateAccountFarmDone({
+    account: accAfterTower,
+    runtime: { status: 'RUNNING', autoInstalled: true, startedAt: now - 70_000, telemetry: { dtDone: true, pbDone: true, knbDone: 1000, dhbDone: 1, dhbInBag: 0, towerDone: true } },
+    settings,
+    vnDate,
+    nowMs: now
+  });
+  assert.equal(resAfterTowerDone.done, true);
+
   // Timeout override after 120m
   const resTimeout = evaluateAccountFarmDone({
     account,

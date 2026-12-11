@@ -212,10 +212,15 @@ function openAccountDialog({ kind, account = null }) {
   const ac = account?.autoConfig || {
     on: true, dt: true, ldtMua: true, pd: true, st: true, stUseMax: 0, pb: true, tbk: true,
     afterDailyEnabled: !isPreset || true, afterDailyFarm: true, farmMap: 'Mạc Bắc Thảo Nguyên',
-    thap: false, onlyTowerHetAction: 'FARM', onlyTowerStMax: 0, afterTowerHetAction: 'FARM', afterTowerStMax: 0,
+    thap: false, thapNeDon: false, thapAfterMode: 'NORMAL', thapNeDonStyle: 'AUTO',
+    onlyTowerHetAction: 'FARM', onlyTowerStMax: 0, afterTowerHetAction: 'FARM', afterTowerStMax: 0,
     qua: true, khan: true, ttl: true, tt2: true, theGiaoDich: false, knbMua: 0,
     doiNguyenLieu: []
   };
+  const afterActionVal = !ac.afterDailyEnabled ? 'OFF' : ((ac.thap && !ac.afterDailyFarm) ? 'TOWER' : 'FARM');
+  const towerModeVal = String(ac.thapAfterMode || 'NORMAL').toUpperCase() === 'ORBIT' ? 'ORBIT' : 'NORMAL';
+  const rawStyle = String(ac.thapNeDonStyle || 'AUTO').toUpperCase();
+  const towerStyleVal = ['AUTO', 'RANGED', 'MELEE'].includes(rawStyle) ? rawStyle : 'AUTO';
   const dnlList = Array.isArray(ac.doiNguyenLieu) ? ac.doiNguyenLieu : [];
   const normDnl = (s) => String(s || '')
     .trim()
@@ -266,20 +271,32 @@ function openAccountDialog({ kind, account = null }) {
       <label class="chk"><input type="checkbox" id="aSt" ${ac.st ? 'checked' : ''} /> Boss Sát Thủ</label>
       <label class="chk"><input type="checkbox" id="aPb" ${ac.pb ? 'checked' : ''} /> Phó Bản</label>
       <label class="chk"><input type="checkbox" id="aTbk" ${ac.tbk ? 'checked' : ''} /> Thủ Bảo Khố</label>
-      <label class="chk"><input type="checkbox" id="aThap" ${ac.thap ? 'checked' : ''} /> Chỉ Leo Tháp</label>
+      <label class="chk"><input type="checkbox" id="aThapOnly" ${ac.thapNeDon ? 'checked' : ''} /> 🗼 Chỉ Leo Tháp</label>
       <label class="chk"><input type="checkbox" id="aQua" ${ac.qua ? 'checked' : ''} /> Nhận Quà</label>
       <label class="chk"><input type="checkbox" id="aKhan" ${ac.khan ? 'checked' : ''} /> Khẩn / Phúc Lợi</label>
       <label class="chk"><input type="checkbox" id="aTtl" ${ac.ttl ? 'checked' : ''} /> Tiên Thảo Lộ</label>
       <label class="chk"><input type="checkbox" id="aTt2" ${ac.tt2 ? 'checked' : ''} /> Tiên Thảo Lộ ĐB</label>
       <label class="chk"><input type="checkbox" id="aGd" ${ac.theGiaoDich ? 'checked' : ''} /> Mua Thẻ Giao Dịch</label>
-      <label class="chk"><input type="checkbox" id="aAfter" ${ac.afterDailyEnabled ? 'checked' : ''} /> Xong ngày → Luyện công / Tháp</label>
     </div>
     <div class="grid-2">
-      <div class="field"><label>Số LB Sát Thủ dùng tối đa/ngày (0 = không giới hạn)</label><input type="number" id="aStMax" min="0" value="${ac.stUseMax || 0}" /></div>
-      <div class="field"><label>Map Luyện công (130+)</label>
-        <select id="aFarmMap">
-          <option value="Mạc Bắc Thảo Nguyên" ${ac.farmMap === 'Mạc Bắc Thảo Nguyên' ? 'selected' : ''}>Mạc Bắc Thảo Nguyên</option>
-          <option value="Vi sơn đảo" ${ac.farmMap === 'Vi sơn đảo' ? 'selected' : ''}>Vi sơn đảo</option>
+      <div class="field"><label>Sau khi xong hết hoạt động ngày</label>
+        <select id="aAfterAction">
+          <option value="FARM" ${afterActionVal === 'FARM' ? 'selected' : ''}>Luyện công (chọn map)</option>
+          <option value="TOWER" ${afterActionVal === 'TOWER' ? 'selected' : ''}>🗼 Leo Tháp</option>
+          <option value="OFF" ${afterActionVal === 'OFF' ? 'selected' : ''}>Tắt (dừng / nhường slot)</option>
+        </select>
+      </div>
+      <div class="field"><label>Kiểu đánh Leo Tháp (Chỉ Leo Tháp &amp; Xong HĐ → Leo Tháp)</label>
+        <select id="aThapMode">
+          <option value="NORMAL" ${towerModeVal === 'NORMAL' ? 'selected' : ''}>⚔️ Đánh bình thường</option>
+          <option value="ORBIT" ${towerModeVal === 'ORBIT' ? 'selected' : ''}>🌀 Né quái (Chạy vòng tròn)</option>
+        </select>
+      </div>
+      <div class="field"><label>Tầm đánh khi Né quái (Chạy vòng tròn)</label>
+        <select id="aThapStyle">
+          <option value="AUTO" ${towerStyleVal === 'AUTO' ? 'selected' : ''}>Tự nhận diện theo chiêu / phái</option>
+          <option value="RANGED" ${towerStyleVal === 'RANGED' ? 'selected' : ''}>Đánh xa (chạy vòng rộng)</option>
+          <option value="MELEE" ${towerStyleVal === 'MELEE' ? 'selected' : ''}>Đánh gần (chạy vòng sát)</option>
         </select>
       </div>
       <div class="field"><label>Hết 1000 tầng Tháp → Làm gì</label>
@@ -288,8 +305,16 @@ function openAccountDialog({ kind, account = null }) {
           <option value="SAT_THU" ${ac.onlyTowerHetAction === 'SAT_THU' ? 'selected' : ''}>Đánh Boss ST → Luyện công</option>
         </select>
       </div>
+      <div class="field"><label>Map Luyện công (130+)</label>
+        <select id="aFarmMap">
+          <option value="Mạc Bắc Thảo Nguyên" ${ac.farmMap === 'Mạc Bắc Thảo Nguyên' ? 'selected' : ''}>Mạc Bắc Thảo Nguyên</option>
+          <option value="Vi sơn đảo" ${ac.farmMap === 'Vi sơn đảo' ? 'selected' : ''}>Vi sơn đảo</option>
+        </select>
+      </div>
+      <div class="field"><label>Số LB Sát Thủ dùng tối đa/ngày (0 = không giới hạn)</label><input type="number" id="aStMax" min="0" value="${ac.stUseMax || 0}" /></div>
       <div class="field"><label>Mua KNB mỗi ngày</label><input type="number" id="aKnbMua" min="0" max="1000" value="${ac.knbMua || 0}" /></div>
     </div>
+    <div class="muted" id="aTowerHint" style="margin-top:4px"></div>
 
     <hr class="sep" />
     <h4 style="margin:0 0 6px 0;">Đổi Nguyên Liệu Thừa (Tab Sự Kiện — Ưu tiên Đại Hồng Bao trước)</h4>
@@ -356,6 +381,34 @@ function openAccountDialog({ kind, account = null }) {
   document.getElementById('aDnlAllOthers')?.addEventListener('change', updateDnlHint);
   document.getElementById('aDnlCustom')?.addEventListener('input', updateDnlHint);
   updateDnlHint();
+
+  const syncTowerUi = () => {
+    const onlyEl = document.getElementById('aThapOnly');
+    const afterEl = document.getElementById('aAfterAction');
+    const modeEl = document.getElementById('aThapMode');
+    const styleEl = document.getElementById('aThapStyle');
+    const hintEl = document.getElementById('aTowerHint');
+    const onlyOn = Boolean(onlyEl?.checked);
+    const isOrbit = modeEl?.value === 'ORBIT';
+    const usingTower = onlyOn || afterEl?.value === 'TOWER';
+    if (afterEl) afterEl.disabled = onlyOn;
+    if (modeEl) modeEl.disabled = !usingTower;
+    if (styleEl) styleEl.disabled = !usingTower || !isOrbit;
+    if (hintEl) {
+      if (onlyOn) {
+        hintEl.textContent = `🗼 Đang chọn Chỉ Leo Tháp (${isOrbit ? 'Né quái — Chạy vòng tròn' : 'Đánh bình thường'}) → bỏ qua các hoạt động ngày khác để vào thẳng Tháp.`;
+      } else if (afterEl?.value === 'TOWER') {
+        hintEl.textContent = `🗼 Sau khi xong hết hoạt động ngày sẽ tự chuyển sang Leo Tháp (${isOrbit ? 'Né quái — Chạy vòng tròn' : 'Đánh bình thường'}).`;
+      } else {
+        hintEl.textContent = 'Đang tắt Leo Tháp (chỉ chạy hoạt động ngày đã chọn).';
+      }
+    }
+  };
+  document.getElementById('aThapOnly')?.addEventListener('change', syncTowerUi);
+  document.getElementById('aAfterAction')?.addEventListener('change', syncTowerUi);
+  document.getElementById('aThapMode')?.addEventListener('change', syncTowerUi);
+  document.getElementById('aThapStyle')?.addEventListener('change', syncTowerUi);
+  syncTowerUi();
 }
 
 function collectAutoAndTransferForm() {
@@ -386,6 +439,11 @@ function collectAutoAndTransferForm() {
     doiNguyenLieu.push('__ALL_OTHERS__');
   }
 
+  const onlyTower = document.getElementById('aThapOnly').checked;
+  const afterAction = document.getElementById('aAfterAction').value;
+  const thapAfterMode = document.getElementById('aThapMode').value === 'ORBIT' ? 'ORBIT' : 'NORMAL';
+  const thapNeDonStyle = document.getElementById('aThapStyle').value || 'AUTO';
+
   const autoConfig = {
     on: document.getElementById('aOn').checked,
     dt: document.getElementById('aDt').checked,
@@ -395,15 +453,18 @@ function collectAutoAndTransferForm() {
     stUseMax: Number(document.getElementById('aStMax').value || 0),
     pb: document.getElementById('aPb').checked,
     tbk: document.getElementById('aTbk').checked,
-    thap: document.getElementById('aThap').checked,
+    thap: afterAction === 'TOWER',
+    thapNeDon: onlyTower,
+    thapAfterMode,
+    thapNeDonStyle,
     qua: document.getElementById('aQua').checked,
     khan: document.getElementById('aKhan').checked,
     ttl: document.getElementById('aTtl').checked,
     tt2: document.getElementById('aTt2').checked,
     theGiaoDich: document.getElementById('aGd').checked,
     knbMua: Number(document.getElementById('aKnbMua').value || 0),
-    afterDailyEnabled: document.getElementById('aAfter').checked,
-    afterDailyFarm: document.getElementById('aAfter').checked,
+    afterDailyEnabled: afterAction !== 'OFF',
+    afterDailyFarm: afterAction === 'FARM',
     farmMap: document.getElementById('aFarmMap').value,
     onlyTowerHetAction: document.getElementById('aThapHet').value,
     afterTowerHetAction: document.getElementById('aThapHet').value,

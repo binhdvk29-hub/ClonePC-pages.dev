@@ -242,11 +242,15 @@ export function evaluateAccountFarmDone({ account, runtime, settings, vnDate, no
   }
 
   const ac = account.autoConfig || {};
+  const onlyTower = Boolean(ac.thapNeDon);
+  const afterTower = !onlyTower && Boolean(ac.afterDailyEnabled && ac.thap && !ac.afterDailyFarm);
+  const needsTower = onlyTower || afterTower;
+
   const levelVal = typeof tel.level === 'number' && Number.isFinite(tel.level) ? tel.level : 0;
   const lowLevel = levelVal > 0 && levelVal < 20;
 
-  const dtOk = ac.dt === false || lowLevel || tel.dtDone === true || String(tel.daTauQuest || '').includes('(Xong)');
-  const pbOk = ac.pb === false || tel.pbDone === true;
+  const dtOk = onlyTower || ac.dt === false || lowLevel || tel.dtDone === true || String(tel.daTauQuest || '').includes('(Xong)');
+  const pbOk = onlyTower || ac.pb === false || tel.pbDone === true;
 
   const knbCap = Math.min(1000, Math.max(0, Number(ac.knbMua) || 0));
   const hasAffordableField = typeof tel.knbAffordable === 'number' && Number.isFinite(tel.knbAffordable);
@@ -255,6 +259,7 @@ export function evaluateAccountFarmDone({ account, runtime, settings, vnDate, no
     ? (tel.knbAffordable <= 0 && settledForAffordable)
     : (typeof tel.goldNow === 'number' && tel.goldNow < 10000);
   const knbOk =
+    onlyTower ||
     knbCap === 0 ||
     lowLevel ||
     tel.knbFlagDone === true ||
@@ -263,6 +268,7 @@ export function evaluateAccountFarmDone({ account, runtime, settings, vnDate, no
     cantAffordSynced;
 
   const needsDhb =
+    !onlyTower &&
     Array.isArray(ac.doiNguyenLieu) &&
     ac.doiNguyenLieu.some((x) => normNoAccent(x).includes('dai hong bao'));
   const dhbExchangedOk =
@@ -272,7 +278,8 @@ export function evaluateAccountFarmDone({ account, runtime, settings, vnDate, no
     tel.dhbUnavailable === true ||
     String(tel.daiHongBao || '').startsWith('1/');
 
-  const dhbOpenedOk = ac.dungDaiHongBao === false || Number(tel.dhbInBag || 0) === 0;
+  const dhbOpenedOk = onlyTower || ac.dungDaiHongBao === false || Number(tel.dhbInBag || 0) === 0;
+  const towerOk = !needsTower || tel.towerDone === true;
 
   const waitingFor = [];
   if (!dtOk) waitingFor.push('DT');
@@ -280,14 +287,15 @@ export function evaluateAccountFarmDone({ account, runtime, settings, vnDate, no
   if (!knbOk) waitingFor.push('KNB');
   if (!dhbExchangedOk) waitingFor.push('ĐHB');
   if (!dhbOpenedOk) waitingFor.push('Mở ĐHB');
+  if (!towerOk) waitingFor.push('Leo Tháp');
 
   if (waitingFor.length === 0) {
-    return { done: true, reason: 'COMPLETE', checks: { dtOk, pbOk, knbOk, dhbExchangedOk, dhbOpenedOk }, waitingFor };
+    return { done: true, reason: 'COMPLETE', checks: { dtOk, pbOk, knbOk, dhbExchangedOk, dhbOpenedOk, towerOk }, waitingFor };
   }
   return {
     done: false,
     reason: 'IN_PROGRESS',
-    checks: { dtOk, pbOk, knbOk, dhbExchangedOk, dhbOpenedOk },
+    checks: { dtOk, pbOk, knbOk, dhbExchangedOk, dhbOpenedOk, towerOk },
     waitingFor
   };
 }
