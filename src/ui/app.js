@@ -75,9 +75,11 @@ function renderAll() {
   const queueSub = qSum.totalEnabled
     ? `Xong ngày: <b>${qSum.farmDoneCount || 0}/${qSum.totalEnabled}</b> (${qSum.schedulerMode === 'FIXED_SHIFT' ? 'Xoay ca' : 'Cuốn chiếu'})`
     : (state.schedulerRunning ? '🟢 Hệ thống đang chạy' : '⚪ Chế độ chờ');
-  const bossSub = bossInfo.active
-    ? `👹 Đang đánh Boss <b>${esc(bossInfo.label)}</b> (${bossInfo.doneCount || 0}/${bossInfo.totalEnabled || 0} xong • ${bossInfo.effectiveMode === 'ALL_GROUPS_BURST' ? 'Đa Proxy' : 'Tiếp sức'})`
-    : (bossInfo.nextLabel ? `👹 Boss HK kế tiếp: ${esc(bossInfo.nextLabel)} (còn ${bossInfo.minutesUntilNext ?? '?'}p)` : `Giới hạn: ${state.settings?.maxConcurrentTabs ? `${state.settings.maxConcurrentTabs} tab` : 'Theo nhóm IP ≤ 8/IP'}`);
+  const avgSecText = bossInfo.avgKillSec > 0 ? ` • TB ${bossInfo.avgKillSec}s/acc` : '';
+  const todayKillText = bossInfo.totalKillsToday > 0 ? ` • Hạ hôm nay: <b>${bossInfo.totalKillsToday}</b> lượt${avgSecText}` : '';
+  const bossSub = (bossInfo.active && !bossInfo.completedEarly)
+    ? `👹 Boss HK <b>${esc(bossInfo.label)}</b> (${bossInfo.doneCount || 0}/${bossInfo.totalEnabled || 0} xong • còn ${bossInfo.minutesRemaining ?? '?'}p${avgSecText} • Luyện công tổ đội)`
+    : (bossInfo.nextLabel ? `👹 Boss HK kế: ${esc(bossInfo.nextLabel)} (còn ${bossInfo.minutesUntilNext ?? '?'}p)${todayKillText}` : `Giới hạn: ${state.settings?.maxConcurrentTabs ? `${state.settings.maxConcurrentTabs} tab` : 'Theo nhóm IP ≤ 8/IP'}`);
 
   document.getElementById('statsGrid').innerHTML = `
     <div class="card">
@@ -749,16 +751,64 @@ document.getElementById('btnUpdateApp').onclick = async () => {
   }
 };
 
-// Bulk import
+// Bulk import & export
 document.getElementById('btnBulkImport').onclick = () => {
   document.getElementById('bulkProxy').innerHTML = (state.proxyGroups || [])
     .map((g) => `<option value="${esc(g.id)}">${esc(g.name)}</option>`).join('');
   document.getElementById('dlgBulk').showModal();
 };
+document.getElementById('btnBulkPickFile').onclick = () => {
+  const inp = document.getElementById('bulkFileInput');
+  if (inp) {
+    inp.value = '';
+    inp.click();
+  }
+};
+document.getElementById('bulkFileInput').onchange = async (ev) => {
+  const file = ev.target?.files?.[0];
+  if (!file) return;
+  try {
+    const content = await file.text();
+    document.getElementById('bulkText').value = content;
+  } catch (err) {
+    alert(`Không đọc được file: ${err.message}`);
+  }
+};
+document.getElementById('btnBulkLoadCurrent').onclick = async () => {
+  try {
+    const res = await api('/api/accounts/export');
+    document.getElementById('bulkText').value = res.text || '';
+  } catch (err) {
+    alert(err.message);
+  }
+};
+document.getElementById('btnBulkExportFile').onclick = async () => {
+  try {
+    const res = await api('/api/accounts/export');
+    const filename = res.filename || 'volam-accounts.txt';
+    const content = res.text || '';
+    if (window.__androidNativeUi?.exportAccountsFile && window.__androidNativeUi.exportAccountsFile(filename, content)) {
+      return;
+    }
+    const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(() => {
+      try { document.body.removeChild(a); URL.revokeObjectURL(url); } catch {}
+    }, 500);
+  } catch (err) {
+    alert(err.message);
+  }
+};
 document.getElementById('btnRunBulk').onclick = async () => {
   try {
     const res = await api('/api/accounts/bulk', 'POST', {
       text: document.getElementById('bulkText').value,
+      updateExisting: Boolean(document.getElementById('bulkUpdateExisting')?.checked),
       defaults: {
         role: document.getElementById('bulkRole').value,
         proxyGroupId: document.getElementById('bulkProxy').value
@@ -766,7 +816,10 @@ document.getElementById('btnRunBulk').onclick = async () => {
     });
     document.getElementById('bulkText').value = '';
     document.getElementById('dlgBulk').close();
-    alert(`Đã nhập ${res.addedCount} tài khoản.${res.skipped.length ? ' Bỏ qua trùng: ' + res.skipped.join(', ') : ''}`);
+    const parts = [`Đã thêm ${res.addedCount || 0} tài khoản`];
+    if (res.updatedCount) parts.push(`cập nhật ${res.updatedCount}`);
+    if (res.skipped?.length) parts.push(`bỏ qua trùng: ${res.skipped.join(', ')}`);
+    alert(parts.join(' · ') + '.');
   } catch (err) {
     alert(err.message);
   }
@@ -846,7 +899,7 @@ document.getElementById('btnSettings').onclick = () => {
   document.getElementById('setMaxAccMin').value = s.maxMinutesPerAccount || 120;
   document.getElementById('setBossHkMode').value = ['AUTO', 'RELAY_WAVE', 'ALL_GROUPS_BURST'].includes(s.bossHkMode) ? s.bossHkMode : 'AUTO';
   document.getElementById('setBossHkPrep').value = s.bossHkPrepMinutes ?? 3;
-  document.getElementById('setBossHkMaxFight').value = s.bossHkMaxFightMinutes ?? 7;
+  document.getElementById('setBossHkMaxFight').value = s.bossHkMaxFightMinutes ?? 0;
   document.getElementById('setBossHkBurstTabs').value = s.bossHkBurstMaxTabs ?? 16;
   document.getElementById('setHeadless').checked = s.headless !== false;
   document.getElementById('setPreferShell').checked = s.preferHeadlessShell !== false;
@@ -897,7 +950,7 @@ document.getElementById('btnSaveSettings').onclick = async () => {
       maxMinutesPerAccount: Number(document.getElementById('setMaxAccMin').value || 120),
       bossHkMode: document.getElementById('setBossHkMode').value,
       bossHkPrepMinutes: Number(document.getElementById('setBossHkPrep').value || 3),
-      bossHkMaxFightMinutes: Number(document.getElementById('setBossHkMaxFight').value || 7),
+      bossHkMaxFightMinutes: document.getElementById('setBossHkMaxFight').value === '' ? 0 : Number(document.getElementById('setBossHkMaxFight').value),
       bossHkBurstMaxTabs: Number(document.getElementById('setBossHkBurstTabs').value || 16),
       headless: document.getElementById('setHeadless').checked,
       preferHeadlessShell: document.getElementById('setPreferShell').checked,

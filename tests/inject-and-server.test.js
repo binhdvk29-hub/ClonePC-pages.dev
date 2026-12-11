@@ -51,6 +51,8 @@ test('All generated browser injection scripts parse with zero syntax errors and 
   assert.equal(auto.includes(SCRIPT_VER), true);
   assert.equal(auto.includes('thapOrbitSpeed'), true);
   assert.equal(auto.includes('getOrbitPollMs'), true);
+  assert.equal(auto.includes('BOSS_HK_SLOTS_MIN[i] + 30'), true);
+  assert.equal(auto.includes('__vlmBossHkWatchTimer'), true);
   assert.equal(auto.includes('discoverAllExchangeNames'), true);
   assert.equal(auto.includes('__ALL_OTHERS__'), true);
   assert.equal(auto.includes('suDungDaiHongBao'), true);
@@ -198,6 +200,27 @@ test('Dashboard HTTP server serves UI, state API, proxy CRUD, account CRUD, and 
     assert.equal(store.getAccount(cloneDto.id).username, 'clone1');
     assert.equal(store.getAccount(cloneDto.id).password, 'secret1');
     assert.equal(store.getAccount(cloneDto.id).charName, 'CloneFarm01');
+
+    // Cross-platform Export & Bulk Update endpoints
+    const expRes = await fetch(`${base}/api/accounts/export`);
+    assert.equal(expRes.status, 200);
+    const expJson = await expRes.json();
+    assert.equal(expJson.ok, true);
+    assert.match(expJson.text, /clone1\|secret1\|CLONE\|px1\|CloneFarm01\|1/);
+
+    const bulkUpdRes = await fetch(`${base}/api/accounts/bulk`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        text: 'clone1|secretUpdated|CLONE|px1|CloneFarm02|0',
+        updateExisting: true
+      })
+    });
+    assert.equal(bulkUpdRes.status, 200);
+    const bulkUpdJson = await bulkUpdRes.json();
+    assert.equal(bulkUpdJson.updatedCount, 1);
+    assert.equal(store.getAccount(cloneDto.id).password, 'secretUpdated');
+    assert.equal(store.getAccount(cloneDto.id).keepRunningAfterDaily, false);
 
     // Health endpoint
     const healthRes = await fetch(`${base}/api/health`);

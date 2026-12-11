@@ -18,6 +18,7 @@
     if (window.__vlmOrbitTimer) { clearTimeout(window.__vlmOrbitTimer); clearInterval(window.__vlmOrbitTimer); window.__vlmOrbitTimer = 0; }
     if (window.__vlmAutoBtnTimer) { clearInterval(window.__vlmAutoBtnTimer); window.__vlmAutoBtnTimer = 0; }
     if (window.__vlmIdleUiTimer) { clearInterval(window.__vlmIdleUiTimer); window.__vlmIdleUiTimer = 0; }
+    if (window.__vlmBossHkWatchTimer) { clearInterval(window.__vlmBossHkWatchTimer); window.__vlmBossHkWatchTimer = 0; }
     if (window.__vlmOrbitRelease) window.__vlmOrbitRelease();
   } catch (e0) {}
 
@@ -730,14 +731,14 @@
   };
 
   // 4 mốc Boss Hoàng Kim theo giờ Việt Nam (GMT+7): 12:00, 15:30, 19:30, 22:00
-  // Cửa sổ ưu tiên: trước 1 phút đến sau 20 phút (ví dụ 11:59 -> 12:20)
+  // Cửa sổ ưu tiên: trước 1 phút đến sau 30 phút (ví dụ 11:59 -> 12:30, boss tồn tại 30 phút/acc)
   var BOSS_HK_SLOTS_MIN = [12 * 60, 15 * 60 + 30, 19 * 60 + 30, 22 * 60];
   function getActiveBossHkSlot() {
     var v = new Date(Date.now() + 7 * 3600e3);
     var curMin = v.getUTCHours() * 60 + v.getUTCMinutes();
     for (var i = 0; i < BOSS_HK_SLOTS_MIN.length; i++) {
       var start = BOSS_HK_SLOTS_MIN[i] - 1;
-      var end = BOSS_HK_SLOTS_MIN[i] + 20;
+      var end = BOSS_HK_SLOTS_MIN[i] + 30;
       if (curMin >= start && curMin < end) {
         return vnTradeDay() + '_' + BOSS_HK_SLOTS_MIN[i];
       }
@@ -7333,9 +7334,9 @@
       }
       return false;
     }
-    // 3. UU TIEN SO 1 - KHUNG GIO BOSS HOANG KIM (12:00, 15:30, 19:30, 22:00):
-    // Ke ca dang bat Chi Leo Thap (thapNeDon), den gio Boss HK van uu tien chuyen sang Luyen Cong san Boss;
-    // chi cho danh not Pho Ban (I.dg) / Sat Thu (I.sat) dang do, va quay lai ngay sau khi Boss HK chet hoac het khung gio.
+    // 3. UU TIEN SO 1 - KHUNG GIO BOSS HOANG KIM (12:00, 15:30, 19:30, 22:00 — 30 phut/moc):
+    // Den gio Boss HK, chuyen NGAY sang Luyen Cong de vao to doi giet Boss nhanh nhat, ke ca dang o che do khac;
+    // tu dong phat hien Boss chet de bao ve host out nhuong slot va phuc hoi sau khi xong Boss.
     var activeBossSlot = getActiveBossHkSlot();
     var savedBossPrev = bossHkPrevGet();
     var bossHkPhase = activeBossSlot ? detectBossHkState(activeBossSlot, I, mode) : 'none';
@@ -7353,14 +7354,14 @@
           bossHkPrevSet('tower');
         }
         if (mode !== 'farm') {
-          if (I.dead || I.dg || I.sat || isUserControlling(3500) || !ready('mode_bosshk', 6000)) return;
+          if (I.dead || isUserControlling(3500) || !ready('mode_bosshk', 5000)) return;
           if (inTbkRightNow && typeof leaveThienBaoKho === 'function') {
             await leaveThienBaoKho();
           }
           if (await switchMode('farm')) {
             A.bossHkSwitchedSlot = activeBossSlot;
             A.bossHkSwitchedAt = Date.now();
-            note('👹 Đến giờ Boss Hoàng Kim (Ưu tiên số 1) → chuyển Luyện Công đánh Boss');
+            note('👹 Đến giờ Boss Hoàng Kim (Ưu tiên số 1) → chuyển NGAY Luyện Công lập tổ đội đánh Boss');
           }
         } else {
           A.bossHkSwitchedSlot = activeBossSlot;
@@ -9966,6 +9967,18 @@
     tick().catch(function () {});
     window.__vlmTickTimer = setInterval(function () { tick().catch(function () {}); }, 15000);
     window.__vlmIdleUiTimer = setInterval(function () { autoCollapseUiIfIdle().catch(function () {}); }, 5000);
+    window.__vlmBossHkWatchTimer = setInterval(function () {
+      try {
+        if (!A.cfg.on || isAuthOrProtectedModalOpen()) return;
+        var activeSlot = getActiveBossHkSlot();
+        if (!activeSlot || A.bossHkClearedSlot === activeSlot) return;
+        var liveMode = readDomModeFallback() || (A.st && A.st.m) || '';
+        var ph = detectBossHkState(activeSlot, A.info || A.st, liveMode);
+        if (ph !== 'dead' && liveMode && liveMode !== 'farm' && !A.busy && A.bossHkUserBypassSlot !== activeSlot) {
+          tick().catch(function () {});
+        }
+      } catch (eBw) {}
+    }, 3000);
   }, __tabPhaseMs);
   window.__vlmOrbitTimer = setTimeout(scheduleNextOrbitTick, 250);
   return 'installed';

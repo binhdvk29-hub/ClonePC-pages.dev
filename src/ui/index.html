@@ -238,14 +238,20 @@
     </div>
   </dialog>
 
-  <!-- Bulk Import Dialog -->
+  <!-- Bulk Import / Export Dialog -->
   <dialog id="dlgBulk">
     <div class="dlg-head">
-      <h3>Nhập hàng loạt tài khoản</h3>
+      <h3>Nhập / Xuất hàng loạt tài khoản (Dùng chung PC &amp; Android)</h3>
       <button class="sm" onclick="document.getElementById('dlgBulk').close()">✕</button>
     </div>
     <div class="dlg-body">
-      <p class="muted">Mỗi dòng 1 tài khoản theo định dạng: <code>username|password</code> hoặc <code>username|password|CLONE|direct|TenNhanVat</code></p>
+      <p class="muted">Định dạng mỗi dòng: <code>username|password</code> hoặc đầy đủ <code>username|password|role|proxyGroupId|TenNV|1(Giữ chạy)</code> (hỗ trợ cả JSON)</p>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
+        <button type="button" class="sm info" id="btnBulkPickFile">📂 Chọn file (.txt / .json)</button>
+        <button type="button" class="sm ok" id="btnBulkExportFile">📤 Xuất file lưu (.txt)</button>
+        <button type="button" class="sm" id="btnBulkLoadCurrent">📋 Nạp DS hiện tại</button>
+        <input type="file" id="bulkFileInput" accept=".txt,.csv,.json,text/plain" style="display:none" />
+      </div>
       <div class="grid-2">
         <div class="field">
           <label>Vai trò mặc định</label>
@@ -261,8 +267,9 @@
       </div>
       <div class="field">
         <label>Danh sách tài khoản</label>
-        <textarea id="bulkText" rows="8" placeholder="clone01|matkhau123&#10;clone02|matkhau123"></textarea>
+        <textarea id="bulkText" rows="8" placeholder="clone01|matkhau123&#10;clone02|matkhau123|CLONE|direct||1"></textarea>
       </div>
+      <label class="chk"><input type="checkbox" id="bulkUpdateExisting" /> Cập nhật lại thông tin nếu tài khoản đã tồn tại (mật khẩu, vai trò, proxy, tên NV, giữ chạy)</label>
     </div>
     <div class="dlg-foot">
       <button onclick="document.getElementById('dlgBulk').close()">Hủy</button>
@@ -324,7 +331,7 @@
           </select>
         </div>
         <div class="field"><label>Vào chờ Boss HK trước (phút, 1-10)</label><input type="number" id="setBossHkPrep" min="1" max="10" /></div>
-        <div class="field"><label>Tối đa phút/đợt tiếp sức Boss HK (2-20)</label><input type="number" id="setBossHkMaxFight" min="2" max="20" /></div>
+        <div class="field"><label>Giới hạn phút đánh Boss HK (0 = chờ Boss chết hẳn, 0-30)</label><input type="number" id="setBossHkMaxFight" min="0" max="30" /></div>
         <div class="field"><label>Số tab tối đa khi bung Boss HK đa Proxy (8-64)</label><input type="number" id="setBossHkBurstTabs" min="8" max="64" /></div>
       </div>
       <div class="checks">

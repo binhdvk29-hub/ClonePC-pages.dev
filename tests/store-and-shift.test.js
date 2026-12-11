@@ -199,24 +199,24 @@ test('getBossHkWindow and normalizeSlotId resolve 4 daily slots accurately (GMT+
   assert.equal(normalizeSlotId('2026-01-05_720'), '2026-1-5_720');
   assert.equal(normalizeSlotId('2026-1-5_720'), '2026-1-5_720');
 
-  const prep12 = getBossHkWindow(vnTimeMs(2026, 12, 10, 11, 57), { prepMinutes: 3, durationMinutes: 20 });
+  const prep12 = getBossHkWindow(vnTimeMs(2026, 12, 10, 11, 57), { prepMinutes: 3 });
   assert.equal(prep12.active, true);
   assert.equal(prep12.phase, 'PREP');
   assert.equal(prep12.label, '12:00');
   assert.equal(prep12.slotId, '2026-12-10_720');
 
-  const fight12 = getBossHkWindow(vnTimeMs(2026, 12, 10, 12, 5), { prepMinutes: 3, durationMinutes: 20 });
+  const fight12 = getBossHkWindow(vnTimeMs(2026, 12, 10, 12, 25), { prepMinutes: 3 });
   assert.equal(fight12.active, true);
   assert.equal(fight12.phase, 'FIGHT');
-  assert.equal(fight12.minutesRemaining, 15);
+  assert.equal(fight12.minutesRemaining, 5);
 
-  const idleMid = getBossHkWindow(vnTimeMs(2026, 12, 10, 12, 21), { prepMinutes: 3, durationMinutes: 20 });
+  const idleMid = getBossHkWindow(vnTimeMs(2026, 12, 10, 12, 30), { prepMinutes: 3 });
   assert.equal(idleMid.active, false);
   assert.equal(idleMid.phase, 'IDLE');
   assert.equal(idleMid.nextLabel, '15:30');
-  assert.equal(idleMid.minutesUntilNext, (15 * 60 + 30) - (12 * 60 + 21));
+  assert.equal(idleMid.minutesUntilNext, (15 * 60 + 30) - (12 * 60 + 30));
 
-  const idleLate = getBossHkWindow(vnTimeMs(2026, 12, 10, 22, 25), { prepMinutes: 3, durationMinutes: 20 });
+  const idleLate = getBossHkWindow(vnTimeMs(2026, 12, 10, 22, 31), { prepMinutes: 3 });
   assert.equal(idleLate.active, false);
   assert.equal(idleLate.nextLabel, '12:00');
 });
@@ -520,7 +520,7 @@ test('keepRunningAfterDaily pins clones across shifts and keeps them eligible in
   assert.equal(directPlan.pinnedMains.length, 1);
   assert.equal(directPlan.pinnedMains[0].id, 'c1');
 
-  // Pending daily accounts (c2..c4) come first, then keepRunningAfterDaily (c1) fills remaining slot 4 even though farmDoneDate === vnDate
+  // Option 1: keepRunningAfterDaily (c1) reopens FIRST, then remaining slot opens pending daily account (c4)
   const q1 = selectNextAccountsForDynamicQueue({
     accounts,
     runningIds: new Set(['c2', 'c3']),
@@ -529,7 +529,7 @@ test('keepRunningAfterDaily pins clones across shifts and keeps them eligible in
     vnDate,
     pendingMainMailSweep: false
   });
-  assert.deepEqual(q1.toStart.map((x) => x.account.id), ['c4', 'c5']);
+  assert.deepEqual(q1.toStart.map((x) => x.account.id), ['c1', 'c4']);
 
   // Once only c1 is idle after all daily farm done, queue still starts/keeps c1 online
   const allDone = accounts.map((a) => ({ ...a, dailyProgress: { farmDoneDate: vnDate } }));
@@ -542,4 +542,43 @@ test('keepRunningAfterDaily pins clones across shifts and keeps them eligible in
     pendingMainMailSweep: false
   });
   assert.deepEqual(q2.toStart.map((x) => x.account.id), ['c1']);
+});
+
+test('exportAccountsText, updateExisting bulk import, and unlimited bossHkMaxFightMinutes=0 work cleanly', () => {
+  const dir = makeTempDir();
+  try {
+    const store = new ConfigStore(dir);
+    store.load();
+    assert.equal(store.getSettings().bossHkMaxFightMinutes, 0);
+    const updatedSet = store.updateSettings({ bossHkMaxFightMinutes: 0 });
+    assert.equal(updatedSet.bossHkMaxFightMinutes, 0);
+
+    store.upsertProxyGroup({ id: 'px1', name: 'PX 1', rawProxy: '10.1.1.2:8080:u:p' });
+    const first = store.bulkImportAccounts('acc1|pass1|CLONE|direct|NhanVat1|0\nacc2|pass2|MAIN|px1|DaiCa|1');
+    assert.equal(first.added.length, 2);
+    const id1 = first.added[0].id;
+    store.markAccountFarmDone(id1, '2026-12-11');
+
+    const exported = store.exportAccountsText();
+    assert.ok(exported.includes('acc1|pass1|CLONE|direct|NhanVat1|0'));
+    assert.ok(exported.includes('acc2|pass2|MAIN|px1|DaiCa|1'));
+
+    // Re-import with edited fields + updateExisting=true preserves existing id & dailyProgress
+    const edited = 'acc1|pass1New|MAIN|px1|NhanVatMoi|1\nacc3|pass3|CLONE|direct||1';
+    const res = store.bulkImportAccounts(edited, {}, { updateExisting: true });
+    assert.equal(res.added.length, 1);
+    assert.equal(res.updated.length, 1);
+
+    const store2 = new ConfigStore(dir);
+    store2.load();
+    const acc1Loaded = store2.getAccount(id1);
+    assert.equal(acc1Loaded.password, 'pass1New');
+    assert.equal(acc1Loaded.role, 'MAIN');
+    assert.equal(acc1Loaded.proxyGroupId, 'px1');
+    assert.equal(acc1Loaded.charName, 'NhanVatMoi');
+    assert.equal(acc1Loaded.keepRunningAfterDaily, true);
+    assert.equal(acc1Loaded.dailyProgress.farmDoneDate, '2026-12-11');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

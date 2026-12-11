@@ -138,6 +138,7 @@ export function canStartAccountOnIp({ targetAccount, runningAccounts, proxyGroup
 }
 
 export const BOSS_HK_SLOTS_MIN = [12 * 60, 15 * 60 + 30, 19 * 60 + 30, 22 * 60];
+export const BOSS_HK_DURATION_MIN = 30;
 
 function normNoAccent(s) {
   return String(s || '')
@@ -184,9 +185,9 @@ export function normalizeSlotId(slotId) {
   return raw;
 }
 
-export function getBossHkWindow(nowMs = Date.now(), { prepMinutes = 3, durationMinutes = 20 } = {}) {
+export function getBossHkWindow(nowMs = Date.now(), { prepMinutes = 3, durationMinutes = BOSS_HK_DURATION_MIN } = {}) {
   const prep = Math.max(0, Number(prepMinutes) || 0);
-  const dur = Math.max(1, Number(durationMinutes) || 20);
+  const dur = Math.max(1, Number(durationMinutes) || BOSS_HK_DURATION_MIN);
   const { vnDate, curMin } = getVnClock(nowMs);
 
   for (const slotMin of BOSS_HK_SLOTS_MIN) {
@@ -339,7 +340,15 @@ export function selectNextAccountsForDynamicQueue({
       orderedCandidates.push({ account: acc, mailSweepOnly: false });
     }
   }
-  // 2. Accounts that still need to complete daily farm today
+  // 2. Option 1: Accounts marked keepRunningAfterDaily reopen FIRST (after Boss HK or when slot frees)
+  for (const acc of eligibleIdle) {
+    if (seenCandidate.has(acc.id)) continue;
+    if (acc.keepRunningAfterDaily) {
+      seenCandidate.add(acc.id);
+      orderedCandidates.push({ account: acc, mailSweepOnly: false });
+    }
+  }
+  // 3. Accounts that still need to complete daily farm today
   for (const acc of eligibleIdle) {
     if (seenCandidate.has(acc.id)) continue;
     if (acc.dailyProgress?.farmDoneDate !== vnDate) {
@@ -347,7 +356,7 @@ export function selectNextAccountsForDynamicQueue({
       orderedCandidates.push({ account: acc, mailSweepOnly: false });
     }
   }
-  // 3. Pending MAIN mail sweep if requested (after Clones finish & send mail)
+  // 4. Pending MAIN mail sweep if requested (after Clones finish & send mail)
   if (pendingMainMailSweep) {
     for (const acc of eligibleIdle) {
       if (seenCandidate.has(acc.id)) continue;
@@ -355,14 +364,6 @@ export function selectNextAccountsForDynamicQueue({
         seenCandidate.add(acc.id);
         orderedCandidates.push({ account: acc, mailSweepOnly: true });
       }
-    }
-  }
-  // 4. Accounts marked keepRunningAfterDaily stay/come back online whenever a slot is free
-  for (const acc of eligibleIdle) {
-    if (seenCandidate.has(acc.id)) continue;
-    if (acc.keepRunningAfterDaily) {
-      seenCandidate.add(acc.id);
-      orderedCandidates.push({ account: acc, mailSweepOnly: false });
     }
   }
 
@@ -387,6 +388,7 @@ export function selectBossHkWavePlan({
   accounts = [],
   runningAccounts = [],
   pausedIds = new Set(),
+  timedOutIds = new Set(),
   proxyGroups = [],
   settings = {},
   bossWindow = { active: false, slotId: '' },
@@ -433,11 +435,13 @@ export function selectBossHkWavePlan({
   const runningIds = new Set(runningAccounts.map((a) => a.id));
   const activeIds = new Set([...runningIds, ...pausedIds]);
 
-  // Sort pending idle accounts by fewest kills today (fair rotation across all 4 slots), keeping original order on ties
+  // Sort pending idle accounts: non-timed-out first, then fewest kills today, then original order
   const pendingIdle = enabledAccounts
     .map((acc, idx) => ({ acc, idx }))
     .filter(({ acc }) => !activeIds.has(acc.id) && !hasClearedSlot(acc))
     .sort((a, b) => {
+      const tDiff = (timedOutIds.has(a.acc.id) ? 1 : 0) - (timedOutIds.has(b.acc.id) ? 1 : 0);
+      if (tDiff !== 0) return tDiff;
       const kDiff = killsToday(a.acc) - killsToday(b.acc);
       return kDiff !== 0 ? kDiff : a.idx - b.idx;
     })

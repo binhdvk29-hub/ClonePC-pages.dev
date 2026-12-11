@@ -9,6 +9,7 @@ import { buildAutoPilotInjectScript, buildPushAutoConfigScript, SCRIPT_VER } fro
 import { buildCloneSendMailScript, buildMainClaimMailScript } from '../inject/transfer-mail-market.js';
 import { compactFarmPreset } from '../config/store.js';
 import {
+  BOSS_HK_DURATION_MIN,
   buildShiftPlan,
   canStartAccountOnIp,
   evaluateAccountFarmDone,
@@ -42,6 +43,11 @@ export class Coordinator extends EventEmitter {
     this.pendingMainMailSweep = false;
     this._lastBossSlotId = '';
     this._lastBossMode = '';
+    this._completedBossSlotId = '';
+    this._bossTimedOutSlotId = '';
+    this._bossTimedOutIds = new Set();
+    this._bossKillStats = { date: '', slotId: '', slotDurationsSec: [], todayDurationsSec: [] };
+    this._bossStepDebounceTimer = null;
     this._tickTimer = null;
     this._snapshotTimer = null;
     this._memTimer = null;
@@ -100,6 +106,7 @@ export class Coordinator extends EventEmitter {
         finishingOut: false,
         bossSlotStartedAt: 0,
         bossSlotTrackedId: '',
+        bossSlotTimedId: '',
         dhbDoneSeenAt: 0,
         page: null,
         closePage: null,
@@ -551,9 +558,45 @@ export class Coordinator extends EventEmitter {
       if (msg.data.bossHkClearedSlot) {
         const { vnDate } = getVnClock();
         this.store.markAccountBossSlotDone(accountId, msg.data.bossHkClearedSlot, vnDate);
+        this._recordBossKillDuration(accountId, msg.data.bossHkClearedSlot, rt, vnDate);
+        this._triggerImmediateSchedulerStep();
       }
     }
     this._emitState();
+  }
+
+  _recordBossKillDuration(accountId, slotId, rt, vnDate) {
+    const normSlot = normalizeSlotId(slotId || '');
+    if (!normSlot) return;
+    if (this._bossKillStats.date !== vnDate) {
+      this._bossKillStats.date = vnDate;
+      this._bossKillStats.todayDurationsSec = [];
+      this._bossKillStats.slotId = '';
+      this._bossKillStats.slotDurationsSec = [];
+    }
+    if (this._bossKillStats.slotId !== normSlot) {
+      this._bossKillStats.slotId = normSlot;
+      this._bossKillStats.slotDurationsSec = [];
+    }
+    if (rt && rt.bossSlotTimedId === normSlot) return;
+    if (rt) rt.bossSlotTimedId = normSlot;
+    const baseAt = (rt && rt.bossSlotStartedAt > 0) ? rt.bossSlotStartedAt : ((rt && rt.startedAt > 0) ? rt.startedAt : 0);
+    if (!baseAt) return;
+    const durSec = Math.max(1, Math.min(1800, Math.round((Date.now() - baseAt) / 1000)));
+    this._bossKillStats.slotDurationsSec.push(durSec);
+    if (this._bossKillStats.slotDurationsSec.length > 500) this._bossKillStats.slotDurationsSec.shift();
+    this._bossKillStats.todayDurationsSec.push(durSec);
+    if (this._bossKillStats.todayDurationsSec.length > 500) this._bossKillStats.todayDurationsSec.shift();
+  }
+
+  _triggerImmediateSchedulerStep() {
+    if (!this.schedulerRunning || this._bossStepDebounceTimer) return;
+    this._bossStepDebounceTimer = setTimeout(() => {
+      this._bossStepDebounceTimer = null;
+      if (this.schedulerRunning && !this._watchdogBusy) {
+        this._runSchedulerStep().catch(() => {});
+      }
+    }, 300);
   }
 
   async _pollWorker(accountId) {
@@ -1006,91 +1049,145 @@ export class Coordinator extends EventEmitter {
     const proxyGroups = this.store.listProxyGroups();
     const vnClock = getVnClock();
     const bossWin = settings.bossHkSchedulerEnabled !== false
-      ? getBossHkWindow(Date.now(), { prepMinutes: settings.bossHkPrepMinutes || 3, durationMinutes: 20 })
+      ? getBossHkWindow(Date.now(), { prepMinutes: settings.bossHkPrepMinutes || 3, durationMinutes: BOSS_HK_DURATION_MIN })
       : { active: false, phase: 'IDLE', slotId: '' };
 
-    // Branch 1: Boss Hoàng Kim Preemption (Methods A & B)
-    if (bossWin.active) {
+    if (!bossWin.active && this._completedBossSlotId) {
+      this._completedBossSlotId = '';
+    }
+
+    const useBossWindow = bossWin.active && this._completedBossSlotId !== bossWin.slotId;
+
+    // Branch 1: Boss Hoàng Kim Preemption (30m relay, Auto Party Farm, Methods A & B)
+    if (useBossWindow) {
+      if (this._bossTimedOutSlotId !== bossWin.slotId) {
+        this._bossTimedOutSlotId = bossWin.slotId;
+        this._bossTimedOutIds.clear();
+      }
       let pausedIds = this._getPausedIdsSet();
       let activeNonPaused = this.getRunningAccountsList().filter((a) => !pausedIds.has(a.id));
       let wavePlan = selectBossHkWavePlan({
         accounts,
         runningAccounts: activeNonPaused,
         pausedIds,
+        timedOutIds: this._bossTimedOutIds,
         proxyGroups,
         settings,
         bossWindow: bossWin,
         vnDate: vnClock.vnDate
       });
 
-      if (this._lastBossSlotId !== bossWin.slotId || this._lastBossMode !== wavePlan.effectiveMode) {
-        this._lastBossSlotId = bossWin.slotId;
-        this._lastBossMode = wavePlan.effectiveMode;
-        const modeDesc = wavePlan.effectiveMode === 'ALL_GROUPS_BURST'
-          ? 'Phương án B: Bung đa Proxy'
-          : 'Phương án A: Tiếp sức từng đợt 1 IP';
+      if (wavePlan.totalEnabled > 0 && wavePlan.pendingCount === 0) {
+        this._completedBossSlotId = bossWin.slotId;
         this._log(
           null,
-          `👹 Khung giờ Boss Hoàng Kim ${bossWin.label} (${modeDesc}) — ${wavePlan.doneCount}/${wavePlan.totalEnabled} acc đã xong`
+          `🏆 Hoàn thành Boss HK ${bossWin.label} cho 100% tài khoản (${wavePlan.doneCount}/${wavePlan.totalEnabled}) sớm → chuyển ngay sang quét nhật ký & chạy lại!`
         );
-      }
-
-      const maxFightMs = Math.max(2, Number(settings.bossHkMaxFightMinutes || 7)) * 60_000;
-      const stopTargetIds = new Set(wavePlan.toStop.map((a) => a.id));
-
-      for (const acc of activeNonPaused) {
-        const rt = this._getRuntime(acc.id);
-        if (rt.bossSlotTrackedId !== bossWin.slotId) {
-          rt.bossSlotTrackedId = bossWin.slotId;
-          rt.bossSlotStartedAt = 0;
+      } else {
+        if (this._lastBossSlotId !== bossWin.slotId || this._lastBossMode !== wavePlan.effectiveMode) {
+          this._lastBossSlotId = bossWin.slotId;
+          this._lastBossMode = wavePlan.effectiveMode;
+          const modeDesc = wavePlan.effectiveMode === 'ALL_GROUPS_BURST'
+            ? 'Phương án B: Bung đa Proxy'
+            : 'Phương án A: Tiếp sức từng đợt 1 IP';
+          this._log(
+            null,
+            `👹 Khung giờ Boss Hoàng Kim ${bossWin.label} (30p · Luyện công tổ đội · ${modeDesc}) — ${wavePlan.doneCount}/${wavePlan.totalEnabled} acc đã xong`
+          );
         }
-        if (bossWin.phase === 'FIGHT' && rt.status === 'RUNNING' && !rt.bossSlotStartedAt) {
-          rt.bossSlotStartedAt = Date.now();
-        }
-        if (rt.finishingOut || rt.status !== 'RUNNING') continue;
 
-        const clearedByTelemetryOrDb = this._hasClearedBossSlot(acc, rt, bossWin, vnClock.vnDate);
-        const timedOutFight =
-          bossWin.phase === 'FIGHT' &&
-          wavePlan.pendingCount > 0 &&
-          rt.bossSlotStartedAt > 0 &&
-          (Date.now() - rt.bossSlotStartedAt) >= maxFightMs;
-        const clearedNow = clearedByTelemetryOrDb || timedOutFight || stopTargetIds.has(acc.id);
+        const maxFightMin = Math.max(0, Number(settings.bossHkMaxFightMinutes ?? 0));
+        const maxFightMs = maxFightMin * 60_000;
+        const stopTargetIds = new Set(wavePlan.toStop.map((a) => a.id));
 
-        if (clearedNow && (wavePlan.pendingCount > 0 || acc.dailyProgress?.farmDoneDate === vnClock.vnDate)) {
-          rt.finishingOut = true;
-          if (acc.transferConfig?.enabled && Date.now() - (rt.startedAt || 0) >= 30_000) {
-            await this.runTransferForAccount(acc.id).catch(() => {});
+        for (const acc of activeNonPaused) {
+          const rt = this._getRuntime(acc.id);
+          if (rt.bossSlotTrackedId !== bossWin.slotId) {
+            rt.bossSlotTrackedId = bossWin.slotId;
+            rt.bossSlotStartedAt = 0;
           }
-          await this.stopAccount(acc.id, { gracefulLogout: true }).catch(() => {});
-          this._log(acc.id, `👹 [${acc.username}] Đã xong lượt Boss HK ${bossWin.label} → nhường slot cho đợt tiếp theo!`);
+          if (bossWin.phase === 'FIGHT' && rt.status === 'RUNNING' && !rt.bossSlotStartedAt) {
+            rt.bossSlotStartedAt = Date.now();
+          }
+          if (rt.finishingOut || rt.status !== 'RUNNING') continue;
+
+          const clearedByTelemetryOrDb = this._hasClearedBossSlot(acc, rt, bossWin, vnClock.vnDate);
+          if (clearedByTelemetryOrDb) {
+            this.store.markAccountBossSlotDone(acc.id, bossWin.slotId, vnClock.vnDate);
+            this._recordBossKillDuration(acc.id, bossWin.slotId, rt, vnClock.vnDate);
+          }
+          const timedOutFight =
+            maxFightMin > 0 &&
+            bossWin.phase === 'FIGHT' &&
+            wavePlan.pendingCount > 0 &&
+            rt.bossSlotStartedAt > 0 &&
+            (Date.now() - rt.bossSlotStartedAt) >= maxFightMs;
+          if (timedOutFight) {
+            this._bossTimedOutIds.add(acc.id);
+          }
+          const clearedNow = clearedByTelemetryOrDb || timedOutFight || stopTargetIds.has(acc.id);
+
+          // Trong 30p Boss HK: giết xong lập tức out nhường slot (kể cả acc Giữ chạy & MAIN), KHÔNG chạy gửi Thư làm trễ slot
+          if (clearedNow && wavePlan.pendingCount > 0) {
+            rt.finishingOut = true;
+            await this.stopAccount(acc.id, { gracefulLogout: true }).catch(() => {});
+            this._log(
+              acc.id,
+              timedOutFight && !clearedByTelemetryOrDb
+                ? `⏱ [${acc.username}] Đánh Boss HK ${bossWin.label} quá ${maxFightMin}p → tạm đẩy cuối hàng chờ nhường slot!`
+                : `👹 [${acc.username}] Đã hạ Boss HK ${bossWin.label} → out ngay nhường slot (${wavePlan.doneCount}/${wavePlan.totalEnabled})!`
+            );
+          }
         }
-      }
 
-      // Recompute plan after stops so freed slots are immediately filled
-      pausedIds = this._getPausedIdsSet();
-      activeNonPaused = this.getRunningAccountsList().filter((a) => !pausedIds.has(a.id));
-      wavePlan = selectBossHkWavePlan({
-        accounts: this.store.listAccounts(),
-        runningAccounts: activeNonPaused,
-        pausedIds,
-        proxyGroups,
-        settings,
-        bossWindow: bossWin,
-        vnDate: vnClock.vnDate
-      });
+        // Recompute plan after stops so freed slots are immediately filled
+        pausedIds = this._getPausedIdsSet();
+        activeNonPaused = this.getRunningAccountsList().filter((a) => !pausedIds.has(a.id));
+        wavePlan = selectBossHkWavePlan({
+          accounts: this.store.listAccounts(),
+          runningAccounts: activeNonPaused,
+          pausedIds,
+          timedOutIds: this._bossTimedOutIds,
+          proxyGroups,
+          settings,
+          bossWindow: bossWin,
+          vnDate: vnClock.vnDate
+        });
 
-      for (const acc of wavePlan.toStart) {
-        this.startAccount(acc.id, { maxTabsOverride: wavePlan.globalBossCap }).catch(() => {});
+        for (const acc of wavePlan.toStart) {
+          this.startAccount(acc.id, { maxTabsOverride: wavePlan.globalBossCap }).catch(() => {});
+        }
+        return;
       }
-      return;
     }
 
-    // Branch 2: Normal Hours (outside Boss HK window)
-    if (this._lastBossSlotId) {
+    // Branch 2: Normal Hours (outside Boss HK window or finished 100% early)
+    const justExitedBoss = Boolean(this._lastBossSlotId);
+    if (justExitedBoss) {
       this._lastBossSlotId = '';
       this._lastBossMode = '';
-      this._log(null, '✅ Kết thúc khung giờ Boss HK → trở về chế độ Farm Gọn Cuốn Chiếu');
+      this._bossTimedOutIds.clear();
+      this._bossTimedOutSlotId = '';
+      this._log(null, '✅ Kết thúc khung giờ Boss HK → quét lại nhật ký ngày, mở lại acc Giữ chạy & các acc chưa xong việc ngày');
+      if (settings.schedulerMode !== 'FIXED_SHIFT') {
+        const pausedNow = this._getPausedIdsSet();
+        const latestNow = this.store.listAccounts();
+        for (const acc of latestNow) {
+          if (pausedNow.has(acc.id)) continue;
+          const rt = this.workers.get(acc.id);
+          if (!rt || !['STARTING', 'LOGGING_IN', 'RUNNING'].includes(rt.status) || rt.finishingOut) continue;
+          const isDoneToday = acc.dailyProgress?.farmDoneDate === vnClock.vnDate;
+          const keepPinned = Boolean(acc.keepRunningAfterDaily) || (acc.role === 'MAIN' && settings.mainYieldSlotWhenDone === false);
+          if (isDoneToday && !keepPinned) {
+            rt.finishingOut = true;
+            if (rt.status === 'RUNNING' && acc.transferConfig?.enabled && Date.now() - (rt.startedAt || 0) >= 30_000) {
+              await this.runTransferForAccount(acc.id).catch(() => {});
+            }
+            await this.stopAccount(acc.id, { gracefulLogout: true }).catch(() => {});
+            this._log(acc.id, `🔄 [Hậu Boss] [${acc.username}] Đã xong HĐ ngày (không Giữ chạy) → nhường slot cho Giữ chạy & acc còn việc ngày`);
+          }
+        }
+      }
     }
 
     if (settings.schedulerMode === 'FIXED_SHIFT') {
@@ -1446,17 +1543,28 @@ export class Coordinator extends EventEmitter {
     const farmDoneCount = enabledAccounts.filter((a) => a.dailyProgress?.farmDoneDate === vnDate).length;
     const bossWin = getBossHkWindow(Date.now(), {
       prepMinutes: settings.bossHkPrepMinutes || 3,
-      durationMinutes: 20
+      durationMinutes: BOSS_HK_DURATION_MIN
     });
     const bossPlan = selectBossHkWavePlan({
       accounts,
       runningAccounts: this.getRunningAccountsList().filter((a) => this.workers.get(a.id)?.status !== 'PAUSED_VISIBLE'),
       pausedIds: this._getPausedIdsSet(),
+      timedOutIds: this._bossTimedOutIds,
       proxyGroups,
       settings,
       bossWindow: bossWin,
       vnDate
     });
+    const totalKillsToday = enabledAccounts.reduce(
+      (sum, a) => sum + (a.dailyProgress?.bossHkKillsDate === vnDate ? (Number(a.dailyProgress?.bossHkKillsToday) || 0) : 0),
+      0
+    );
+    const statSamples = bossWin.active && this._bossKillStats.slotId === bossWin.slotId && this._bossKillStats.slotDurationsSec.length > 0
+      ? this._bossKillStats.slotDurationsSec
+      : (this._bossKillStats.date === vnDate ? this._bossKillStats.todayDurationsSec : []);
+    const avgKillSec = statSamples.length > 0
+      ? Math.round(statSamples.reduce((a, b) => a + b, 0) / statSamples.length)
+      : 0;
 
     return {
       schedulerRunning: this.schedulerRunning,
@@ -1477,7 +1585,11 @@ export class Coordinator extends EventEmitter {
           effectiveMode: bossPlan.effectiveMode,
           doneCount: bossPlan.doneCount,
           pendingCount: bossPlan.pendingCount,
-          totalEnabled: bossPlan.totalEnabled
+          totalEnabled: bossPlan.totalEnabled,
+          totalKillsToday,
+          avgKillSec,
+          completedEarly: Boolean(bossWin.active && this._completedBossSlotId === bossWin.slotId),
+          maxFightMinutes: Number(settings.bossHkMaxFightMinutes ?? 0)
         }
       },
       logs: this.logs.slice(-100)
@@ -1495,9 +1607,11 @@ export class Coordinator extends EventEmitter {
     if (this._tickTimer) clearInterval(this._tickTimer);
     if (this._snapshotTimer) clearInterval(this._snapshotTimer);
     if (this._memTimer) clearInterval(this._memTimer);
+    if (this._bossStepDebounceTimer) clearTimeout(this._bossStepDebounceTimer);
     this._tickTimer = null;
     this._snapshotTimer = null;
     this._memTimer = null;
+    this._bossStepDebounceTimer = null;
     await this.stopAll();
   }
 }

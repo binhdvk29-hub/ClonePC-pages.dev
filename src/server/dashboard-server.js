@@ -254,11 +254,32 @@ export function createDashboardServer({ store, coordinator, shutdownToken = '', 
         broadcast('state', coordinator.getDashboardSnapshot());
         return sendJson(res, 200, { ok: true, account: { ...acc, password: '••••••' } });
       }
+      if (m === 'GET' && p === '/api/accounts/export') {
+        const text = store.exportAccountsText();
+        const filename = 'volam-accounts.txt';
+        if (url.searchParams.get('download') === '1') {
+          res.writeHead(200, {
+            'Content-Type': 'text/plain; charset=utf-8',
+            'Content-Disposition': `attachment; filename="${filename}"`,
+            'Cache-Control': 'no-store'
+          });
+          res.end(text, 'utf8');
+          return;
+        }
+        return sendJson(res, 200, { ok: true, filename, count: store.listAccounts().length, text });
+      }
       if (m === 'POST' && p === '/api/accounts/bulk') {
         const body = await readJsonBody(req);
-        const result = store.bulkImportAccounts(body.text || '', body.defaults || {});
+        const result = store.bulkImportAccounts(body.text || '', body.defaults || {}, {
+          updateExisting: Boolean(body.updateExisting)
+        });
         broadcast('state', coordinator.getDashboardSnapshot());
-        return sendJson(res, 200, { ok: true, addedCount: result.added.length, skipped: result.skipped });
+        return sendJson(res, 200, {
+          ok: true,
+          addedCount: result.added.length,
+          updatedCount: (result.updated || []).length,
+          skipped: result.skipped
+        });
       }
       if (m === 'POST' && p === '/api/accounts/preset') {
         const body = await readJsonBody(req);

@@ -137,7 +137,7 @@ export function defaultSettings() {
     bossHkSchedulerEnabled: true,
     bossHkMode: 'AUTO',
     bossHkPrepMinutes: 3,
-    bossHkMaxFightMinutes: 7,
+    bossHkMaxFightMinutes: 0,
     bossHkBurstMaxTabs: 16,
     githubRepo: 'binhdvk29-hub/ClonePC-pages.dev',
     githubBranch: 'main'
@@ -292,17 +292,65 @@ export function normalizeAccount(raw = {}, existing = null) {
   };
 }
 
+function parseKeepRunningFlag(raw) {
+  const s = String(raw ?? '').trim().toLowerCase();
+  if (!s) return null;
+  if (['1', 'true', 'yes', 'y', 'keep', 'giu', 'on'].includes(s)) return true;
+  if (['0', 'false', 'no', 'n', 'off', 'khong'].includes(s)) return false;
+  return null;
+}
+
 /**
  * Bulk import parser:
- * Supported per line (separated by | or , or ; or tab):
+ * Supported JSON array/{ accounts } OR delimited lines (separated by | or , or ; or tab):
  *   username|password
  *   username|password|role
  *   username|password|role|proxyGroupId
  *   username|password|role|proxyGroupId|charName
+ *   username|password|role|proxyGroupId|charName|keepRunning(1/0)
  */
 export function parseBulkAccounts(text, defaults = {}) {
-  const lines = String(text || '').split(/\r?\n/);
+  const rawStr = String(text || '').trim();
+  if (!rawStr) return [];
   const out = [];
+  if (rawStr.startsWith('[') || rawStr.startsWith('{')) {
+    try {
+      const parsedJson = JSON.parse(rawStr);
+      const arr = Array.isArray(parsedJson)
+        ? parsedJson
+        : (Array.isArray(parsedJson?.accounts) ? parsedJson.accounts : null);
+      if (arr) {
+        for (const item of arr) {
+          if (!item || typeof item !== 'object') continue;
+          const username = String(item.username || '').trim();
+          const password = String(item.password || '').trim();
+          if (!username || !password) continue;
+          const roleRaw = String(item.role || defaults.role || 'CLONE').trim().toUpperCase();
+          const role = roleRaw === 'MAIN' ? 'MAIN' : 'CLONE';
+          const proxyGroupId = String(item.proxyGroupId || defaults.proxyGroupId || 'direct').trim() || 'direct';
+          const charName = String(item.charName || '').trim();
+          const hasKeep = item.keepRunningAfterDaily !== undefined || item.keepRunning !== undefined;
+          const keepFlag = item.keepRunningAfterDaily !== undefined
+            ? Boolean(item.keepRunningAfterDaily)
+            : Boolean(item.keepRunning);
+          const acc = normalizeAccount({
+            username,
+            password,
+            role,
+            proxyGroupId,
+            charName,
+            keepRunningAfterDaily: keepFlag,
+            mainAccountId: item.mainAccountId || defaults.mainAccountId || ''
+          });
+          Object.defineProperty(acc, '_hasKeepRunningFlag', { value: hasKeep, enumerable: false });
+          out.push(acc);
+        }
+        return out;
+      }
+    } catch {}
+  }
+
+  const lines = rawStr.split(/\r?\n/);
   for (const rawLine of lines) {
     const line = rawLine.trim();
     if (!line || line.startsWith('#') || line.startsWith('//')) continue;
@@ -322,14 +370,19 @@ export function parseBulkAccounts(text, defaults = {}) {
     const role = roleRaw === 'MAIN' ? 'MAIN' : 'CLONE';
     const proxyGroupId = (parts[3] || defaults.proxyGroupId || 'direct').trim() || 'direct';
     const charName = (parts[4] || '').trim();
-    out.push(normalizeAccount({
+    const keepParsed = parseKeepRunningFlag(parts[5]);
+    const hasKeep = keepParsed !== null;
+    const acc = normalizeAccount({
       username,
       password,
       role,
       proxyGroupId,
       charName,
+      keepRunningAfterDaily: keepParsed === true,
       mainAccountId: defaults.mainAccountId || ''
-    }));
+    });
+    Object.defineProperty(acc, '_hasKeepRunningFlag', { value: hasKeep, enumerable: false });
+    out.push(acc);
   }
   return out;
 }
@@ -430,7 +483,8 @@ export class ConfigStore {
       ? next.bossHkMode
       : 'AUTO';
     next.bossHkPrepMinutes = Math.max(1, Math.min(10, Number(next.bossHkPrepMinutes) || 3));
-    next.bossHkMaxFightMinutes = Math.max(2, Math.min(20, Number(next.bossHkMaxFightMinutes) || 7));
+    const maxFightParsed = Number(patch.bossHkMaxFightMinutes !== undefined ? patch.bossHkMaxFightMinutes : next.bossHkMaxFightMinutes);
+    next.bossHkMaxFightMinutes = Number.isFinite(maxFightParsed) ? Math.max(0, Math.min(30, Math.floor(maxFightParsed))) : 0;
     next.bossHkBurstMaxTabs = Math.max(8, Math.min(64, Number(next.bossHkBurstMaxTabs) || 16));
     next.githubRepo = String(next.githubRepo || 'binhdvk29-hub/ClonePC-pages.dev').trim() || 'binhdvk29-hub/ClonePC-pages.dev';
     next.githubBranch = String(next.githubBranch || 'main').trim() || 'main';
@@ -499,26 +553,59 @@ export class ConfigStore {
     return acc;
   }
 
-  bulkImportAccounts(text, defaults = {}) {
+  exportAccountsText() {
+    const header = [
+      '# Clone PC / Android pages.dev - File luu danh sach tai khoan',
+      '# Dinh dang: username|password|role(MAIN/CLONE)|proxyGroupId|charName|keepRunning(1/0)'
+    ];
+    const lines = this.data.accounts.map((acc) => [
+      acc.username || '',
+      acc.password || '',
+      acc.role || 'CLONE',
+      acc.proxyGroupId || 'direct',
+      acc.charName || '',
+      acc.keepRunningAfterDaily ? '1' : '0'
+    ].join('|'));
+    return header.concat(lines).join('\n') + '\n';
+  }
+
+  bulkImportAccounts(text, defaults = {}, options = {}) {
     const parsed = parseBulkAccounts(text, defaults);
+    const updateExisting = Boolean(options?.updateExisting ?? defaults?.updateExisting);
     const added = [];
+    const updated = [];
     const skipped = [];
     for (const acc of parsed) {
-      const exists = this.data.accounts.some(
+      const validProxyId = this.data.proxyGroups.some((g) => g.id === acc.proxyGroupId)
+        ? acc.proxyGroupId
+        : 'direct';
+      acc.proxyGroupId = validProxyId;
+      const idx = this.data.accounts.findIndex(
         (a) => a.username.toLowerCase() === acc.username.toLowerCase()
       );
-      if (exists) {
-        skipped.push(acc.username);
+      if (idx >= 0) {
+        if (!updateExisting) {
+          skipped.push(acc.username);
+          continue;
+        }
+        const existing = this.data.accounts[idx];
+        const nextAcc = {
+          ...existing,
+          password: (acc.password && acc.password !== '••••••') ? acc.password : existing.password,
+          role: acc.role,
+          proxyGroupId: validProxyId,
+          charName: acc.charName || existing.charName || '',
+          keepRunningAfterDaily: acc._hasKeepRunningFlag ? acc.keepRunningAfterDaily : Boolean(existing.keepRunningAfterDaily)
+        };
+        this.data.accounts[idx] = nextAcc;
+        updated.push(nextAcc);
         continue;
-      }
-      if (!this.data.proxyGroups.some((g) => g.id === acc.proxyGroupId)) {
-        acc.proxyGroupId = 'direct';
       }
       this.data.accounts.push(acc);
       added.push(acc);
     }
-    if (added.length > 0) this.save();
-    return { added, skipped };
+    if (added.length > 0 || updated.length > 0) this.save();
+    return { added, updated, skipped };
   }
 
   deleteAccount(id) {
