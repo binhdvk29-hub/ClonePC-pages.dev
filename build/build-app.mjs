@@ -59,16 +59,17 @@ function makeBuildMeta({ releaseTag = '' } = {}) {
   const pad = (n) => String(n).padStart(2, '0');
   const buildId = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
   const pkg = JSON.parse(fs.readFileSync(path.join(PROJECT_ROOT, 'package.json'), 'utf8'));
+  const ver = pkg.version || '1.2.2';
   const meta = {
-    version: pkg.version || '1.0.0',
+    version: ver,
     buildId,
     builtAt: now.toISOString(),
     sourceDir: PROJECT_ROOT,
     githubRepo: 'binhdvk29-hub/ClonePC-pages.dev',
     githubBranch: 'main',
-    commitSha: getGitCommitSha()
+    commitSha: getGitCommitSha(),
+    releaseTag: releaseTag || `v${ver}`
   };
-  if (releaseTag) meta.releaseTag = releaseTag;
   return meta;
 }
 

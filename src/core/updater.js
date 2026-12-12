@@ -15,6 +15,18 @@ const DEFAULT_GITHUB_REPO = 'binhdvk29-hub/ClonePC-pages.dev';
 const DEFAULT_GITHUB_BRANCH = 'main';
 const GITHUB_CHECK_CACHE_MS = 5 * 60 * 1000;
 
+export function compareVersions(a, b) {
+  const mA = /^v?(\d+)\.(\d+)\.(\d+)/i.exec(String(a || '').trim());
+  const mB = /^v?(\d+)\.(\d+)\.(\d+)/i.exec(String(b || '').trim());
+  if (!mA || !mB) return null;
+  for (let i = 1; i <= 3; i++) {
+    const nA = Number.parseInt(mA[i], 10);
+    const nB = Number.parseInt(mB[i], 10);
+    if (nA !== nB) return nA > nB ? 1 : -1;
+  }
+  return 0;
+}
+
 function getLatestMtimeMs(dirPath) {
   if (!dirPath || !fs.existsSync(dirPath)) return 0;
   let maxMtime = 0;
@@ -240,19 +252,22 @@ export function createAppUpdater({
             assets.find((a) => /ClonePC-Update\.zip$/i.test(String(a?.name || ''))) ||
             assets.find((a) => /update.*\.zip$/i.test(String(a?.name || '')));
           const tag = String(release?.tag_name || '').trim();
+          const curTag = String(currentMeta?.releaseTag || '').trim();
+          const curVer = String(currentMeta?.version || '').trim();
+          const semCmp = compareVersions(tag, curTag || curVer);
           const sameRelease = Boolean(
             tag &&
-            ((currentMeta?.releaseTag && currentMeta.releaseTag === tag) ||
-              (currentMeta?.buildId && tag.replace(/^v/i, '') === currentMeta.buildId))
+            ((curTag && curTag === tag) ||
+              (currentMeta?.buildId && tag.replace(/^v/i, '') === currentMeta.buildId) ||
+              (semCmp === 0))
           );
           const publishedAt = String(release?.published_at || release?.created_at || '');
           const publishedAtMs = Date.parse(publishedAt) || 0;
+          const isRemoteNewer = (semCmp !== null)
+            ? (semCmp > 0)
+            : (!sameRelease && (!currentMeta?.builtAt || publishedAtMs > currentBuiltAtMs + 120_000));
 
-          if (
-            asset?.browser_download_url &&
-            !sameRelease &&
-            (!currentMeta?.builtAt || publishedAtMs > currentBuiltAtMs - 10_000 || Boolean(currentMeta?.releaseTag))
-          ) {
+          if (asset?.browser_download_url && !sameRelease && isRemoteNewer) {
             ghCache = {
               ...baseEmpty,
               hasGithubUpdate: true,
@@ -265,6 +280,9 @@ export function createAppUpdater({
             };
             return ghCache;
           }
+          // Valid release exists and current build is up-to-date or newer: never fall through to branch commits!
+          ghCache = { ...baseEmpty, githubError: '' };
+          return ghCache;
         } else if (relRes.status !== 404) {
           releaseErr = `GitHub Release HTTP ${relRes.status}`;
         }
@@ -388,8 +406,11 @@ export function createAppUpdater({
           readJsonSafe(path.join(relRoot, 'build-meta.json')) ||
           readJsonSafe(path.join(updateDir, 'app', 'build-meta.json')) ||
           {};
+        const tagVer = compareVersions(ghInfo.githubTargetId, '0.0.0') !== null
+          ? ghInfo.githubTargetId.replace(/^v/i, '')
+          : '';
         const mergedMeta = {
-          version: relMeta.version || currentMeta?.version || '1.0.0',
+          version: relMeta.version || tagVer || currentMeta?.version || '1.2.2',
           buildId: relMeta.buildId || ghInfo.githubTargetId.replace(/^v/i, ''),
           builtAt: relMeta.builtAt || ghInfo.githubPublishedAt || new Date().toISOString(),
           commitSha: relMeta.commitSha || currentMeta?.commitSha || '',
@@ -397,7 +418,6 @@ export function createAppUpdater({
           githubRepo: repo,
           githubBranch: branch
         };
-        if (currentMeta?.sourceDir) mergedMeta.sourceDir = currentMeta.sourceDir;
 
         fs.writeFileSync(path.join(updateDir, 'build-meta.json'), JSON.stringify(mergedMeta, null, 2), 'utf8');
         fs.writeFileSync(path.join(updateDir, 'app', 'build-meta.json'), JSON.stringify(mergedMeta, null, 2), 'utf8');
@@ -454,11 +474,28 @@ export function createAppUpdater({
   const getStatus = () => {
     const updateDir = path.join(portableRoot, '.update');
     const stagedMeta = readJsonSafe(path.join(updateDir, 'build-meta.json'));
-    const hasStagedUpdate = Boolean(
+    const stagedFilesOk = Boolean(
       stagedMeta &&
       fs.existsSync(path.join(updateDir, 'app', 'src', 'main.js')) &&
       (fs.existsSync(path.join(updateDir, 'ClonePC.exe')) || fs.existsSync(path.join(portableRoot, 'ClonePC.exe')))
     );
+    const stagedSemCmp = stagedMeta
+      ? compareVersions(stagedMeta.releaseTag || stagedMeta.version, currentMeta?.releaseTag || currentMeta?.version)
+      : null;
+    const sameStagedRelease = Boolean(
+      stagedMeta &&
+      stagedMeta.releaseTag &&
+      currentMeta?.releaseTag &&
+      stagedMeta.releaseTag === currentMeta.releaseTag &&
+      (!stagedMeta.commitSha || !currentMeta?.commitSha || stagedMeta.commitSha === currentMeta.commitSha)
+    );
+    const isStagedNewer = Boolean(
+      stagedMeta &&
+      stagedMeta.buildId !== currentMeta?.buildId &&
+      !sameStagedRelease &&
+      (stagedSemCmp === null || stagedSemCmp >= 0)
+    );
+    const hasStagedUpdate = stagedFilesOk && isStagedNewer;
 
     const canBuildFromSource = Boolean(
       candidateSource && fs.existsSync(path.join(candidateSource, 'build', 'build-app.mjs'))

@@ -16,6 +16,14 @@ function makeTagTimestamp() {
   return `v${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
 }
 
+function getDefaultSemverTag() {
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
+    if (pkg.version) return `v${pkg.version}`;
+  } catch {}
+  return makeTagTimestamp();
+}
+
 function zipDirContents(srcDir, dstZip) {
   if (fs.existsSync(dstZip)) fs.rmSync(dstZip, { force: true });
   const ps = [
@@ -36,7 +44,7 @@ function main() {
   const noUpload = args.includes('--no-upload');
   const tagArg = args.find((a) => a.startsWith('--tag=')) || '';
   const notesArg = args.find((a) => a.startsWith('--notes=')) || '';
-  const tag = tagArg ? tagArg.slice(6).trim() : makeTagTimestamp();
+  const tag = tagArg ? tagArg.slice(6).trim() : getDefaultSemverTag();
   const customNotes = notesArg ? notesArg.slice(8).trim() : '';
 
   console.log(`=== Phat hanh Clone PC pages.dev (${tag}) ===`);

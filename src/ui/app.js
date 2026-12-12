@@ -715,8 +715,8 @@ async function refreshUpdateStatus(force = false) {
     const st = await api(`/api/system/update-status${force ? '?force=1' : ''}`);
     const badge = document.getElementById('buildBadge');
     if (badge) {
-      const verTag = st.currentReleaseTag || st.currentBuildId || 'dev';
-      badge.textContent = `Headless CDP • 1.0x • Max 8/IP • Build: ${verTag}`;
+      const verTag = st.currentReleaseTag || (st.currentVersion ? `v${st.currentVersion}` : (st.currentBuildId || 'dev'));
+      badge.textContent = `Headless CDP • 1.0x • Max 8/IP • ${verTag}`;
     }
     const btn = document.getElementById('btnUpdateApp');
     if (btn) {

@@ -7,7 +7,7 @@ import path from 'node:path';
 import { ConfigStore, defaultAutoConfig } from '../src/config/store.js';
 import { Coordinator } from '../src/core/coordinator.js';
 import { createDashboardServer } from '../src/server/dashboard-server.js';
-import { createAppUpdater } from '../src/core/updater.js';
+import { compareVersions, createAppUpdater } from '../src/core/updater.js';
 import { buildHeadlessLaunchArgs, findBrowserExecutable, isHeadlessShellPath } from '../src/cdp/browser-pool.js';
 import { getHeadlessShellDir } from '../src/cdp/browser-installer.js';
 import { generateAppIcon } from '../build/generate-icon.mjs';
@@ -1184,6 +1184,111 @@ test('PC openVisibleInspector keeps AutoPilot running in visible window and forw
     assert.ok(pushedExprs[0].includes('"treoMayToiManHinh":false'));
 
     await coord.stopAll();
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('compareVersions and createAppUpdater prevent false alerts and downgrades when release exists', async () => {
+  assert.equal(compareVersions('v1.2.2', '1.2.2'), 0);
+  assert.equal(compareVersions('v1.2.1', '1.2.2'), -1);
+  assert.equal(compareVersions('v1.2.3', '1.2.2'), 1);
+  assert.equal(compareVersions('v1.10.0', '1.2.2'), 1);
+  assert.equal(compareVersions('v20261211-234944', '1.2.2'), null);
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'clone-pc-semver-upd-'));
+  try {
+    const portableRoot = path.join(dir, 'ClonePC');
+    const appDir = path.join(portableRoot, 'app');
+    fs.mkdirSync(appDir, { recursive: true });
+    fs.writeFileSync(path.join(portableRoot, 'ClonePC.exe'), 'exe');
+    fs.writeFileSync(path.join(appDir, 'build-meta.json'), JSON.stringify({
+      version: '1.2.2',
+      buildId: '20261212-135000',
+      builtAt: '2026-12-12T06:50:00.000Z',
+      releaseTag: 'v1.2.2',
+      commitSha: 'localsha1',
+      githubRepo: 'owner/repo',
+      githubBranch: 'main'
+    }));
+
+    // 1. Same releaseTag v1.2.2 must NOT fall through to /commits/main even if commitSha differs!
+    let hitCommits = false;
+    const mockSameRelease = async (url) => {
+      if (url.includes('/releases/latest')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            tag_name: 'v1.2.2',
+            published_at: '2026-12-12T07:05:00.000Z',
+            assets: [{ name: 'ClonePC-Update.zip', browser_download_url: 'https://example.test/u.zip' }]
+          })
+        };
+      }
+      if (url.includes('/commits/')) {
+        hitCommits = true;
+        return { ok: true, status: 200, json: async () => ({ sha: 'othersha9', commit: { message: 'later commit' } }) };
+      }
+      return { ok: false, status: 404, json: async () => ({}) };
+    };
+    const u1 = createAppUpdater({ projectRoot: appDir, onShutdown: () => {}, fetchImpl: mockSameRelease });
+    const st1 = await u1.getStatusAsync({ forceRemote: true });
+    assert.equal(st1.hasGithubUpdate, false);
+    assert.equal(hitCommits, false, 'updater must NOT fall through to branch commits when valid release exists');
+
+    // 2. Older remote release (v1.2.1 < v1.2.2) must NOT trigger downgrade alert
+    const mockOlderRelease = async (url) => {
+      if (url.includes('/releases/latest')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            tag_name: 'v1.2.1',
+            published_at: '2026-12-12T07:10:00.000Z',
+            assets: [{ name: 'ClonePC-Update.zip', browser_download_url: 'https://example.test/u.zip' }]
+          })
+        };
+      }
+      return { ok: false, status: 404, json: async () => ({}) };
+    };
+    const u2 = createAppUpdater({ projectRoot: appDir, onShutdown: () => {}, fetchImpl: mockOlderRelease });
+    const st2 = await u2.getStatusAsync({ forceRemote: true });
+    assert.equal(st2.hasGithubUpdate, false);
+
+    // 3. Legacy timestamp tag on local (e.g. v20261211-234944) vs SemVer v1.2.2 -> if publishedAt is only 35s after builtAt, ignore false alert; if publishedAt is newer by >2m, allow upgrading to v1.2.2!
+    const updDir = path.join(portableRoot, '.update');
+    fs.mkdirSync(path.join(updDir, 'app', 'src'), { recursive: true });
+    fs.writeFileSync(path.join(updDir, 'ClonePC.exe'), 'exe');
+    fs.writeFileSync(path.join(updDir, 'app', 'src', 'main.js'), '// stub');
+    fs.writeFileSync(path.join(updDir, 'build-meta.json'), JSON.stringify({
+      version: '1.2.2',
+      buildId: '20261212-135000',
+      releaseTag: 'v1.2.2',
+      commitSha: 'localsha1'
+    }));
+    // Staged update with identical releaseTag/buildId must NOT set hasStagedUpdate=true
+    assert.equal(u1.getStatus().hasStagedUpdate, false);
+
+    // 4. Newer remote release (v1.2.3 > v1.2.2) MUST detect update
+    const mockNewer = async (url) => {
+      if (url.includes('/releases/latest')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            tag_name: 'v1.2.3',
+            published_at: '2026-12-12T07:15:00.000Z',
+            assets: [{ name: 'ClonePC-Update.zip', browser_download_url: 'https://example.test/u123.zip' }]
+          })
+        };
+      }
+      return { ok: false, status: 404, json: async () => ({}) };
+    };
+    const u3 = createAppUpdater({ projectRoot: appDir, onShutdown: () => {}, fetchImpl: mockNewer });
+    const st3 = await u3.getStatusAsync({ forceRemote: true });
+    assert.equal(st3.hasGithubUpdate, true);
+    assert.equal(st3.githubTargetId, 'v1.2.3');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
