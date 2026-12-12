@@ -66,6 +66,7 @@ async function main() {
   process.on('uncaughtException', (err) => {
     console.error('Lỗi nghiêm trọng chưa xử lý:', err);
     try { coordinator.pool.cleanupOrphanBrowsers({ forceAll: true }); } catch {}
+    try { coordinator.autoWarp.cleanupOrphanProcesses(); } catch {}
     process.exit(1);
   });
 }

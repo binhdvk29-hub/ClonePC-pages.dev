@@ -147,6 +147,8 @@ export function defaultSettings() {
     bossHkPrepMinutes: 3,
     bossHkMaxFightMinutes: 0,
     bossHkBurstMaxTabs: 16,
+    autoWarpEnabled: true,
+    autoWarpMaxTunnels: 1,
     githubRepo: 'binhdvk29-hub/ClonePC-pages.dev',
     githubBranch: 'main'
   };
@@ -506,6 +508,8 @@ export class ConfigStore {
     const maxFightParsed = Number(patch.bossHkMaxFightMinutes !== undefined ? patch.bossHkMaxFightMinutes : next.bossHkMaxFightMinutes);
     next.bossHkMaxFightMinutes = Number.isFinite(maxFightParsed) ? Math.max(0, Math.min(30, Math.floor(maxFightParsed))) : 0;
     next.bossHkBurstMaxTabs = Math.max(8, Math.min(64, Number(next.bossHkBurstMaxTabs) || 16));
+    next.autoWarpEnabled = next.autoWarpEnabled !== false;
+    next.autoWarpMaxTunnels = Math.max(1, Math.min(3, Math.floor(Number(next.autoWarpMaxTunnels) || 1)));
     next.githubRepo = String(next.githubRepo || 'binhdvk29-hub/ClonePC-pages.dev').trim() || 'binhdvk29-hub/ClonePC-pages.dev';
     next.githubBranch = String(next.githubBranch || 'main').trim() || 'main';
     this.data.settings = next;

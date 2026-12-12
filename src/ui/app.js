@@ -92,7 +92,7 @@ function renderAll() {
   const todayKillText = bossInfo.totalKillsToday > 0 ? ` • Hạ hôm nay: <b>${bossInfo.totalKillsToday}</b> lượt${avgSecText}` : '';
   const bossSub = (bossInfo.active && !bossInfo.completedEarly)
     ? `👹 Boss HK <b>${esc(bossInfo.label)}</b> (${bossInfo.doneCount || 0}/${bossInfo.totalEnabled || 0} xong • còn ${bossInfo.minutesRemaining ?? '?'}p${avgSecText} • Luyện công tổ đội)`
-    : (bossInfo.nextLabel ? `👹 Boss HK kế: ${esc(bossInfo.nextLabel)} (còn ${bossInfo.minutesUntilNext ?? '?'}p)${todayKillText}` : `Giới hạn: ${state.settings?.maxConcurrentTabs ? `${state.settings.maxConcurrentTabs} tab` : 'Theo nhóm IP ≤ 8/IP'}`);
+    : (bossInfo.nextLabel ? `👹 Boss HK kế: ${esc(bossInfo.nextLabel)} (còn ${bossInfo.minutesUntilNext ?? '?'}p)${todayKillText}` : `Giới hạn: ${state.effectiveMaxConcurrentTabs ? `${state.effectiveMaxConcurrentTabs} tab` : (state.settings?.maxConcurrentTabs ? `${state.settings.maxConcurrentTabs} tab` : 'Theo nhóm IP ≤ 8/IP')}`);
 
   document.getElementById('statsGrid').innerHTML = `
     <div class="card">
@@ -119,6 +119,27 @@ function renderAll() {
 
   // Proxy & Shift bar
   const shifts = state.shifts || [];
+  const autoWarp = state.autoWarp || {};
+  const warpExtraChips = [];
+  if (autoWarp.state === 'PREPARING') {
+    warpExtraChips.push(`
+      <div class="proxy-chip">
+        <div>
+          <div style="font-weight:700">☁️ Auto-WARP miễn phí</div>
+          <div class="muted">⏳ Đang khởi tạo &amp; kiểm tra IPv4 riêng...</div>
+        </div>
+      </div>
+    `);
+  } else if (autoWarp.activeCount === 0 && autoWarp.lastError && state.settings?.autoWarpEnabled !== false) {
+    warpExtraChips.push(`
+      <div class="proxy-chip">
+        <div>
+          <div style="font-weight:700">☁️ Auto-WARP dự phòng</div>
+          <div class="muted" title="${esc(autoWarp.lastError)}">⚠️ ${esc(autoWarp.lastError)} → Xoay ca IP Gốc ≤ 8 acc</div>
+        </div>
+      </div>
+    `);
+  }
   document.getElementById('proxyStrip').innerHTML = shifts.map((sh) => {
     const warn = sh.onlineCount >= sh.cap ? 'full' : '';
     const rotateBtn = sh.needsRotation && sh.totalShifts > 1
@@ -133,7 +154,7 @@ function renderAll() {
         ${rotateBtn}
       </div>
     `;
-  }).join('');
+  }).concat(warpExtraChips).join('');
 
   const chkPinEl = document.getElementById('chkPinRunningTop');
   if (chkPinEl) chkPinEl.checked = pinRunningTop;
@@ -215,7 +236,7 @@ function renderAll() {
           <div class="muted">${esc(rt.mapName || '')}${acc.transferConfig?.targetMainCharName ? ` → ${targetPrefix}: ${esc(acc.transferConfig.targetMainCharName)}` : ''}</div>
         </td>
         <td>
-          <div>${esc(px?.name || acc.proxyGroupId)}</div>
+          <div style="${String(acc.effectiveProxyGroupId || '').startsWith('auto-warp-') ? 'color:#6ee7b7;font-weight:600;' : ''}">${esc(acc.effectiveProxyName || px?.name || acc.proxyGroupId)}</div>
           <div class="muted">${acc.shiftGroup > 0 ? `Ca #${acc.shiftGroup}` : 'Tự xếp ca'}</div>
           <label class="chk" style="margin-top:4px;font-size:11px;display:inline-flex;align-items:center;gap:4px;cursor:pointer" title="Giữ tài khoản tiếp tục chạy sau khi xong hết hoạt động ngày (không tự out)"><input type="checkbox" data-act="toggle-keep" data-id="${esc(acc.id)}" ${acc.keepRunningAfterDaily ? 'checked' : ''} /> 📌 Giữ chạy</label>
         </td>
@@ -980,6 +1001,7 @@ document.getElementById('btnSettings').onclick = () => {
   document.getElementById('setBossHkPrep').value = s.bossHkPrepMinutes ?? 3;
   document.getElementById('setBossHkMaxFight').value = s.bossHkMaxFightMinutes ?? 0;
   document.getElementById('setBossHkBurstTabs').value = s.bossHkBurstMaxTabs ?? 16;
+  document.getElementById('setAutoWarpMax').value = s.autoWarpMaxTunnels ?? 1;
   document.getElementById('setHeadless').checked = s.headless !== false;
   document.getElementById('setPreferShell').checked = s.preferHeadlessShell !== false;
   document.getElementById('setLowRam').checked = s.lowRamMode !== false;
@@ -989,6 +1011,7 @@ document.getElementById('btnSettings').onclick = () => {
   document.getElementById('setShiftEarly').checked = s.autoSwitchWhenDailyDone !== false;
   document.getElementById('setMainYield').checked = s.mainYieldSlotWhenDone !== false;
   document.getElementById('setBossHkOn').checked = s.bossHkSchedulerEnabled !== false;
+  document.getElementById('setAutoWarp').checked = s.autoWarpEnabled !== false;
   renderEngineBox(state.system);
   document.getElementById('dlgSettings').showModal();
 };
@@ -1031,6 +1054,8 @@ document.getElementById('btnSaveSettings').onclick = async () => {
       bossHkPrepMinutes: Number(document.getElementById('setBossHkPrep').value || 3),
       bossHkMaxFightMinutes: document.getElementById('setBossHkMaxFight').value === '' ? 0 : Number(document.getElementById('setBossHkMaxFight').value),
       bossHkBurstMaxTabs: Number(document.getElementById('setBossHkBurstTabs').value || 16),
+      autoWarpEnabled: document.getElementById('setAutoWarp').checked,
+      autoWarpMaxTunnels: Number(document.getElementById('setAutoWarpMax').value || 1),
       headless: document.getElementById('setHeadless').checked,
       preferHeadlessShell: document.getElementById('setPreferShell').checked,
       lowRamMode: document.getElementById('setLowRam').checked,

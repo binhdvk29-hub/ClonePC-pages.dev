@@ -9,6 +9,11 @@ import { buildAutoPilotInjectScript, buildPushAutoConfigScript, SCRIPT_VER } fro
 import { buildCloneSendMailScript, buildMainClaimMailScript } from '../inject/transfer-mail-market.js';
 import { compactFarmPreset } from '../config/store.js';
 import {
+  AutoWarpManager,
+  buildEffectiveTopology,
+  computeEffectiveMaxTabs
+} from './auto-warp.js';
+import {
   BOSS_HK_DURATION_MIN,
   TOWER_SAMPLE_MS,
   TOWER_SLOW_COOLDOWN_MS,
@@ -37,9 +42,17 @@ export class Coordinator extends EventEmitter {
       settingsGetter: () => store.getSettings(),
       maxTabsPerBrowser: 8
     });
+    this.autoWarp = new AutoWarpManager({
+      dataDir: store.dataDir,
+      gameUrl: store.getSettings().gameUrl,
+      onLog: (msg, level) => this._log(null, msg, level),
+      onChange: () => this._emitState()
+    });
+    this.autoWarp.cleanupOrphanProcesses();
 
     this._cachedPoolMem = { totalPrivateMb: 0, totalWorkingSetMb: 0, processCount: 0 };
     this._installingShell = false;
+    this._lastWarpHealthCheckAt = 0;
 
     // Runtime state per accountId
     this.workers = new Map();
@@ -125,6 +138,7 @@ export class Coordinator extends EventEmitter {
         towerLiveFpm: -1,
         towerSampleReady: false,
         lastTowerMetricPersistAt: 0,
+        effectiveProxyGroupId: '',
         page: null,
         closePage: null,
         tabIndex: 0
@@ -133,12 +147,74 @@ export class Coordinator extends EventEmitter {
     return this.workers.get(accountId);
   }
 
+  _getEffectiveTopology() {
+    const accounts = this.store.listAccounts();
+    const proxyGroups = this.store.listProxyGroups();
+    const activeWarpGroups = this.autoWarp.getActiveProxyGroups();
+    const settings = this.store.getSettings();
+    const runningEffectiveGroupById = new Map();
+    for (const [id, rt] of this.workers.entries()) {
+      if (rt && rt.effectiveProxyGroupId && ['STARTING', 'LOGGING_IN', 'RUNNING', 'TRANSFERRING', 'PAUSED_VISIBLE'].includes(rt.status)) {
+        runningEffectiveGroupById.set(id, rt.effectiveProxyGroupId);
+      }
+    }
+    return buildEffectiveTopology({
+      accounts,
+      proxyGroups,
+      activeWarpGroups,
+      runningEffectiveGroupById,
+      settings
+    });
+  }
+
+  _getEffectiveSettings(settings = this.store.getSettings(), activeWarpCount = this.autoWarp.getActiveProxyGroups().length) {
+    const effectiveMaxTabs = computeEffectiveMaxTabs({ settings, activeWarpCount });
+    if (effectiveMaxTabs === settings.maxConcurrentTabs) return settings;
+    return { ...settings, maxConcurrentTabs: effectiveMaxTabs };
+  }
+
+  _ensureAutoWarpAsync() {
+    if (this._autoWarpSyncInFlight) return;
+    const settings = this.store.getSettings();
+    const accounts = this.store.listAccounts();
+    const persistedIds = new Set(this.store.listProxyGroups().map((g) => g.id));
+    const maxPerIp = Math.max(1, Math.min(8, Number(settings.maxAccountsPerIp) || 8));
+    const directEnabledCount = accounts.filter((a) => {
+      if (!a.enabled) return false;
+      const pid = String(a.proxyGroupId || 'direct').trim() || 'direct';
+      return pid === 'direct' || !persistedIds.has(pid);
+    }).length;
+
+    let neededCount = 0;
+    if (this.schedulerRunning && settings.autoWarpEnabled !== false && directEnabledCount > maxPerIp) {
+      const capTunnels = Math.max(1, Math.min(3, Number(settings.autoWarpMaxTunnels) || 1));
+      neededCount = Math.min(capTunnels, Math.max(0, Math.ceil(directEnabledCount / maxPerIp) - 1));
+    }
+
+    const activeCount = this.autoWarp.getActiveProxyGroups().length;
+    if (neededCount === activeCount) return;
+    if (neededCount > 0 && this.autoWarp.state === 'FALLBACK' && this.autoWarp.lastError) return;
+
+    this._autoWarpSyncInFlight = true;
+    this.autoWarp.ensureTunnels({ neededCount, gameUrl: settings.gameUrl })
+      .then((groups) => {
+        if (this.schedulerRunning && groups.length > activeCount) {
+          this._runSchedulerStep().catch(() => {});
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        this._autoWarpSyncInFlight = false;
+      });
+  }
+
   getRunningAccountsList() {
     const out = [];
-    for (const acc of this.store.listAccounts()) {
+    const { accounts } = this._getEffectiveTopology();
+    for (const acc of accounts) {
       const rt = this.workers.get(acc.id);
       if (rt && ['STARTING', 'LOGGING_IN', 'RUNNING', 'TRANSFERRING', 'PAUSED_VISIBLE'].includes(rt.status)) {
-        out.push(acc);
+        out.push(rt.effectiveProxyGroupId ? { ...acc, proxyGroupId: rt.effectiveProxyGroupId } : acc);
       }
     }
     return out;
@@ -192,7 +268,8 @@ export class Coordinator extends EventEmitter {
   }
 
   async startAccount(accountId, { bypassStagger = false, maxTabsOverride = null, mailSweepOnly = false } = {}) {
-    const acc = this.store.getAccount(accountId);
+    const topoInit = this._getEffectiveTopology();
+    const acc = topoInit.accounts.find((a) => a.id === accountId);
     if (!acc) throw new Error('Không tìm thấy tài khoản');
 
     const rt = this._getRuntime(accountId);
@@ -200,11 +277,13 @@ export class Coordinator extends EventEmitter {
       return rt;
     }
 
+    const baseSettings = this.store.getSettings();
+    const effSettingsInit = this._getEffectiveSettings(baseSettings);
     const guard = canStartAccountOnIp({
       targetAccount: acc,
       runningAccounts: this.getRunningAccountsList(),
-      proxyGroups: this.store.listProxyGroups(),
-      settings: this.store.getSettings()
+      proxyGroups: topoInit.proxyGroups,
+      settings: effSettingsInit
     });
     if (!guard.allowed) {
       rt.status = 'ERROR';
@@ -216,7 +295,7 @@ export class Coordinator extends EventEmitter {
 
     const maxTabs = maxTabsOverride !== null
       ? Number(maxTabsOverride)
-      : Number(this.store.getSettings().maxConcurrentTabs || 0);
+      : Number(effSettingsInit.maxConcurrentTabs || 0);
     if (maxTabs > 0) {
       const activeOthers = this.getRunningAccountsList().filter((a) => a.id !== accountId);
       if (activeOthers.length >= maxTabs) {
@@ -237,6 +316,7 @@ export class Coordinator extends EventEmitter {
     rt.status = 'STARTING';
     rt.phase = 'QUEUED';
     rt.error = '';
+    rt.effectiveProxyGroupId = acc.proxyGroupId || 'direct';
     rt.finishingOut = false;
     rt.mailSweepOnly = Boolean(mailSweepOnly);
     rt.dhbDoneSeenAt = 0;
@@ -253,34 +333,45 @@ export class Coordinator extends EventEmitter {
     this._emitState();
 
     const launchFn = async () => {
-      const freshAcc = this.store.getAccount(accountId);
+      const topoNow = this._getEffectiveTopology();
+      const freshAcc = topoNow.accounts.find((a) => a.id === accountId);
       if (!freshAcc) return;
       const runtime = this._getRuntime(accountId);
       if (this._launchGen !== globalGen || runtime.launchGen !== accGen || runtime.status !== 'STARTING') {
         return;
       }
 
+      const rawSettingsNow = this.store.getSettings();
+      const effSettingsNow = this._getEffectiveSettings(rawSettingsNow);
+      const maxTabsNow = maxTabsOverride !== null
+        ? Number(maxTabsOverride)
+        : Number(effSettingsNow.maxConcurrentTabs || 0);
+
       const reGuard = canStartAccountOnIp({
         targetAccount: freshAcc,
         runningAccounts: this.getRunningAccountsList().filter((a) => a.id !== accountId),
-        proxyGroups: this.store.listProxyGroups(),
-        settings: this.store.getSettings()
+        proxyGroups: topoNow.proxyGroups,
+        settings: effSettingsNow
       });
       if (!reGuard.allowed) {
         runtime.status = 'STOPPED';
         runtime.phase = 'OFFLINE';
+        runtime.effectiveProxyGroupId = '';
         this._emitState();
         return;
       }
-      if (maxTabs > 0) {
+      if (maxTabsNow > 0) {
         const activeOthersNow = this.getRunningAccountsList().filter((a) => a.id !== accountId);
-        if (activeOthersNow.length >= maxTabs) {
+        if (activeOthersNow.length >= maxTabsNow) {
           runtime.status = 'STOPPED';
           runtime.phase = 'OFFLINE';
+          runtime.effectiveProxyGroupId = '';
           this._emitState();
           return;
         }
       }
+
+      runtime.effectiveProxyGroupId = freshAcc.proxyGroupId || 'direct';
 
       if (runtime.closePage) {
         try { await runtime.closePage(); } catch {}
@@ -299,8 +390,8 @@ export class Coordinator extends EventEmitter {
       this._emitState();
 
       try {
-        const settings = this.store.getSettings();
-        const proxyGroup = this.store.listProxyGroups().find((g) => g.id === freshAcc.proxyGroupId) || null;
+        const settings = rawSettingsNow;
+        const proxyGroup = topoNow.proxyGroups.find((g) => g.id === freshAcc.proxyGroupId) || null;
         const snapshot = this.store.loadSessionSnapshot(accountId);
 
         const preload = buildPreloadScript({
@@ -345,6 +436,7 @@ export class Coordinator extends EventEmitter {
       } catch (err) {
         runtime.status = 'ERROR';
         runtime.error = err.message;
+        runtime.effectiveProxyGroupId = '';
         this._log(accountId, `Lỗi khởi chạy: ${err.message}`, 'error');
         this._emitState();
       }
@@ -389,6 +481,7 @@ export class Coordinator extends EventEmitter {
     rt.closePage = null;
     rt.status = 'STOPPED';
     rt.phase = 'OFFLINE';
+    rt.effectiveProxyGroupId = '';
     rt.autoInstalled = false;
     rt.heapMb = 0;
     this._log(
@@ -406,6 +499,7 @@ export class Coordinator extends EventEmitter {
     const rt = this._getRuntime(accountId);
 
     const wasRunning = Boolean(rt.page && ['LOGGING_IN', 'RUNNING', 'TRANSFERRING'].includes(rt.status));
+    const prevEffectiveGroupId = rt.effectiveProxyGroupId || '';
     let cookies = [];
     let sessionStorageSnapshot = null;
 
@@ -430,10 +524,16 @@ export class Coordinator extends EventEmitter {
     rt.status = 'PAUSED_VISIBLE';
     rt.phase = 'VISIBLE_INSPECT';
     rt.error = '';
-    this._emitState();
 
     const settings = this.store.getSettings();
-    const proxyGroup = this.store.listProxyGroups().find((g) => g.id === acc.proxyGroupId) || null;
+    const topo = this._getEffectiveTopology();
+    const effAcc = topo.accounts.find((a) => a.id === accountId) || acc;
+    const chosenGroupId = (prevEffectiveGroupId && topo.proxyGroups.some((g) => g.id === prevEffectiveGroupId))
+      ? prevEffectiveGroupId
+      : effAcc.proxyGroupId;
+    const proxyGroup = topo.proxyGroups.find((g) => g.id === chosenGroupId) || null;
+    rt.effectiveProxyGroupId = proxyGroup?.id || 'direct';
+    this._emitState();
     const rawSnap = this.store.loadSessionSnapshot(accountId);
     let snap = rawSnap;
     if (rawSnap && rawSnap.localStorage && typeof rawSnap.localStorage.jxidle_ui === 'string') {
@@ -499,6 +599,7 @@ export class Coordinator extends EventEmitter {
             this.startAccount(accountId, { bypassStagger: true }).catch(() => {});
           }, 1000);
         } else {
+          rt.effectiveProxyGroupId = '';
           this._log(accountId, 'Cửa sổ hiển thị đã đóng');
           this._emitState();
         }
@@ -570,11 +671,13 @@ export class Coordinator extends EventEmitter {
     }
 
     if (rt.status === 'STOPPED' || rt.status === 'ERROR') {
+      const topoScan = this._getEffectiveTopology();
+      const effScanAcc = topoScan.accounts.find((a) => a.id === accountId) || acc;
       const guard = canStartAccountOnIp({
-        targetAccount: acc,
+        targetAccount: effScanAcc,
         runningAccounts: this.getRunningAccountsList(),
-        proxyGroups: this.store.listProxyGroups(),
-        settings: this.store.getSettings()
+        proxyGroups: topoScan.proxyGroups,
+        settings: this._getEffectiveSettings(this.store.getSettings())
       });
       if (!guard.allowed) {
         const msg = `IP đang đầy (${guard.reason}) — hãy dừng 1 Clone hoặc Đổi Ca để Nick Chính đăng nhập & tự quét tên nhân vật.`;
@@ -1090,12 +1193,14 @@ export class Coordinator extends EventEmitter {
   async startAllWithShiftPlan() {
     this.schedulerRunning = true;
     this._ensureLoops();
+    this._ensureAutoWarpAsync();
     const settings = this.store.getSettings();
     if (settings.schedulerMode === 'FIXED_SHIFT') {
+      const topo = this._getEffectiveTopology();
       const plan = buildShiftPlan(
-        this.store.listAccounts(),
-        this.store.listProxyGroups(),
-        settings
+        topo.accounts,
+        topo.proxyGroups,
+        this._getEffectiveSettings(settings)
       );
 
       for (const [groupId, gp] of plan.entries()) {
@@ -1125,10 +1230,11 @@ export class Coordinator extends EventEmitter {
   }
 
   async rotateProxyGroupShift(groupId) {
+    const topo = this._getEffectiveTopology();
     const plan = buildShiftPlan(
-      this.store.listAccounts(),
-      this.store.listProxyGroups(),
-      this.store.getSettings()
+      topo.accounts,
+      topo.proxyGroups,
+      this._getEffectiveSettings(this.store.getSettings())
     );
     const gp = plan.get(groupId);
     if (!gp || gp.shifts.length <= 1) {
@@ -1184,6 +1290,7 @@ export class Coordinator extends EventEmitter {
     }
     this._visibleProcs.clear();
     await this.pool.shutdownAll();
+    await this.autoWarp.stopAll().catch(() => {});
     this._emitState();
   }
 
@@ -1219,6 +1326,10 @@ export class Coordinator extends EventEmitter {
       await Promise.allSettled(runningIds.map((id) => this._pollWorker(id)));
 
       if (this.schedulerRunning) {
+        if (this.autoWarp.getActiveProxyGroups().length > 0 && Date.now() - this._lastWarpHealthCheckAt >= 60_000) {
+          this._lastWarpHealthCheckAt = Date.now();
+          this.autoWarp.checkHealthAndRecover().catch(() => {});
+        }
         await this._runSchedulerStep().catch(() => {});
       }
 
@@ -1249,9 +1360,12 @@ export class Coordinator extends EventEmitter {
   }
 
   async _runSchedulerStep() {
-    const settings = this.store.getSettings();
-    const accounts = this.store.listAccounts();
-    const proxyGroups = this.store.listProxyGroups();
+    const rawSettings = this.store.getSettings();
+    this._ensureAutoWarpAsync();
+    const topo = this._getEffectiveTopology();
+    const accounts = topo.accounts;
+    const proxyGroups = topo.proxyGroups;
+    const settings = this._getEffectiveSettings(rawSettings);
     const vnClock = getVnClock();
     const bossWin = settings.bossHkSchedulerEnabled !== false
       ? getBossHkWindow(Date.now(), { prepMinutes: settings.bossHkPrepMinutes || 3, durationMinutes: BOSS_HK_DURATION_MIN })
@@ -1346,15 +1460,16 @@ export class Coordinator extends EventEmitter {
         }
 
         // Recompute plan after stops so freed slots are immediately filled
+        const topoAfterStop = this._getEffectiveTopology();
         pausedIds = this._getPausedIdsSet();
         activeNonPaused = this.getRunningAccountsList().filter((a) => !pausedIds.has(a.id));
         wavePlan = selectBossHkWavePlan({
-          accounts: this.store.listAccounts(),
+          accounts: topoAfterStop.accounts,
           runningAccounts: activeNonPaused,
           pausedIds,
           timedOutIds: this._bossTimedOutIds,
-          proxyGroups,
-          settings,
+          proxyGroups: topoAfterStop.proxyGroups,
+          settings: this._getEffectiveSettings(rawSettings),
           bossWindow: bossWin,
           vnDate: vnClock.vnDate
         });
@@ -1452,7 +1567,8 @@ export class Coordinator extends EventEmitter {
     }
 
     // Step 2b: Chế độ Cuốn Chiếu — xong Pha 1 tự dồn Thư & chạy thẳng Pha 2 Leo Tháp không chờ acc khác
-    const latestAccounts = this.store.listAccounts();
+    const latestTopo = this._getEffectiveTopology();
+    const latestAccounts = latestTopo.accounts;
     const pendingDailyCount = latestAccounts.filter((a) => accountNeedsPhase1Daily(a, vnClock.vnDate)).length;
     const deferTower = false;
     const nextPhaseTag = pendingDailyCount > 0 ? 'DAILY' : 'TOWER';
@@ -1589,15 +1705,16 @@ export class Coordinator extends EventEmitter {
 
     // Step 2b-2: Phase 2 Tower Speed Swap — evict slowest climbers (<900f, non-keepRunning) for faster ones
     if (!deferTower) {
+      const topoSwap = this._getEffectiveTopology();
       const pausedSwap = this._getPausedIdsSet();
       const runningSwap = this.getRunningAccountsList().filter((a) => !pausedSwap.has(a.id));
       const swapPlan = selectTowerSpeedSwapPlan({
-        accounts: this.store.listAccounts(),
+        accounts: topoSwap.accounts,
         runningAccounts: runningSwap,
         runtimesById: this.workers,
         pausedIds: pausedSwap,
-        proxyGroups,
-        settings,
+        proxyGroups: topoSwap.proxyGroups,
+        settings: this._getEffectiveSettings(rawSettings),
         vnDate: vnClock.vnDate,
         towerSlowCooldownUntil: this._towerSlowCooldownUntil
       });
@@ -1623,6 +1740,7 @@ export class Coordinator extends EventEmitter {
     }
 
     // Step 2c: Fill free slots with next queued accounts
+    const topoNext = this._getEffectiveTopology();
     const pausedIdsNow = this._getPausedIdsSet();
     const runningIdsNow = new Set(
       this.getRunningAccountsList()
@@ -1630,11 +1748,11 @@ export class Coordinator extends EventEmitter {
         .map((a) => a.id)
     );
     const nextPlan = selectNextAccountsForDynamicQueue({
-      accounts: this.store.listAccounts(),
+      accounts: topoNext.accounts,
       runningIds: runningIdsNow,
       pausedIds: pausedIdsNow,
-      proxyGroups,
-      settings,
+      proxyGroups: topoNext.proxyGroups,
+      settings: this._getEffectiveSettings(rawSettings),
       vnDate: vnClock.vnDate,
       pendingMainMailSweep: this.pendingMainMailSweep,
       towerSlowCooldownUntil: this._towerSlowCooldownUntil
@@ -1797,17 +1915,25 @@ export class Coordinator extends EventEmitter {
   }
 
   getDashboardSnapshot() {
-    const accounts = this.store.listAccounts();
+    const rawAccounts = this.store.listAccounts();
     const proxyGroups = this.store.listProxyGroups();
-    const settings = this.store.getSettings();
-    const plan = buildShiftPlan(accounts, proxyGroups, settings);
+    const rawSettings = this.store.getSettings();
+    const topo = this._getEffectiveTopology();
+    const accounts = topo.accounts;
+    const effProxyGroups = topo.proxyGroups;
+    const settings = this._getEffectiveSettings(rawSettings);
+    const plan = buildShiftPlan(accounts, effProxyGroups, settings);
     const { vnDate } = getVnClock();
     const pendingDailySnapCount = accounts.filter((a) => accountNeedsPhase1Daily(a, vnDate)).length;
     const deferTowerSnap = false;
     const towerEval = computeTowerSpeedEvaluation(accounts, vnDate, Date.now());
 
-    const enrichedAccounts = accounts.map((acc) => {
+    const enrichedAccounts = rawAccounts.map((acc) => {
       const rt = this._getRuntime(acc.id);
+      const effAcc = accounts.find((x) => x.id === acc.id) || acc;
+      const effGroupId = rt.effectiveProxyGroupId || effAcc.proxyGroupId || acc.proxyGroupId || 'direct';
+      const effGroupObj = effProxyGroups.find((g) => g.id === effGroupId);
+      const effProxyName = effGroupObj?.name || topo.effectiveProxyNameByAccountId.get(acc.id) || '';
       let waitingFor = [];
       if (rt.status === 'RUNNING') {
         const evalRes = evaluateAccountFarmDone({ account: acc, runtime: rt, settings, vnDate, deferTower: deferTowerSnap });
@@ -1815,6 +1941,8 @@ export class Coordinator extends EventEmitter {
       }
       return {
         ...acc,
+        effectiveProxyGroupId: effGroupId,
+        effectiveProxyName: effProxyName,
         password: acc.password ? '••••••' : '',
         hasPassword: Boolean(acc.password),
         towerSpeedEval: towerEval.byAccountId.get(acc.id) || null,
@@ -1846,7 +1974,8 @@ export class Coordinator extends EventEmitter {
       const st = this.shiftState.get(groupId) || { currentShiftIdx: 0, startedAt: null };
       const onlineCount = accounts.filter((a) => {
         const rt = this.workers.get(a.id);
-        return (a.proxyGroupId || 'direct') === groupId && rt && ['STARTING', 'LOGGING_IN', 'RUNNING', 'TRANSFERRING'].includes(rt.status);
+        const curPid = rt?.effectiveProxyGroupId || a.proxyGroupId || 'direct';
+        return curPid === groupId && rt && ['STARTING', 'LOGGING_IN', 'RUNNING', 'TRANSFERRING'].includes(rt.status);
       }).length;
       shiftSummary.push({
         groupId,
@@ -1885,7 +2014,7 @@ export class Coordinator extends EventEmitter {
       runningAccounts: this.getRunningAccountsList().filter((a) => this.workers.get(a.id)?.status !== 'PAUSED_VISIBLE'),
       pausedIds: this._getPausedIdsSet(),
       timedOutIds: this._bossTimedOutIds,
-      proxyGroups,
+      proxyGroups: effProxyGroups,
       settings,
       bossWindow: bossWin,
       vnDate
@@ -1904,7 +2033,9 @@ export class Coordinator extends EventEmitter {
     return {
       schedulerRunning: this.schedulerRunning,
       system: this.getSystemMetrics(),
-      settings,
+      settings: rawSettings,
+      effectiveMaxConcurrentTabs: settings.maxConcurrentTabs,
+      autoWarp: this.autoWarp.getStatus(),
       proxyGroups,
       accounts: enrichedAccounts,
       shifts: shiftSummary,
