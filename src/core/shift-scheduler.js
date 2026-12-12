@@ -121,7 +121,8 @@ export function canStartAccountOnIp({ targetAccount, runningAccounts, proxyGroup
   const globalCap = Math.max(1, Math.min(MAX_ACCOUNTS_PER_IP, Number(settings?.maxAccountsPerIp) || MAX_ACCOUNTS_PER_IP));
   const pid = targetAccount.proxyGroupId || 'direct';
   const group = proxyGroups.find((g) => g.id === pid) || { id: pid, maxOnline: globalCap };
-  const cap = Math.max(1, Math.min(globalCap, Number(group.maxOnline) || globalCap, MAX_ACCOUNTS_PER_IP));
+  const rawMax = Number(group.maxOnline);
+  const cap = Number.isFinite(rawMax) ? Math.max(0, Math.min(globalCap, rawMax, MAX_ACCOUNTS_PER_IP)) : globalCap;
 
   const onlineSameIp = runningAccounts.filter(
     (a) => a.id !== targetAccount.id && (a.proxyGroupId || 'direct') === pid
@@ -131,7 +132,7 @@ export function canStartAccountOnIp({ targetAccount, runningAccounts, proxyGroup
       allowed: false,
       current: onlineSameIp.length,
       cap,
-      reason: `Nhóm IP "${group.name || pid}" đã đủ ${onlineSameIp.length}/${cap} acc online (giới hạn game <= 8 acc/IP).`
+      reason: `Nhóm IP "${group.name || pid}" đã đủ ${onlineSameIp.length}/${cap} acc online (giới hạn hiện tại <= ${cap} acc/IP).`
     };
   }
   return { allowed: true, current: onlineSameIp.length, cap };

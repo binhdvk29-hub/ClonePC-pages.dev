@@ -182,6 +182,29 @@ export function buildLoginAndProbeScript({ username, password, charName = '' }) 
   var cselEl = document.getElementById('csel');
   var csGoEl = document.getElementById('csGo');
   if (isVis(csGoEl) || isVis(cselEl)) {
+    var ipDuUntil = 0;
+    try { ipDuUntil = Number(localStorage.getItem('h5_ipdu') || 0) || 0; } catch (eIp) {}
+    var ipFullToast = '';
+    try {
+      var warnEls = document.querySelectorAll('#toast, .toast, [class*="toast"], .cs-warn');
+      for (var wi = 0; wi < warnEls.length; wi++) {
+        if (!isVis(warnEls[wi])) continue;
+        var wTxt = String(warnEls[wi].innerText || warnEls[wi].textContent || '').replace(/\\s+/g, ' ').trim();
+        if (wTxt && /đã đủ số tài khoản đang chơi|tối đa.*tài khoản.*ip|ip_du/i.test(wTxt)) {
+          ipFullToast = wTxt.slice(0, 140);
+          break;
+        }
+      }
+    } catch (eWarn) {}
+    if ((ipDuUntil && ipDuUntil > Date.now()) || ipFullToast) {
+      return {
+        phase: 'IP_FULL',
+        action: ipFullToast || 'IP này đã đủ số tài khoản đang chơi (ip_du)',
+        loginError: ipFullToast || 'IP đã đủ 8 tài khoản đang chơi (ip_du)',
+        ipFullUntil: ipDuUntil > Date.now() ? ipDuUntil : (Date.now() + 180000)
+      };
+    }
+
     var targetChar = norm(${JSON.stringify(charName)});
     var cardScope = isVis(cselEl) ? cselEl : document;
     var cards = cardScope.querySelectorAll('[data-slot], .cs-slot, .slot-card, .cs-card');

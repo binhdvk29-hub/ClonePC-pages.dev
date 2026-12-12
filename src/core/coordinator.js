@@ -147,9 +147,39 @@ export class Coordinator extends EventEmitter {
     return this.workers.get(accountId);
   }
 
+  _getMergedPersistedProxyGroups() {
+    return this.store.listProxyGroups().map((g) => {
+      if (g.type !== 'wireguard') return g;
+      const info = this.autoWarp.getCustomTunnelInfo(g.id);
+      if (!info || !info.alive) {
+        return {
+          ...g,
+          proxyUrl: '',
+          maxOnline: 0,
+          baseMaxOnline: g.maxOnline || 8,
+          ipLimited: false,
+          lastError: info?.lastError || ''
+        };
+      }
+      const baseMax = Math.min(g.maxOnline || 8, info.baseMaxOnline || 8);
+      const dynCap = Math.min(baseMax, Number.isFinite(Number(info.maxOnline)) ? Number(info.maxOnline) : baseMax);
+      return {
+        ...g,
+        proxyUrl: info.proxyUrl,
+        exitIp: info.exitIp,
+        colo: info.colo,
+        name: `${g.name} (${info.exitIp})${dynCap < baseMax ? ` [IP chia sẻ: ${dynCap}/${baseMax}]` : ''}`,
+        maxOnline: dynCap,
+        baseMaxOnline: baseMax,
+        ipLimited: dynCap < baseMax,
+        lastError: ''
+      };
+    });
+  }
+
   _getEffectiveTopology() {
     const accounts = this.store.listAccounts();
-    const proxyGroups = this.store.listProxyGroups();
+    const proxyGroups = this._getMergedPersistedProxyGroups();
     const activeWarpGroups = this.autoWarp.getActiveProxyGroups();
     const settings = this.store.getSettings();
     const runningEffectiveGroupById = new Map();
@@ -167,8 +197,37 @@ export class Coordinator extends EventEmitter {
     });
   }
 
-  _getEffectiveSettings(settings = this.store.getSettings(), activeWarpCount = this.autoWarp.getActiveProxyGroups().length) {
-    const effectiveMaxTabs = computeEffectiveMaxTabs({ settings, activeWarpCount });
+  _getEffectiveSettings(settings = this.store.getSettings()) {
+    const mergedPersisted = this._getMergedPersistedProxyGroups();
+    const accounts = this.store.listAccounts();
+    const assignedCountByGroup = new Map();
+    for (const a of accounts) {
+      if (!a.enabled) continue;
+      const pid = String(a.proxyGroupId || 'direct').trim() || 'direct';
+      assignedCountByGroup.set(pid, (assignedCountByGroup.get(pid) || 0) + 1);
+    }
+
+    const persistedExtraSlots = mergedPersisted
+      .filter((g) => g.id !== 'direct' && Boolean(g.proxyUrl))
+      .reduce((sum, g) => {
+        const cap = Math.max(0, Number(g.maxOnline) || 0);
+        if (cap <= 0) return sum;
+        const assigned = assignedCountByGroup.get(g.id) || 0;
+        const usesAutoPool = (g.type === 'wireguard' && g.autoPool !== false) || g.autoPool === true;
+        if (usesAutoPool) return sum + cap;
+        return assigned > 0 ? sum + Math.min(cap, assigned) : sum;
+      }, 0);
+
+    const warpExtraSlots = settings.autoWarpEnabled === true
+      ? this.autoWarp.getActiveProxyGroups().reduce((sum, g) => sum + Math.max(0, Number(g.maxOnline) || 0), 0)
+      : 0;
+
+    const extraSlots = persistedExtraSlots + warpExtraSlots;
+    const effectiveMaxTabs = computeEffectiveMaxTabs({
+      settings,
+      activeWarpCount: this.autoWarp.getActiveProxyGroups().length,
+      extraSlots
+    });
     if (effectiveMaxTabs === settings.maxConcurrentTabs) return settings;
     return { ...settings, maxConcurrentTabs: effectiveMaxTabs };
   }
@@ -177,28 +236,56 @@ export class Coordinator extends EventEmitter {
     if (this._autoWarpSyncInFlight) return;
     const settings = this.store.getSettings();
     const accounts = this.store.listAccounts();
-    const persistedIds = new Set(this.store.listProxyGroups().map((g) => g.id));
+    const rawProxyGroups = this.store.listProxyGroups();
+    const persistedIds = new Set(rawProxyGroups.map((g) => g.id));
     const maxPerIp = Math.max(1, Math.min(8, Number(settings.maxAccountsPerIp) || 8));
+    const wgGroups = this.schedulerRunning
+      ? rawProxyGroups.filter((g) => g.type === 'wireguard' && g.wgConfig)
+      : [];
+
     const directEnabledCount = accounts.filter((a) => {
       if (!a.enabled) return false;
       const pid = String(a.proxyGroupId || 'direct').trim() || 'direct';
       return pid === 'direct' || !persistedIds.has(pid);
     }).length;
 
+    const customActiveCount = this.autoWarp.customTunnels.size;
+    const customChanged = wgGroups.length !== customActiveCount || wgGroups.some((g) => {
+      const cur = this.autoWarp.customTunnels.get(g.id);
+      return !cur || cur.configSig !== JSON.stringify(g.wgConfig);
+    });
+
+    const wgAutoSlots = wgGroups
+      .filter((g) => g.autoPool !== false)
+      .reduce((sum, g) => {
+        const info = this.autoWarp.getCustomTunnelInfo(g.id);
+        const cap = info?.alive ? Number(info.maxOnline) : (this.autoWarp.customErrors.has(g.id) ? 0 : Math.min(maxPerIp, Number(g.maxOnline) || maxPerIp));
+        return sum + Math.max(0, Number.isFinite(cap) ? cap : 0);
+      }, 0);
+
     let neededCount = 0;
-    if (this.schedulerRunning && settings.autoWarpEnabled !== false && directEnabledCount > maxPerIp) {
+    const uncoveredDirect = Math.max(0, directEnabledCount - maxPerIp - wgAutoSlots);
+    if (this.schedulerRunning && settings.autoWarpEnabled === true && uncoveredDirect > 0) {
       const capTunnels = Math.max(1, Math.min(3, Number(settings.autoWarpMaxTunnels) || 1));
-      neededCount = Math.min(capTunnels, Math.max(0, Math.ceil(directEnabledCount / maxPerIp) - 1));
+      neededCount = Math.min(capTunnels, Math.ceil(uncoveredDirect / maxPerIp));
     }
 
     const activeCount = this.autoWarp.getActiveProxyGroups().length;
-    if (neededCount === activeCount) return;
-    if (neededCount > 0 && this.autoWarp.state === 'FALLBACK' && this.autoWarp.lastError) return;
+    const skipWarp = neededCount > 0 && this.autoWarp.state === 'FALLBACK' && this.autoWarp.lastError;
+    const warpChanged = !skipWarp && neededCount !== activeCount;
+    if (!customChanged && !warpChanged) return;
 
     this._autoWarpSyncInFlight = true;
-    this.autoWarp.ensureTunnels({ neededCount, gameUrl: settings.gameUrl })
-      .then((groups) => {
-        if (this.schedulerRunning && groups.length > activeCount) {
+    Promise.resolve()
+      .then(async () => {
+        if (customChanged) {
+          await this.autoWarp.ensureCustomWireGuardTunnels(wgGroups, { gameUrl: settings.gameUrl });
+        }
+        let nextWarpGroups = this.autoWarp.getActiveProxyGroups();
+        if (warpChanged) {
+          nextWarpGroups = await this.autoWarp.ensureTunnels({ neededCount, gameUrl: settings.gameUrl });
+        }
+        if (this.schedulerRunning && (nextWarpGroups.length > activeCount || this.autoWarp.customTunnels.size > customActiveCount)) {
           this._runSchedulerStep().catch(() => {});
         }
       })
@@ -974,7 +1061,26 @@ export class Coordinator extends EventEmitter {
           rt.status = 'LOGGING_IN';
           rt.autoInstalled = false;
         }
-        if (probe.phase === 'LOADING') {
+        if (probe.phase === 'IP_FULL') {
+          const curGroupId = rt.effectiveProxyGroupId || acc.proxyGroupId || 'direct';
+          const isManagedTunnel = curGroupId.startsWith('auto-warp-') || Boolean(this.autoWarp.getCustomTunnelInfo(curGroupId));
+          if (isManagedTunnel) {
+            const confirmedInGameCount = this.getRunningAccountsList().filter((a) => {
+              if (a.id === accountId) return false;
+              const oRt = this.workers.get(a.id);
+              const oGroup = oRt?.effectiveProxyGroupId || a.proxyGroupId || 'direct';
+              return oGroup === curGroupId && oRt && ['RUNNING', 'TRANSFERRING'].includes(oRt.status);
+            }).length;
+            this.autoWarp.reportIpFull(curGroupId, confirmedInGameCount);
+            await this.stopAccount(accountId, { gracefulLogout: false }).catch(() => {});
+            this._log(accountId, `🔄 [${acc.username}] Thoát khỏi ${curGroupId} bị đầy IP (ip_du) → chuyển sang IP Gốc / luân phiên an toàn`, 'warn');
+            if (this.schedulerRunning) {
+              this._runSchedulerStep().catch(() => {});
+            }
+            return;
+          }
+          rt.error = probe.loginError || 'IP đã đủ 8 tài khoản đang chơi (ip_du)';
+        } else if (probe.phase === 'LOADING') {
           if (!rt.loadingSince) rt.loadingSince = Date.now();
           if (
             Date.now() - rt.loadingSince >= 45_000 &&
@@ -1326,9 +1432,13 @@ export class Coordinator extends EventEmitter {
       await Promise.allSettled(runningIds.map((id) => this._pollWorker(id)));
 
       if (this.schedulerRunning) {
-        if (this.autoWarp.getActiveProxyGroups().length > 0 && Date.now() - this._lastWarpHealthCheckAt >= 60_000) {
+        const hasManaged = this.autoWarp.getActiveProxyGroups().length > 0 || this.autoWarp.customTunnels.size > 0;
+        if (hasManaged && Date.now() - this._lastWarpHealthCheckAt >= 60_000) {
           this._lastWarpHealthCheckAt = Date.now();
           this.autoWarp.checkHealthAndRecover().catch(() => {});
+          if (this.autoWarp.maybeProbeExpandCaps()) {
+            this._runSchedulerStep().catch(() => {});
+          }
         }
         await this._runSchedulerStep().catch(() => {});
       }
@@ -1914,9 +2024,36 @@ export class Coordinator extends EventEmitter {
     return { ok: true, tabsCleaned: cleaned, orphansKilled: orphanRes.killedCount, system };
   }
 
+  sanitizeProxyGroupForUi(g) {
+    if (!g || g.type !== 'wireguard') return g;
+    const { wgConfig, ...rest } = g;
+    return {
+      ...rest,
+      hasWgConfig: Boolean(wgConfig),
+      wgEndpoint: wgConfig ? `${wgConfig.endpointHost}:${wgConfig.endpointPort}` : '',
+      liveTunnel: this.autoWarp.getCustomTunnelInfo(g.id)
+    };
+  }
+
+  async testWireGuardProxy(groupId) {
+    const g = this.store.listProxyGroups().find((x) => x.id === groupId);
+    if (!g || g.type !== 'wireguard' || !g.wgConfig) {
+      throw new Error('Không tìm thấy cấu hình WireGuard cho nhóm này.');
+    }
+    const res = await this.autoWarp.testWireGuardConfig(g.wgConfig, {
+      gameUrl: this.store.getSettings().gameUrl
+    });
+    this._log(
+      null,
+      `🧪 Kiểm tra WireGuard [${g.name}]: Exit IP ${res.exitIp}${res.colo ? ` (${res.colo})` : ''} ${res.distinctFromHost ? '(khác IP Gốc ✅)' : '(TRÙNG IP Gốc ⚠️)'}`,
+      res.distinctFromHost ? 'success' : 'warn'
+    );
+    return res;
+  }
+
   getDashboardSnapshot() {
     const rawAccounts = this.store.listAccounts();
-    const proxyGroups = this.store.listProxyGroups();
+    const proxyGroups = this.store.listProxyGroups().map((g) => this.sanitizeProxyGroupForUi(g));
     const rawSettings = this.store.getSettings();
     const topo = this._getEffectiveTopology();
     const accounts = topo.accounts;

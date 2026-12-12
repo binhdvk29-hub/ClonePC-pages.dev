@@ -130,7 +130,7 @@ function renderAll() {
         </div>
       </div>
     `);
-  } else if (autoWarp.activeCount === 0 && autoWarp.lastError && state.settings?.autoWarpEnabled !== false) {
+  } else if (autoWarp.activeCount === 0 && autoWarp.lastError && Boolean(state.settings?.autoWarpEnabled)) {
     warpExtraChips.push(`
       <div class="proxy-chip">
         <div>
@@ -927,20 +927,66 @@ document.getElementById('btnRunBulk').onclick = async () => {
 
 // Proxy manager
 function renderProxyListEdit() {
-  document.getElementById('proxyListEdit').innerHTML = (state.proxyGroups || []).map((g) => `
-    <div class="proxy-chip" style="margin-bottom:6px;width:100%">
-      <div>
-        <b>${esc(g.name)}</b> <span class="muted">[${esc(g.id)}]</span>
-        <div class="muted">${g.proxyUrl ? esc(g.proxyUrl) : 'Mạng trực tiếp PC'} — Max ${g.maxOnline}/IP</div>
+  document.getElementById('proxyListEdit').innerHTML = (state.proxyGroups || []).map((g) => {
+    const isWg = g.type === 'wireguard';
+    const live = g.liveTunnel;
+    const wgLine = isWg
+      ? `🔐 WireGuard (${esc(g.wgEndpoint || '')})${g.autoPool !== false ? ' · Auto-Pool' : ''}${live?.alive ? ` · <span style="color:#6ee7b7">Exit: ${esc(live.exitIp)}${live.colo ? ` (${esc(live.colo)})` : ''} · ${live.maxOnline}/${live.baseMaxOnline} slot</span>` : (live?.lastError ? ` · <span style="color:#fca5a5">${esc(live.lastError)}</span>` : ' · Chờ chạy')}`
+      : (g.proxyUrl ? esc(g.proxyUrl) : 'Mạng trực tiếp PC');
+    return `
+      <div class="proxy-chip" style="margin-bottom:6px;width:100%">
+        <div>
+          <b>${esc(g.name)}</b> <span class="muted">[${esc(g.id)}]</span>
+          <div class="muted">${wgLine} — Max ${g.maxOnline}/IP</div>
+        </div>
+        <div style="display:flex;gap:6px;align-items:center;">
+          ${isWg ? `<button class="sm info" data-test-wg="${esc(g.id)}">🧪 Test IP</button>` : ''}
+          ${g.id !== 'direct' ? `<button class="sm danger" data-del-px="${esc(g.id)}">Xóa</button>` : ''}
+        </div>
       </div>
-      ${g.id !== 'direct' ? `<button class="sm danger" data-del-px="${esc(g.id)}">Xóa</button>` : ''}
-    </div>
-  `).join('');
+    `;
+  }).join('');
 }
 document.getElementById('btnProxyMgr').onclick = () => {
   renderProxyListEdit();
   document.getElementById('dlgProxy').showModal();
 };
+document.getElementById('wgFile')?.addEventListener('change', (ev) => {
+  const file = ev.target?.files?.[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = () => {
+    document.getElementById('wgConfText').value = String(reader.result || '');
+    const nameEl = document.getElementById('wgName');
+    if (nameEl && !nameEl.value.trim()) {
+      nameEl.value = String(file.name || '').replace(/\.(conf|txt)$/i, '');
+    }
+  };
+  reader.readAsText(file);
+});
+document.getElementById('btnAddWgProxy')?.addEventListener('click', async () => {
+  const wgConfText = document.getElementById('wgConfText').value.trim();
+  if (!wgConfText) {
+    alert('Hãy chọn file .conf hoặc dán nội dung cấu hình WireGuard trước.');
+    return;
+  }
+  try {
+    await api('/api/proxies', 'POST', {
+      type: 'wireguard',
+      name: document.getElementById('wgName').value.trim(),
+      wgConfText,
+      autoPool: Boolean(document.getElementById('wgAutoPool')?.checked),
+      maxOnline: Number(document.getElementById('wgMax').value || 8)
+    });
+    document.getElementById('wgName').value = '';
+    document.getElementById('wgConfText').value = '';
+    const fileEl = document.getElementById('wgFile');
+    if (fileEl) fileEl.value = '';
+    renderProxyListEdit();
+  } catch (err) {
+    alert(err.message);
+  }
+});
 document.getElementById('btnAddProxy').onclick = async () => {
   try {
     await api('/api/proxies', 'POST', {
@@ -956,6 +1002,23 @@ document.getElementById('btnAddProxy').onclick = async () => {
   }
 };
 document.getElementById('proxyListEdit').addEventListener('click', async (ev) => {
+  const testId = ev.target?.dataset?.testWg;
+  if (testId) {
+    const btn = ev.target;
+    const prev = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = '⏳ Đang test...';
+    try {
+      const r = await api(`/api/proxies/${encodeURIComponent(testId)}/test-wg`, 'POST');
+      alert(`✅ WireGuard kết nối tốt tới game!\nExit IP: ${r.exitIp}${r.colo ? ` (${r.colo})` : ''}\nIP gốc máy: ${r.hostDirectIp || '?'}\nKhác IP gốc: ${r.distinctFromHost ? 'Có (+8 slot sạch!)' : 'KHÔNG (trùng IP!)'}`);
+    } catch (err) {
+      alert(`❌ Lỗi test WireGuard: ${err.message}`);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = prev;
+    }
+    return;
+  }
   const id = ev.target?.dataset?.delPx;
   if (!id) return;
   try {
@@ -1011,7 +1074,7 @@ document.getElementById('btnSettings').onclick = () => {
   document.getElementById('setShiftEarly').checked = s.autoSwitchWhenDailyDone !== false;
   document.getElementById('setMainYield').checked = s.mainYieldSlotWhenDone !== false;
   document.getElementById('setBossHkOn').checked = s.bossHkSchedulerEnabled !== false;
-  document.getElementById('setAutoWarp').checked = s.autoWarpEnabled !== false;
+  document.getElementById('setAutoWarp').checked = Boolean(s.autoWarpEnabled);
   renderEngineBox(state.system);
   document.getElementById('dlgSettings').showModal();
 };

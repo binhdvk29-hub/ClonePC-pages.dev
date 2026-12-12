@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { parseWireGuardConf } from '../core/auto-warp.js';
 
 export const DEFAULT_GAME_URL = 'https://volamidle.pages.dev';
 export const MAX_ACCOUNTS_PER_IP = 8;
@@ -147,7 +148,8 @@ export function defaultSettings() {
     bossHkPrepMinutes: 3,
     bossHkMaxFightMinutes: 0,
     bossHkBurstMaxTabs: 16,
-    autoWarpEnabled: true,
+    autoWarpEnabled: false,
+    autoWarpOptInMigrated: true,
     autoWarpMaxTunnels: 1,
     githubRepo: 'binhdvk29-hub/ClonePC-pages.dev',
     githubBranch: 'main'
@@ -442,6 +444,11 @@ export class ConfigStore {
       const hasDirect = groups.some((g) => g.id === 'direct');
       const proxyGroups = hasDirect ? groups : [defaultDirectProxyGroup(), ...groups];
       let migrated = false;
+      if (!parsed.settings || !parsed.settings.autoWarpOptInMigrated) {
+        settings.autoWarpEnabled = false;
+        settings.autoWarpOptInMigrated = true;
+        migrated = true;
+      }
       const accounts = Array.isArray(parsed.accounts)
         ? parsed.accounts.map((a) => {
           const norm = normalizeAccount(a);
@@ -458,6 +465,9 @@ export class ConfigStore {
         proxyGroups: proxyGroups.map((g) => ({
           ...defaultDirectProxyGroup(),
           ...g,
+          type: g.type || (g.id === 'direct' ? 'direct' : 'proxy'),
+          autoPool: g.type === 'wireguard' ? (g.autoPool !== false) : Boolean(g.autoPool),
+          wgConfig: g.wgConfig || null,
           maxOnline: Math.max(1, Math.min(MAX_ACCOUNTS_PER_IP, Number(g.maxOnline || MAX_ACCOUNTS_PER_IP)))
         })),
         accounts
@@ -508,7 +518,8 @@ export class ConfigStore {
     const maxFightParsed = Number(patch.bossHkMaxFightMinutes !== undefined ? patch.bossHkMaxFightMinutes : next.bossHkMaxFightMinutes);
     next.bossHkMaxFightMinutes = Number.isFinite(maxFightParsed) ? Math.max(0, Math.min(30, Math.floor(maxFightParsed))) : 0;
     next.bossHkBurstMaxTabs = Math.max(8, Math.min(64, Number(next.bossHkBurstMaxTabs) || 16));
-    next.autoWarpEnabled = next.autoWarpEnabled !== false;
+    next.autoWarpEnabled = Boolean(next.autoWarpEnabled);
+    next.autoWarpOptInMigrated = true;
     next.autoWarpMaxTunnels = Math.max(1, Math.min(3, Math.floor(Number(next.autoWarpMaxTunnels) || 1)));
     next.githubRepo = String(next.githubRepo || 'binhdvk29-hub/ClonePC-pages.dev').trim() || 'binhdvk29-hub/ClonePC-pages.dev';
     next.githubBranch = String(next.githubBranch || 'main').trim() || 'main';
@@ -524,19 +535,54 @@ export class ConfigStore {
   upsertProxyGroup(input) {
     const id = String(input.id || crypto.randomUUID()).trim();
     const isDirect = id === 'direct';
-    const parsed = isDirect
-      ? { proxyUrl: '', username: '', password: '' }
-      : parseProxyInput(input.proxyUrl || input.rawProxy || '');
-    const maxOnline = Math.max(1, Math.min(MAX_ACCOUNTS_PER_IP, Number(input.maxOnline || MAX_ACCOUNTS_PER_IP)));
-    const record = {
-      id,
-      name: String(input.name || (isDirect ? 'IP Gốc (Mạng nhà)' : parsed.proxyUrl || id)).trim(),
-      proxyUrl: parsed.proxyUrl,
-      username: input.username !== undefined ? String(input.username).trim() : parsed.username,
-      password: input.password !== undefined ? String(input.password) : parsed.password,
-      maxOnline,
-      notes: String(input.notes || '').trim()
-    };
+    const existing = this.data.proxyGroups.find((g) => g.id === id) || null;
+    const maxOnline = Math.max(1, Math.min(MAX_ACCOUNTS_PER_IP, Number(input.maxOnline || existing?.maxOnline || MAX_ACCOUNTS_PER_IP)));
+    const isWireGuard = !isDirect && (
+      input.type === 'wireguard' ||
+      Boolean(input.wgConfText && String(input.wgConfText).trim()) ||
+      Boolean(input.wgConfig) ||
+      (existing?.type === 'wireguard' && !input.rawProxy && !input.proxyUrl)
+    );
+
+    let record;
+    if (isWireGuard) {
+      let wgConfig = input.wgConfig || null;
+      if (!wgConfig && input.wgConfText) {
+        wgConfig = parseWireGuardConf(input.wgConfText);
+      }
+      if (!wgConfig && existing?.wgConfig) {
+        wgConfig = existing.wgConfig;
+      }
+      if (!wgConfig) {
+        throw new Error('Thiếu nội dung cấu hình WireGuard (.conf).');
+      }
+      record = {
+        id,
+        type: 'wireguard',
+        name: String(input.name || existing?.name || `WireGuard (${wgConfig.endpointHost})`).trim(),
+        proxyUrl: '',
+        username: '',
+        password: '',
+        wgConfig,
+        autoPool: input.autoPool !== undefined ? Boolean(input.autoPool) : (existing ? existing.autoPool !== false : true),
+        maxOnline,
+        notes: String(input.notes ?? existing?.notes ?? '').trim()
+      };
+    } else {
+      const parsed = isDirect
+        ? { proxyUrl: '', username: '', password: '' }
+        : parseProxyInput(input.proxyUrl || input.rawProxy || '');
+      record = {
+        id,
+        type: isDirect ? 'direct' : 'proxy',
+        name: String(input.name || (isDirect ? 'IP Gốc (Mạng nhà)' : parsed.proxyUrl || id)).trim(),
+        proxyUrl: parsed.proxyUrl,
+        username: input.username !== undefined ? String(input.username).trim() : parsed.username,
+        password: input.password !== undefined ? String(input.password) : parsed.password,
+        maxOnline,
+        notes: String(input.notes || '').trim()
+      };
+    }
     const idx = this.data.proxyGroups.findIndex((g) => g.id === id);
     if (idx >= 0) this.data.proxyGroups[idx] = record;
     else this.data.proxyGroups.push(record);
@@ -1029,7 +1075,9 @@ export class ConfigStore {
   saveSessionSnapshot(accId, snapshot) {
     if (!snapshot || typeof snapshot !== 'object') return;
     this.ensureDirs();
+    const clean = { ...snapshot };
+    delete clean.h5_ipdu;
     const p = this.sessionFilePath(accId);
-    fs.writeFileSync(p, JSON.stringify(snapshot), 'utf8');
+    fs.writeFileSync(p, JSON.stringify(clean), 'utf8');
   }
 }

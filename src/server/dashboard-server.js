@@ -219,7 +219,12 @@ export function createDashboardServer({ store, coordinator, shutdownToken = '', 
         const body = await readJsonBody(req);
         const record = store.upsertProxyGroup(body);
         broadcast('state', coordinator.getDashboardSnapshot());
-        return sendJson(res, 200, { ok: true, proxyGroup: record });
+        return sendJson(res, 200, { ok: true, proxyGroup: coordinator.sanitizeProxyGroupForUi(record) });
+      }
+      const proxyTestWgMatch = p.match(/^\/api\/proxies\/([^/]+)\/test-wg$/);
+      if (m === 'POST' && proxyTestWgMatch) {
+        const result = await coordinator.testWireGuardProxy(decodeURIComponent(proxyTestWgMatch[1]));
+        return sendJson(res, 200, result);
       }
       const proxyRotateMatch = p.match(/^\/api\/proxies\/([^/]+)\/rotate$/);
       if (m === 'POST' && proxyRotateMatch) {

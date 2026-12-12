@@ -311,15 +311,29 @@
     <div class="dlg-body">
       <div id="proxyListEdit" style="margin-bottom:14px;"></div>
       <hr class="sep" />
-      <h4 style="margin:0 0 8px 0;">Thêm Proxy mới</h4>
+      <h4 style="margin:0 0 8px 0;">Thêm Proxy HTTP / SOCKS5</h4>
       <div class="grid-2">
         <div class="field"><label>Tên gợi nhớ</label><input type="text" id="pxName" placeholder="VD: Proxy VN #1" /></div>
         <div class="field"><label>Chuỗi Proxy (http://user:pass@ip:port, socks5://ip:port, ip:port:user:pass)</label><input type="text" id="pxRaw" placeholder="103.1.2.3:8080:user:pass" /></div>
         <div class="field"><label>Giới hạn acc/IP (1-8)</label><input type="number" id="pxMax" value="8" min="1" max="8" /></div>
       </div>
+      <hr class="sep" />
+      <h4 style="margin:0 0 6px 0;">🔐 Nạp file WireGuard <code>.conf</code> (ProtonVPN Free / VPN khác — IP sạch +8 slot)</h4>
+      <div class="muted" style="font-size:12px;margin-bottom:8px;">Tải file <code>.conf</code> từ ProtonVPN (chọn Japan / Netherlands / US Free để ít đụng người chơi VN) rồi chọn file hoặc dán nội dung vào đây. App tự chạy ngầm qua <code>wireproxy</code>, không cần bật app VPN hệ thống.</div>
+      <div class="grid-2">
+        <div class="field"><label>Tên gợi nhớ VPN</label><input type="text" id="wgName" placeholder="VD: ProtonVPN Japan #1" /></div>
+        <div class="field"><label>Chọn file .conf từ máy</label><input type="file" id="wgFile" accept=".conf,.txt" /></div>
+        <div class="field"><label>Giới hạn acc/IP (1-8)</label><input type="number" id="wgMax" value="8" min="1" max="8" /></div>
+        <div class="field" style="display:flex;align-items:flex-end;"><label class="chk"><input type="checkbox" id="wgAutoPool" checked /> Tự động dùng chung cho acc vượt ngưỡng 8/IP</label></div>
+      </div>
+      <div class="field" style="margin-top:8px;">
+        <label>Nội dung cấu hình WireGuard (<code>[Interface]</code> &amp; <code>[Peer]</code>)</label>
+        <textarea id="wgConfText" rows="5" placeholder="[Interface]&#10;PrivateKey = ...&#10;Address = 10.2.0.2/32&#10;&#10;[Peer]&#10;PublicKey = ...&#10;Endpoint = ...:51820"></textarea>
+      </div>
     </div>
     <div class="dlg-foot">
       <button onclick="document.getElementById('dlgProxy').close()">Đóng</button>
+      <button class="info" id="btnAddWgProxy">🔐 + Nạp WireGuard .conf</button>
       <button class="primary" id="btnAddProxy">+ Thêm Proxy</button>
     </div>
   </dialog>
@@ -370,7 +384,7 @@
         <label class="chk"><input type="checkbox" id="setShiftEarly" /> Đổi ca sớm khi xong Dã Tẩu &amp; đã dồn Thư</label>
         <label class="chk"><input type="checkbox" id="setMainYield" /> Tài khoản Main cũng tự out nhường slot khi xong</label>
         <label class="chk"><input type="checkbox" id="setBossHkOn" /> Tự động ưu tiên Boss Hoàng Kim (12:00, 15:30, 19:30, 22:00)</label>
-        <label class="chk"><input type="checkbox" id="setAutoWarp" /> Tự động mở rộng IP miễn phí qua Cloudflare WARP (khi &gt; 8 acc không có proxy tay)</label>
+        <label class="chk"><input type="checkbox" id="setAutoWarp" /> Tự động mở rộng IP bằng Cloudflare WARP miễn phí (tùy chọn — dễ trùng IP dùng chung; khuyên dùng nạp WireGuard .conf trong Proxy / IP)</label>
       </div>
       <hr class="sep" />
       <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;background:var(--panel-2);padding:10px 12px;border-radius:8px;border:1px solid var(--border);">

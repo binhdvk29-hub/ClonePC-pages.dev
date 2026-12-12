@@ -4,14 +4,18 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
+  AutoWarpManager,
   buildEffectiveTopology,
   buildWireproxyConfig,
   computeEffectiveMaxTabs,
   dedupeVerifiedTunnels,
   generateWireGuardKeyPair,
-  parseCloudflareTrace
+  parseCloudflareTrace,
+  parseWireGuardConf
 } from '../src/core/auto-warp.js';
 import { ConfigStore, defaultDirectProxyGroup } from '../src/config/store.js';
+import { buildLoginAndProbeScript } from '../src/inject/login-step.js';
+import { canStartAccountOnIp } from '../src/core/shift-scheduler.js';
 
 test('generateWireGuardKeyPair returns valid 32-byte base64 X25519 keys', () => {
   const { privateKey, publicKey } = generateWireGuardKeyPair();
@@ -103,6 +107,14 @@ test('buildEffectiveTopology pins MAIN/direct first, routes 9..16 to auto-warp-1
 
 test('computeEffectiveMaxTabs safely expands default 8 on >=12GB hosts and respects custom limits', () => {
   assert.equal(
+    computeEffectiveMaxTabs({ settings: { maxConcurrentTabs: 8, autoWarpEnabled: false }, extraSlots: 0, totalRamGb: 16, freeRamGb: 8 }),
+    8
+  );
+  assert.equal(
+    computeEffectiveMaxTabs({ settings: { maxConcurrentTabs: 8, autoWarpEnabled: false }, extraSlots: 8, totalRamGb: 16, freeRamGb: 8 }),
+    16
+  );
+  assert.equal(
     computeEffectiveMaxTabs({ settings: { maxConcurrentTabs: 8, autoWarpEnabled: true }, activeWarpCount: 1, totalRamGb: 16, freeRamGb: 8 }),
     16
   );
@@ -124,17 +136,219 @@ test('computeEffectiveMaxTabs safely expands default 8 on >=12GB hosts and respe
   );
 });
 
-test('ConfigStore defaults and validates autoWarpEnabled & autoWarpMaxTunnels', () => {
+test('ConfigStore defaults autoWarpEnabled=false, migrates legacy v1.2.3 opt-out db once, and validates explicit opt-in', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'clonepc-warp-store-'));
   try {
     const store = new ConfigStore(dir);
     store.load();
-    assert.equal(store.getSettings().autoWarpEnabled, true);
+    assert.equal(store.getSettings().autoWarpEnabled, false);
+    assert.equal(store.getSettings().autoWarpOptInMigrated, true);
     assert.equal(store.getSettings().autoWarpMaxTunnels, 1);
-    const updated = store.updateSettings({ autoWarpEnabled: false, autoWarpMaxTunnels: 99 });
-    assert.equal(updated.autoWarpEnabled, false);
+
+    // Simulate legacy v1.2.3 db without autoWarpOptInMigrated
+    const legacyDb = JSON.parse(fs.readFileSync(store.dbPath, 'utf8'));
+    legacyDb.settings.autoWarpEnabled = true;
+    delete legacyDb.settings.autoWarpOptInMigrated;
+    fs.writeFileSync(store.dbPath, JSON.stringify(legacyDb, null, 2), 'utf8');
+
+    const migratedStore = new ConfigStore(dir);
+    migratedStore.load();
+    assert.equal(migratedStore.getSettings().autoWarpEnabled, false);
+    assert.equal(migratedStore.getSettings().autoWarpOptInMigrated, true);
+
+    // Explicit opt-in persists across reloads
+    const updated = migratedStore.updateSettings({ autoWarpEnabled: true, autoWarpMaxTunnels: 99 });
+    assert.equal(updated.autoWarpEnabled, true);
     assert.equal(updated.autoWarpMaxTunnels, 3);
+
+    const store3 = new ConfigStore(dir);
+    store3.load();
+    assert.equal(store3.getSettings().autoWarpEnabled, true);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('parseWireGuardConf parses ProtonVPN-style .conf with comments and rejects invalid keys', () => {
+  const { privateKey, publicKey } = generateWireGuardKeyPair();
+  const { publicKey: peerPub } = generateWireGuardKeyPair();
+  const { privateKey: psk } = generateWireGuardKeyPair();
+  const raw = [
+    '[Interface]',
+    '# Key for ProtonVPN Free',
+    `PrivateKey = ${privateKey}`,
+    'Address = 10.2.0.2/32, fd00::2/128',
+    'DNS = 10.2.0.1, 1.1.1.1',
+    'MTU = 1420',
+    '',
+    '[Peer]',
+    `PublicKey = ${peerPub}`,
+    `PresharedKey = ${psk}`,
+    'AllowedIPs = 0.0.0.0/0, ::/0',
+    'Endpoint = 185.159.157.5:51820'
+  ].join('\n');
+
+  const parsed = parseWireGuardConf(raw);
+  assert.equal(parsed.privateKey, privateKey);
+  assert.equal(parsed.ipv4, '10.2.0.2');
+  assert.equal(parsed.dns, '10.2.0.1');
+  assert.equal(parsed.mtu, 1420);
+  assert.equal(parsed.peerPublicKey, peerPub);
+  assert.equal(parsed.presharedKey, psk);
+  assert.equal(parsed.endpointHost, '185.159.157.5');
+  assert.equal(parsed.endpointPort, 51820);
+
+  const ini = buildWireproxyConfig({ ...parsed, socksPort: 41000 });
+  assert.match(ini, new RegExp(`DNS = 10\\.2\\.0\\.1`));
+  assert.match(ini, new RegExp(`MTU = 1420`));
+  assert.match(ini, new RegExp(`PresharedKey = ${psk.replace(/[+/=]/g, '\\$&')}`));
+
+  assert.throws(() => parseWireGuardConf('[Interface]\nPrivateKey = bad\n'), /PrivateKey/);
+});
+
+test('AutoWarpManager reportIpFull shrinks dynamicCap and maybeProbeExpandCaps recovers +1 after 10m', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'clonepc-ipdu-'));
+  try {
+    const mgr = new AutoWarpManager({ dataDir: dir });
+    const fakeProc = { exitCode: null, pid: 999999 };
+    mgr.tunnels.push({
+      index: 1,
+      groupId: 'auto-warp-1',
+      socksPort: 40101,
+      exitIp: '104.28.222.73',
+      colo: 'HKG',
+      portUsed: 2408,
+      baseMaxOnline: 8,
+      dynamicCap: 8,
+      lastIpFullAt: 0,
+      nextExpandProbeAt: 0,
+      proc: fakeProc
+    });
+
+    const rep = mgr.reportIpFull('auto-warp-1', 1);
+    assert.equal(rep.found, true);
+    assert.equal(rep.dynamicCap, 1);
+    assert.equal(mgr.getActiveProxyGroups()[0].maxOnline, 1);
+    assert.equal(mgr.getActiveProxyGroups()[0].ipLimited, true);
+
+    // Before 10m -> no change
+    const beforeMs = mgr.tunnels[0].nextExpandProbeAt - 1000;
+    assert.equal(mgr.maybeProbeExpandCaps(beforeMs), false);
+    assert.equal(mgr.tunnels[0].dynamicCap, 1);
+
+    // After 10m -> increments by +1
+    const afterMs = mgr.tunnels[0].nextExpandProbeAt + 1000;
+    assert.equal(mgr.maybeProbeExpandCaps(afterMs), true);
+    assert.equal(mgr.tunnels[0].dynamicCap, 2);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('buildEffectiveTopology respects maxOnline=1, maxOnline=0, and prioritizes custom WireGuard autoPool before Auto-WARP', () => {
+  const baseAccounts = Array.from({ length: 16 }, (_, i) => ({
+    id: `a${i + 1}`,
+    username: `u${i + 1}`,
+    role: i === 0 ? 'MAIN' : 'CLONE',
+    enabled: true,
+    proxyGroupId: 'direct'
+  }));
+
+  // Case 1: auto-warp-1 dropped to 0 slots -> everyone returns to direct!
+  const resZero = buildEffectiveTopology({
+    accounts: baseAccounts,
+    proxyGroups: [defaultDirectProxyGroup()],
+    activeWarpGroups: [{ id: 'auto-warp-1', name: 'WARP', proxyUrl: 'socks5://127.0.0.1:40101', maxOnline: 0, autoManaged: true }]
+  });
+  assert.equal(resZero.accounts.every((a) => a.proxyGroupId === 'direct'), true);
+  assert.equal(canStartAccountOnIp({
+    targetAccount: { id: 'x1', proxyGroupId: 'auto-warp-1' },
+    runningAccounts: [],
+    proxyGroups: resZero.proxyGroups,
+    settings: { maxAccountsPerIp: 8 }
+  }).allowed, false);
+
+  // Case 2: custom WireGuard autoPool takes accounts 9..16 before Auto-WARP
+  const wgGroup = {
+    id: 'wg-proton-1',
+    type: 'wireguard',
+    name: 'Proton JP',
+    proxyUrl: 'socks5://127.0.0.1:40200',
+    autoPool: true,
+    maxOnline: 8
+  };
+  const warpGroup = {
+    id: 'auto-warp-1',
+    name: 'WARP',
+    proxyUrl: 'socks5://127.0.0.1:40101',
+    maxOnline: 1,
+    autoManaged: true
+  };
+  const resPriority = buildEffectiveTopology({
+    accounts: baseAccounts,
+    proxyGroups: [defaultDirectProxyGroup(), wgGroup],
+    activeWarpGroups: [warpGroup]
+  });
+  const counts = { direct: 0, 'wg-proton-1': 0, 'auto-warp-1': 0 };
+  for (const a of resPriority.accounts) counts[a.proxyGroupId] = (counts[a.proxyGroupId] || 0) + 1;
+  assert.deepEqual(counts, { direct: 8, 'wg-proton-1': 8, 'auto-warp-1': 0 });
+
+  assert.equal(
+    computeEffectiveMaxTabs({ settings: { maxConcurrentTabs: 8, autoWarpEnabled: true }, extraSlots: 1, totalRamGb: 16, freeRamGb: 8 }),
+    9
+  );
+});
+
+test('ConfigStore persists WireGuard group and strips h5_ipdu from session snapshots', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'clonepc-wg-store-'));
+  try {
+    const store = new ConfigStore(dir);
+    store.load();
+    const { privateKey } = generateWireGuardKeyPair();
+    const { publicKey: peerPub } = generateWireGuardKeyPair();
+    const conf = `[Interface]\nPrivateKey = ${privateKey}\nAddress = 10.2.0.2/32\n[Peer]\nPublicKey = ${peerPub}\nEndpoint = 185.159.157.5:51820\n`;
+    const rec = store.upsertProxyGroup({ type: 'wireguard', name: 'Proton Free', wgConfText: conf, autoPool: true, maxOnline: 8 });
+    assert.equal(rec.type, 'wireguard');
+    assert.equal(rec.wgConfig.endpointHost, '185.159.157.5');
+
+    const store2 = new ConfigStore(dir);
+    store2.load();
+    const reloaded = store2.listProxyGroups().find((g) => g.id === rec.id);
+    assert.equal(reloaded?.type, 'wireguard');
+    assert.equal(reloaded?.wgConfig?.ipv4, '10.2.0.2');
+
+    store2.saveSessionSnapshot('acc-1', { jxidle_slot: '0', h5_ipdu: String(Date.now() + 180000) });
+    const snap = store2.loadSessionSnapshot('acc-1');
+    assert.equal(snap.jxidle_slot, '0');
+    assert.equal(snap.h5_ipdu, undefined);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('buildLoginAndProbeScript detects active h5_ipdu and returns IP_FULL without clicking #csGo', async () => {
+  const src = buildLoginAndProbeScript({ username: 'u1', password: 'p1', charName: 'Hero' });
+  let csGoClicked = false;
+  const csGoEl = { id: 'csGo', disabled: false, offsetWidth: 100, offsetHeight: 40, click: () => { csGoClicked = true; } };
+  const cselEl = { id: 'csel', offsetWidth: 400, offsetHeight: 600, querySelectorAll: () => [] };
+  const elements = { csGo: csGoEl, csel: cselEl };
+  const storage = new Map([['h5_ipdu', String(Date.now() + 120_000)]]);
+  const doc = {
+    body: {},
+    documentElement: {},
+    readyState: 'complete',
+    getElementById: (id) => elements[id] || null,
+    querySelector: () => null,
+    querySelectorAll: () => []
+  };
+  const win = {
+    document: doc,
+    localStorage: { getItem: (k) => storage.get(k) ?? null },
+    getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1' }),
+    Event: class { constructor(t) { this.type = t; } }
+  };
+  const fn = new Function('window', 'document', 'localStorage', 'navigator', 'getComputedStyle', 'Event', `return (${src.replace(/;\s*$/, '')});`);
+  const probe = await fn(win, doc, win.localStorage, {}, win.getComputedStyle, win.Event);
+  assert.equal(probe.phase, 'IP_FULL');
+  assert.equal(csGoClicked, false);
 });

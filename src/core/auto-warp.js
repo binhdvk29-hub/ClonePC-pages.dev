@@ -41,7 +41,7 @@ export const WIREPROXY_TARGETS = {
   }
 };
 
-const WARP_FALLBACK_PORTS = [2408, 4500, 500];
+const WARP_FALLBACK_PORTS = [4500, 2408, 500];
 const MAX_ACCOUNTS_PER_IP_SAFE = 8;
 
 export function getWireproxyTargetSpec(platform = process.platform, arch = process.arch) {
@@ -78,12 +78,103 @@ export function parseCloudflareTrace(text = '') {
 }
 
 /**
+ * Parses a standard WireGuard `.conf` text (e.g., ProtonVPN Free / custom VPN) into normalized parameters.
+ */
+export function parseWireGuardConf(rawText = '') {
+  const lines = String(rawText || '').split(/\r?\n/);
+  let section = '';
+  const iface = {};
+  const peer = {};
+  for (const rawLine of lines) {
+    const clean = rawLine.replace(/\s*[#;].*$/, '').trim();
+    if (!clean) continue;
+    const secMatch = clean.match(/^\[([^\]]+)\]$/);
+    if (secMatch) {
+      section = secMatch[1].trim().toLowerCase();
+      continue;
+    }
+    const eqIdx = clean.indexOf('=');
+    if (eqIdx <= 0) continue;
+    const key = clean.slice(0, eqIdx).trim().toLowerCase();
+    const val = clean.slice(eqIdx + 1).trim();
+    if (section === 'interface') iface[key] = val;
+    else if (section === 'peer') peer[key] = val;
+  }
+
+  const isValidWgKey = (k) => {
+    try {
+      return Boolean(k) && Buffer.from(k, 'base64').length === 32;
+    } catch {
+      return false;
+    }
+  };
+
+  const privateKey = String(iface.privatekey || '').trim();
+  if (!isValidWgKey(privateKey)) {
+    throw new Error('File WireGuard thiếu hoặc sai PrivateKey (32-byte base64).');
+  }
+
+  const addrTokens = String(iface.address || '')
+    .split(',')
+    .map((s) => s.trim().split('/')[0].trim())
+    .filter((ip) => net.isIPv4(ip));
+  const ipv4 = addrTokens[0] || '';
+  if (!ipv4) {
+    throw new Error('File WireGuard thiếu địa chỉ IPv4 ở mục Address.');
+  }
+
+  const dnsTokens = String(iface.dns || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter((ip) => net.isIPv4(ip));
+  const dns = dnsTokens[0] || '1.1.1.1';
+
+  const mtuRaw = Number.parseInt(iface.mtu || '', 10);
+  const mtu = Number.isFinite(mtuRaw) && mtuRaw >= 576 && mtuRaw <= 1500 ? mtuRaw : 1280;
+
+  const peerPublicKey = String(peer.publickey || '').trim();
+  if (!isValidWgKey(peerPublicKey)) {
+    throw new Error('File WireGuard thiếu hoặc sai Peer PublicKey (32-byte base64).');
+  }
+
+  const presharedKeyRaw = String(peer.presharedkey || '').trim();
+  if (presharedKeyRaw && !isValidWgKey(presharedKeyRaw)) {
+    throw new Error('PresharedKey trong file WireGuard không hợp lệ.');
+  }
+
+  const epRaw = String(peer.endpoint || '').trim();
+  const epMatch = epRaw.match(/^\[?([^\]]+?)\]?:(\d+)$/);
+  if (!epMatch) {
+    throw new Error('File WireGuard thiếu Endpoint hợp lệ dạng host:port.');
+  }
+  const endpointHost = epMatch[1].trim();
+  const endpointPort = Number.parseInt(epMatch[2], 10);
+  if (!endpointHost || !Number.isInteger(endpointPort) || endpointPort < 1 || endpointPort > 65535) {
+    throw new Error('Cổng Endpoint trong file WireGuard không hợp lệ.');
+  }
+
+  return {
+    privateKey,
+    ipv4,
+    dns,
+    mtu,
+    peerPublicKey,
+    presharedKey: presharedKeyRaw,
+    endpointHost,
+    endpointPort
+  };
+}
+
+/**
  * Builds an IPv4-only wireproxy INI config with local loopback SOCKS5 listener.
  */
 export function buildWireproxyConfig({
   privateKey,
   ipv4 = '172.16.0.2',
+  dns = '1.1.1.1',
+  mtu = 1280,
   peerPublicKey,
+  presharedKey = '',
   endpointHost = 'engage.cloudflareclient.com',
   endpointPort = 2408,
   socksPort
@@ -91,18 +182,28 @@ export function buildWireproxyConfig({
   const cleanHost = String(endpointHost || 'engage.cloudflareclient.com').trim().replace(/:\d+$/, '');
   const cleanPort = Number(endpointPort) || 2408;
   const cleanAddr = String(ipv4 || '172.16.0.2').trim().split('/')[0];
+  const cleanDns = net.isIPv4(String(dns || '').trim()) ? String(dns).trim() : '1.1.1.1';
+  const cleanMtu = Number.isFinite(Number(mtu)) && Number(mtu) >= 576 ? Math.min(1500, Number(mtu)) : 1280;
+  const peerLines = [
+    '[Peer]',
+    `PublicKey = ${String(peerPublicKey || '').trim()}`
+  ];
+  if (presharedKey && String(presharedKey).trim()) {
+    peerLines.push(`PresharedKey = ${String(presharedKey).trim()}`);
+  }
+  peerLines.push(
+    `Endpoint = ${cleanHost}:${cleanPort}`,
+    'AllowedIPs = 0.0.0.0/0',
+    'PersistentKeepalive = 25'
+  );
   return [
     '[Interface]',
     `PrivateKey = ${String(privateKey || '').trim()}`,
     `Address = ${cleanAddr}/32`,
-    'DNS = 1.1.1.1',
-    'MTU = 1280',
+    `DNS = ${cleanDns}`,
+    `MTU = ${cleanMtu}`,
     '',
-    '[Peer]',
-    `PublicKey = ${String(peerPublicKey || '').trim()}`,
-    `Endpoint = ${cleanHost}:${cleanPort}`,
-    'AllowedIPs = 0.0.0.0/0',
-    'PersistentKeepalive = 25',
+    ...peerLines,
     '',
     '[Resolve]',
     'ResolveStrategy = ipv4',
@@ -286,7 +387,8 @@ export function dedupeVerifiedTunnels(tunnels = [], hostDirectIp = '') {
 }
 
 /**
- * Maps overflow `direct` accounts onto active runtime WARP groups without mutating stored accounts/proxyGroups.
+ * Maps overflow `direct` accounts onto active clean IP pools (custom WireGuard autoPool first, then Auto-WARP)
+ * without mutating stored accounts/proxyGroups. Respects each pool's live dynamicCap (`maxOnline`, including 0).
  */
 export function buildEffectiveTopology({
   accounts = [],
@@ -296,10 +398,22 @@ export function buildEffectiveTopology({
   settings = {}
 }) {
   const capPerIp = Math.max(1, Math.min(MAX_ACCOUNTS_PER_IP_SAFE, Number(settings.maxAccountsPerIp) || MAX_ACCOUNTS_PER_IP_SAFE));
+  const getPoolCap = (g) => {
+    const rawMax = Number(g?.maxOnline);
+    return Number.isFinite(rawMax) ? Math.max(0, Math.min(capPerIp, rawMax)) : capPerIp;
+  };
+
   const persistedById = new Map((proxyGroups || []).map((g) => [g.id, g]));
   const effectiveProxyGroups = [...(proxyGroups || []), ...(activeWarpGroups || [])];
   const effectiveById = new Map(effectiveProxyGroups.map((g) => [g.id, g]));
-  const poolIds = ['direct', ...(activeWarpGroups || []).map((g) => g.id)];
+
+  const customAutoPools = (proxyGroups || []).filter(
+    (g) => g.id !== 'direct' && g.autoPool === true && Boolean(g.proxyUrl) && getPoolCap(g) > 0
+  );
+  const warpAutoPools = (activeWarpGroups || []).filter((g) => getPoolCap(g) > 0);
+  const extraPools = [...customAutoPools, ...warpAutoPools];
+  const poolIds = ['direct', ...extraPools.map((g) => g.id)];
+  const poolCapById = new Map(poolIds.map((id) => [id, getPoolCap(effectiveById.get(id))]));
 
   const effectiveGroupByAccountId = new Map();
   const effectiveProxyNameByAccountId = new Map();
@@ -317,14 +431,14 @@ export function buildEffectiveTopology({
     }
 
     const stickyId = runningEffectiveGroupById instanceof Map ? runningEffectiveGroupById.get(acc.id) : '';
-    if (stickyId && effectiveById.has(stickyId) && poolCount.has(stickyId)) {
+    if (stickyId && effectiveById.has(stickyId) && (poolCapById.get(stickyId) || 0) > 0) {
       effectiveGroupByAccountId.set(acc.id, stickyId);
       effectiveProxyNameByAccountId.set(acc.id, effectiveById.get(stickyId)?.name || stickyId);
       if (acc.enabled) poolCount.set(stickyId, (poolCount.get(stickyId) || 0) + 1);
       continue;
     }
 
-    if (!acc.enabled || (activeWarpGroups || []).length === 0) {
+    if (!acc.enabled || extraPools.length === 0) {
       effectiveGroupByAccountId.set(acc.id, 'direct');
       effectiveProxyNameByAccountId.set(acc.id, effectiveById.get('direct')?.name || 'IP Gốc');
       if (acc.enabled) poolCount.set('direct', (poolCount.get('direct') || 0) + 1);
@@ -334,7 +448,7 @@ export function buildEffectiveTopology({
     unassignedDirect.push(acc);
   }
 
-  // Pass 2: assign enabled direct accounts across [direct, auto-warp-1, ...], prioritizing MAIN & keepRunning on direct
+  // Pass 2: assign enabled direct accounts across [direct, ...extraPools] up to each pool's live cap
   if (unassignedDirect.length > 0) {
     const ordered = unassignedDirect
       .map((acc, idx) => ({ acc, idx }))
@@ -345,19 +459,22 @@ export function buildEffectiveTopology({
       })
       .map((x) => x.acc);
 
+    const eligibleOverflowPools = poolIds.filter((pid) => (poolCapById.get(pid) || 0) > 0);
     for (const acc of ordered) {
       let chosenPool = '';
-      for (const pid of poolIds) {
-        if ((poolCount.get(pid) || 0) < capPerIp) {
+      for (const pid of eligibleOverflowPools) {
+        if ((poolCount.get(pid) || 0) < (poolCapById.get(pid) || 0)) {
           chosenPool = pid;
           break;
         }
       }
       if (!chosenPool) {
-        // Balanced round-robin overflow when total > 8 * pools.length
-        chosenPool = poolIds.reduce((best, pid) =>
-          (poolCount.get(pid) || 0) < (poolCount.get(best) || 0) ? pid : best
-        , poolIds[0]);
+        // Proportional balanced overflow by pool capacity (e.g. 8:1 or 8:8), skipping 0-cap pools
+        chosenPool = eligibleOverflowPools.reduce((best, pid) => {
+          const rBest = (poolCount.get(best) || 0) / Math.max(1, poolCapById.get(best) || 1);
+          const rCur = (poolCount.get(pid) || 0) / Math.max(1, poolCapById.get(pid) || 1);
+          return rCur < rBest ? pid : best;
+        }, eligibleOverflowPools[0] || 'direct');
       }
       poolCount.set(chosenPool, (poolCount.get(chosenPool) || 0) + 1);
       effectiveGroupByAccountId.set(acc.id, chosenPool);
@@ -379,20 +496,24 @@ export function buildEffectiveTopology({
 }
 
 /**
- * Expands the legacy default 8-tab cap safely when Auto-WARP adds verified independent IPs on >=12GB RAM hosts.
+ * Expands the legacy default 8-tab cap safely when Auto-WARP or custom WireGuard adds free IP slots on >=12GB RAM hosts.
  */
 export function computeEffectiveMaxTabs({
   settings = {},
   activeWarpCount = 0,
+  extraSlots = null,
   totalRamGb = os.totalmem() / 1073741824,
   freeRamGb = os.freemem() / 1073741824
 }) {
   const configured = Number(settings.maxConcurrentTabs ?? MAX_ACCOUNTS_PER_IP_SAFE);
   if (!Number.isFinite(configured) || configured <= 0) return 0;
-  if (activeWarpCount <= 0 || settings.autoWarpEnabled === false) return configured;
+  const resolvedExtraSlots = (extraSlots !== null && extraSlots !== undefined)
+    ? Math.max(0, Number(extraSlots) || 0)
+    : (settings.autoWarpEnabled === true ? Math.max(0, Number(activeWarpCount) || 0) * MAX_ACCOUNTS_PER_IP_SAFE : 0);
+  if (resolvedExtraSlots <= 0) return configured;
   if (configured !== MAX_ACCOUNTS_PER_IP_SAFE) return configured;
   if (totalRamGb < 12 || freeRamGb < 1.2) return configured;
-  const target = MAX_ACCOUNTS_PER_IP_SAFE * (1 + activeWarpCount);
+  const target = MAX_ACCOUNTS_PER_IP_SAFE + resolvedExtraSlots;
   const ramSafeCap = Math.max(MAX_ACCOUNTS_PER_IP_SAFE, Math.floor((totalRamGb - 4) / 0.5));
   return Math.max(configured, Math.min(target, ramSafeCap));
 }
@@ -452,7 +573,9 @@ export class AutoWarpManager {
     this.lastError = '';
     this.hostDirectIp = '';
     this.hostIpCheckedAt = 0;
-    this.tunnels = []; // { index, groupId, socksPort, exitIp, colo, portUsed, profileIndex, confPath, proc, stderrTail }
+    this.tunnels = [];
+    this.customTunnels = new Map();
+    this.customErrors = new Map();
     this._mutex = Promise.resolve();
     this._stopping = false;
   }
@@ -495,7 +618,8 @@ export class AutoWarpManager {
   _savePids() {
     try {
       this._ensureDirs();
-      const pids = this.tunnels
+      const all = [...this.tunnels, ...this.customTunnels.values()];
+      const pids = all
         .map((t) => t.proc?.pid)
         .filter((pid) => Number.isInteger(pid) && pid > 0);
       fs.writeFileSync(this.pidsPath, JSON.stringify({ pids, updatedAt: Date.now() }), 'utf8');
@@ -542,10 +666,9 @@ export class AutoWarpManager {
     if (!spec) {
       throw new Error(`Không hỗ trợ Auto-WARP trên nền tảng ${process.platform}-${process.arch}`);
     }
+    this._ensureDirs();
     const binPath = path.join(this.binDir, spec.targetBinName);
     if (fs.existsSync(binPath)) return binPath;
-
-    this._ensureDirs();
     const url = `https://github.com/pufferffish/wireproxy/releases/download/${WIREPROXY_VERSION}/${spec.asset}`;
     this._log(`☁️ Đang tải Auto-WARP engine (wireproxy ${WIREPROXY_VERSION}, ~4.2MB)...`);
     const res = await fetch(url, { redirect: 'follow', signal: AbortSignal.timeout(60_000) });
@@ -611,6 +734,8 @@ export class AutoWarpManager {
     if (!peerPublicKey) {
       throw new Error('Phản hồi Cloudflare WARP thiếu peer public_key');
     }
+    // Give Cloudflare edge nodes brief time to propagate the newly registered device key
+    await new Promise((r) => setTimeout(r, 1500));
     return {
       id: String(data?.id || ''),
       privateKey,
@@ -664,19 +789,22 @@ export class AutoWarpManager {
     }
   }
 
-  async _verifyTunnel(socksPort, gameUrl) {
+  async _verifyTunnel(socksPort, gameUrl, { requireWarp = true } = {}) {
     const traceRes = await socks5HttpsRequest({
       socksPort,
       targetHost: 'www.cloudflare.com',
       method: 'GET',
       path: '/cdn-cgi/trace',
-      timeoutMs: 7000
+      timeoutMs: 6500
     });
     if (traceRes.statusCode !== 200) {
       throw new Error(`Trace HTTP ${traceRes.statusCode}`);
     }
     const tr = parseCloudflareTrace(traceRes.body);
-    if (!tr.ip || (tr.warp !== 'on' && tr.warp !== 'plus')) {
+    if (!tr.ip) {
+      throw new Error('Không lấy được Exit IP từ tunnel');
+    }
+    if (requireWarp && tr.warp !== 'on' && tr.warp !== 'plus') {
       throw new Error(`WARP chưa kích hoạt (warp=${tr.warp || '?'})`);
     }
     const u = new URL(gameUrl || this.gameUrl || 'https://volamidle.pages.dev');
@@ -689,21 +817,35 @@ export class AutoWarpManager {
       timeoutMs: 8000
     });
     if (gameRes.statusCode < 200 || gameRes.statusCode >= 400) {
-      throw new Error(`Server game trả HTTP ${gameRes.statusCode} qua WARP`);
+      throw new Error(`Server game trả HTTP ${gameRes.statusCode} qua tunnel`);
     }
     return { exitIp: tr.ip, colo: tr.colo || '', warp: tr.warp };
   }
 
-  async _spawnAndVerifyProfile({ binPath, profile, tunnelIndex, socksPortOverride = 0, gameUrl }) {
-    const portsToTry = WARP_FALLBACK_PORTS;
+  async _spawnAndVerifyProfile({
+    binPath,
+    profile,
+    tunnelIndex = 1,
+    confName = '',
+    groupId = '',
+    socksPortOverride = 0,
+    portsToTry = WARP_FALLBACK_PORTS,
+    baseMaxOnline = MAX_ACCOUNTS_PER_IP_SAFE,
+    requireWarp = true,
+    gameUrl
+  }) {
+    this._ensureDirs();
     let lastErr = null;
     for (const endpointPort of portsToTry) {
       const socksPort = socksPortOverride || await getFreeLoopbackPort();
-      const confPath = path.join(this.warpDir, `warp-${tunnelIndex}.conf`);
+      const confPath = path.join(this.warpDir, confName || `warp-${tunnelIndex}.conf`);
       const confText = buildWireproxyConfig({
         privateKey: profile.privateKey,
         ipv4: profile.ipv4,
+        dns: profile.dns || '1.1.1.1',
+        mtu: profile.mtu || 1280,
         peerPublicKey: profile.peerPublicKey,
+        presharedKey: profile.presharedKey || '',
         endpointHost: profile.endpointHost,
         endpointPort,
         socksPort
@@ -723,9 +865,10 @@ export class AutoWarpManager {
         }
       });
 
+      const cappedBase = Math.max(1, Math.min(MAX_ACCOUNTS_PER_IP_SAFE, Number(baseMaxOnline) || MAX_ACCOUNTS_PER_IP_SAFE));
       const tunnel = {
         index: tunnelIndex,
-        groupId: `auto-warp-${tunnelIndex}`,
+        groupId: groupId || `auto-warp-${tunnelIndex}`,
         socksPort,
         exitIp: '',
         colo: '',
@@ -733,16 +876,30 @@ export class AutoWarpManager {
         profile,
         confPath,
         proc,
-        stderrTail
+        stderrTail,
+        baseMaxOnline: cappedBase,
+        dynamicCap: cappedBase,
+        lastIpFullAt: 0,
+        nextExpandProbeAt: 0
       };
 
-      // Small warmup then verify SOCKS5 + trace + game reachability
+      // Small warmup then verify SOCKS5 + trace + game reachability (retry past WireGuard 5s rekey if settling)
       try {
-        await new Promise((r) => setTimeout(r, 900));
+        await new Promise((r) => setTimeout(r, 1500));
         if (proc.exitCode !== null) {
           throw new Error(stderrTail.join(' | ') || `wireproxy thoát (code ${proc.exitCode})`);
         }
-        const verified = await this._verifyTunnel(socksPort, gameUrl);
+        let verified;
+        try {
+          verified = await this._verifyTunnel(socksPort, gameUrl, { requireWarp });
+        } catch (firstErr) {
+          if (proc.exitCode !== null) throw firstErr;
+          await new Promise((r) => setTimeout(r, 2500));
+          if (proc.exitCode !== null) {
+            throw new Error(stderrTail.join(' | ') || `wireproxy thoát (code ${proc.exitCode})`);
+          }
+          verified = await this._verifyTunnel(socksPort, gameUrl, { requireWarp });
+        }
         tunnel.exitIp = verified.exitIp;
         tunnel.colo = verified.colo;
         return tunnel;
@@ -751,7 +908,7 @@ export class AutoWarpManager {
         await this._killTunnelProc(tunnel);
       }
     }
-    throw lastErr || new Error('Không thể kết nối Cloudflare WARP trên mọi cổng');
+    throw lastErr || new Error('Không thể kết nối WireGuard tunnel trên mọi cổng');
   }
 
   async ensureTunnels({ neededCount = 0, gameUrl = this.gameUrl } = {}) {
@@ -762,7 +919,10 @@ export class AutoWarpManager {
 
       if (target === 0) {
         if (this.tunnels.length > 0) {
-          await this._stopAllInternal();
+          const toDrop = [...this.tunnels];
+          this.tunnels = [];
+          await Promise.all(toDrop.map((t) => this._killTunnelProc(t)));
+          this._savePids();
         }
         this.state = 'IDLE';
         this.lastError = '';
@@ -851,10 +1011,177 @@ export class AutoWarpManager {
   }
 
   /**
+   * Lowers live capacity on a tunnel after the game server reports `ip_du` (IP full on shared exit IP).
+   */
+  reportIpFull(groupId, confirmedInGameCount = 0) {
+    const tunnel = this.tunnels.find((t) => t.groupId === groupId) || this.customTunnels.get(groupId) || null;
+    if (!tunnel) return { found: false, groupId, dynamicCap: MAX_ACCOUNTS_PER_IP_SAFE };
+
+    const safeCount = Math.max(0, Math.min(tunnel.baseMaxOnline || MAX_ACCOUNTS_PER_IP_SAFE, Math.floor(Number(confirmedInGameCount) || 0)));
+    const prevCap = tunnel.dynamicCap;
+    tunnel.dynamicCap = Math.min(tunnel.dynamicCap, safeCount);
+    tunnel.lastIpFullAt = Date.now();
+    tunnel.nextExpandProbeAt = Date.now() + 10 * 60_000;
+    this._log(
+      `⚠️ [${groupId}] Exit IP ${tunnel.exitIp} báo ip_du (đã đầy 8 acc ở server game) → hạ giới hạn nhóm xuống ${tunnel.dynamicCap}/${tunnel.baseMaxOnline} slot (acc dư tự chuyển về IP Gốc xoay ca, tự dò lại sau 10p)`,
+      'warn'
+    );
+    if (prevCap !== tunnel.dynamicCap) this._emit();
+    return { found: true, groupId, dynamicCap: tunnel.dynamicCap };
+  }
+
+  /**
+   * Cautiously probes +1 slot every 10 minutes on alive tunnels that were previously shrunk by `ip_du`.
+   */
+  maybeProbeExpandCaps(nowMs = Date.now()) {
+    let expanded = false;
+    const all = [...this.tunnels, ...this.customTunnels.values()];
+    for (const t of all) {
+      const alive = Boolean(t.proc && t.proc.exitCode === null);
+      if (!alive) continue;
+      if (t.dynamicCap < t.baseMaxOnline && t.nextExpandProbeAt > 0 && nowMs >= t.nextExpandProbeAt) {
+        t.dynamicCap = Math.min(t.baseMaxOnline, t.dynamicCap + 1);
+        t.nextExpandProbeAt = t.dynamicCap < t.baseMaxOnline ? nowMs + 10 * 60_000 : 0;
+        this._log(`🔄 [${t.groupId}] Đã qua 10p → mở dò lại ${t.dynamicCap}/${t.baseMaxOnline} slot trên IP ${t.exitIp}`, 'info');
+        expanded = true;
+      }
+    }
+    if (expanded) this._emit();
+    return expanded;
+  }
+
+  async ensureCustomWireGuardTunnels(wgGroups = [], { gameUrl = this.gameUrl } = {}) {
+    const run = async () => {
+      if (this._stopping) return [];
+      this.gameUrl = gameUrl || this.gameUrl;
+      const desiredMap = new Map((wgGroups || []).filter((g) => g?.id && g?.wgConfig).map((g) => [g.id, g]));
+
+      // Kill removed or modified custom tunnels
+      for (const [gid, cur] of [...this.customTunnels.entries()]) {
+        const nextSpec = desiredMap.get(gid);
+        const nextSig = nextSpec ? JSON.stringify(nextSpec.wgConfig) : '';
+        if (!nextSpec || cur.configSig !== nextSig || (cur.proc && cur.proc.exitCode !== null)) {
+          this.customTunnels.delete(gid);
+          await this._killTunnelProc(cur);
+        }
+      }
+      for (const gid of [...this.customErrors.keys()]) {
+        if (!desiredMap.has(gid)) this.customErrors.delete(gid);
+      }
+
+      if (desiredMap.size === 0) {
+        this._savePids();
+        return [];
+      }
+
+      try {
+        const binPath = await this.ensureBinary();
+        const hostIp = await this.fetchHostDirectIp();
+        let idxCounter = 0;
+        for (const [gid, g] of desiredMap.entries()) {
+          idxCounter++;
+          if (this.customTunnels.has(gid)) {
+            const existing = this.customTunnels.get(gid);
+            const cappedBase = Math.max(1, Math.min(MAX_ACCOUNTS_PER_IP_SAFE, Number(g.maxOnline) || MAX_ACCOUNTS_PER_IP_SAFE));
+            existing.baseMaxOnline = cappedBase;
+            existing.dynamicCap = Math.min(existing.dynamicCap, cappedBase);
+            continue;
+          }
+          try {
+            const safeSlug = String(gid).replace(/[^a-zA-Z0-9_-]/g, '_');
+            const tunnel = await this._spawnAndVerifyProfile({
+              binPath,
+              profile: g.wgConfig,
+              tunnelIndex: idxCounter,
+              confName: `wg-${safeSlug}.conf`,
+              groupId: gid,
+              portsToTry: [Number(g.wgConfig.endpointPort) || 51820],
+              baseMaxOnline: Number(g.maxOnline) || MAX_ACCOUNTS_PER_IP_SAFE,
+              requireWarp: false,
+              gameUrl: this.gameUrl
+            });
+            if (hostIp && tunnel.exitIp === hostIp) {
+              await this._killTunnelProc(tunnel);
+              throw new Error(`Exit IP trùng IP Gốc (${hostIp})`);
+            }
+            tunnel.configSig = JSON.stringify(g.wgConfig);
+            tunnel.isCustom = true;
+            this.customTunnels.set(gid, tunnel);
+            this.customErrors.delete(gid);
+            this._savePids();
+            this._log(
+              `🔐 WireGuard [${g.name || gid}] sẵn sàng: ${tunnel.exitIp}${tunnel.colo ? ` (${tunnel.colo})` : ''} (${tunnel.dynamicCap} slot)`,
+              'success'
+            );
+          } catch (err) {
+            this.customErrors.set(gid, err.message);
+            this._log(`⚠️ WireGuard [${g.name || gid}] chưa kết nối được: ${err.message}`, 'warn');
+          }
+        }
+      } catch (err) {
+        for (const gid of desiredMap.keys()) {
+          if (!this.customTunnels.has(gid)) this.customErrors.set(gid, err.message);
+        }
+      }
+      this._emit();
+      return [...this.customTunnels.values()];
+    };
+
+    const next = this._mutex.then(run, run);
+    this._mutex = next.catch(() => {});
+    return next;
+  }
+
+  async testWireGuardConfig(wgConfig, { gameUrl = this.gameUrl } = {}) {
+    const binPath = await this.ensureBinary();
+    const hostDirectIp = await this.fetchHostDirectIp();
+    const tunnel = await this._spawnAndVerifyProfile({
+      binPath,
+      profile: wgConfig,
+      tunnelIndex: 99,
+      confName: `wg-test-${Date.now()}.conf`,
+      groupId: 'wg-test',
+      portsToTry: [Number(wgConfig?.endpointPort) || 51820],
+      requireWarp: false,
+      gameUrl: gameUrl || this.gameUrl
+    });
+    try {
+      return {
+        ok: true,
+        exitIp: tunnel.exitIp,
+        colo: tunnel.colo || '',
+        hostDirectIp: hostDirectIp || '',
+        distinctFromHost: Boolean(tunnel.exitIp && tunnel.exitIp !== hostDirectIp)
+      };
+    } finally {
+      await this._killTunnelProc(tunnel);
+      try { fs.rmSync(tunnel.confPath, { force: true }); } catch {}
+    }
+  }
+
+  getCustomTunnelInfo(groupId) {
+    const t = this.customTunnels.get(groupId);
+    if (!t) {
+      const err = this.customErrors.get(groupId) || '';
+      return err ? { alive: false, proxyUrl: '', exitIp: '', colo: '', maxOnline: 0, baseMaxOnline: 8, ipLimited: false, lastError: err } : null;
+    }
+    return {
+      proxyUrl: `socks5://127.0.0.1:${t.socksPort}`,
+      exitIp: t.exitIp,
+      colo: t.colo,
+      maxOnline: t.dynamicCap,
+      baseMaxOnline: t.baseMaxOnline,
+      ipLimited: t.dynamicCap < t.baseMaxOnline,
+      alive: Boolean(t.proc && t.proc.exitCode === null),
+      lastError: this.customErrors.get(groupId) || ''
+    };
+  }
+
+  /**
    * Restarts any crashed wireproxy tunnel on the exact same loopback port so existing BrowserContexts recover.
    */
   async checkHealthAndRecover() {
-    if (this._stopping || this.tunnels.length === 0) return;
+    if (this._stopping || (this.tunnels.length === 0 && this.customTunnels.size === 0)) return;
     const binPath = this.getBinaryPath();
     if (!binPath || !fs.existsSync(binPath)) return;
 
@@ -868,12 +1195,47 @@ export class AutoWarpManager {
           profile: t.profile,
           tunnelIndex: t.index,
           socksPortOverride: t.socksPort,
+          baseMaxOnline: t.baseMaxOnline,
+          requireWarp: true,
           gameUrl: this.gameUrl
         });
+        restarted.dynamicCap = t.dynamicCap;
+        restarted.lastIpFullAt = t.lastIpFullAt;
+        restarted.nextExpandProbeAt = t.nextExpandProbeAt;
         this.tunnels[i] = restarted;
         this._savePids();
       } catch (err) {
         this._log(`⚠️ Không khôi phục được Auto-WARP #${t.index}: ${err.message}`, 'warn');
+      }
+    }
+
+    for (const [gid, t] of this.customTunnels.entries()) {
+      if (!t.proc || t.proc.exitCode === null) continue;
+      this._log(`🔄 WireGuard [${gid}] bị ngắt, đang tự khởi động lại trên cổng ${t.socksPort}...`, 'warn');
+      try {
+        const safeSlug = String(gid).replace(/[^a-zA-Z0-9_-]/g, '_');
+        const restarted = await this._spawnAndVerifyProfile({
+          binPath,
+          profile: t.profile,
+          tunnelIndex: t.index,
+          confName: `wg-${safeSlug}.conf`,
+          groupId: gid,
+          socksPortOverride: t.socksPort,
+          portsToTry: [Number(t.profile.endpointPort) || 51820],
+          baseMaxOnline: t.baseMaxOnline,
+          requireWarp: false,
+          gameUrl: this.gameUrl
+        });
+        restarted.configSig = t.configSig;
+        restarted.isCustom = true;
+        restarted.dynamicCap = t.dynamicCap;
+        restarted.lastIpFullAt = t.lastIpFullAt;
+        restarted.nextExpandProbeAt = t.nextExpandProbeAt;
+        this.customTunnels.set(gid, restarted);
+        this._savePids();
+      } catch (err) {
+        this.customErrors.set(gid, err.message);
+        this._log(`⚠️ Không khôi phục được WireGuard [${gid}]: ${err.message}`, 'warn');
       }
     }
   }
@@ -881,11 +1243,13 @@ export class AutoWarpManager {
   getActiveProxyGroups() {
     return this.tunnels.map((t) => ({
       id: t.groupId,
-      name: `☁️ Auto-WARP #${t.index} (${t.exitIp})`,
+      name: `☁️ Auto-WARP #${t.index} (${t.exitIp})${t.dynamicCap < t.baseMaxOnline ? ` [IP chia sẻ: ${t.dynamicCap}/${t.baseMaxOnline}]` : ''}`,
       proxyUrl: `socks5://127.0.0.1:${t.socksPort}`,
       username: '',
       password: '',
-      maxOnline: MAX_ACCOUNTS_PER_IP_SAFE,
+      maxOnline: t.dynamicCap,
+      baseMaxOnline: t.baseMaxOnline,
+      ipLimited: t.dynamicCap < t.baseMaxOnline,
       autoManaged: true,
       exitIp: t.exitIp,
       colo: t.colo
@@ -893,9 +1257,23 @@ export class AutoWarpManager {
   }
 
   getStatus() {
+    const customList = [...this.customTunnels.values()].map((t) => ({
+      index: t.index,
+      groupId: t.groupId,
+      socksPort: t.socksPort,
+      exitIp: t.exitIp,
+      colo: t.colo,
+      portUsed: t.portUsed,
+      maxOnline: t.dynamicCap,
+      baseMaxOnline: t.baseMaxOnline,
+      ipLimited: t.dynamicCap < t.baseMaxOnline,
+      isCustom: true,
+      alive: Boolean(t.proc && t.proc.exitCode === null)
+    }));
     return {
       state: this.state,
       activeCount: this.tunnels.length,
+      customActiveCount: customList.length,
       hostDirectIp: this.hostDirectIp,
       lastError: this.lastError,
       tunnels: this.tunnels.map((t) => ({
@@ -905,14 +1283,20 @@ export class AutoWarpManager {
         exitIp: t.exitIp,
         colo: t.colo,
         portUsed: t.portUsed,
+        maxOnline: t.dynamicCap,
+        baseMaxOnline: t.baseMaxOnline,
+        ipLimited: t.dynamicCap < t.baseMaxOnline,
         alive: Boolean(t.proc && t.proc.exitCode === null)
-      }))
+      })),
+      customTunnels: customList
     };
   }
 
   async _stopAllInternal() {
-    const list = [...this.tunnels];
+    const list = [...this.tunnels, ...this.customTunnels.values()];
     this.tunnels = [];
+    this.customTunnels.clear();
+    this.customErrors.clear();
     await Promise.all(list.map((t) => this._killTunnelProc(t)));
     this._savePids();
   }
