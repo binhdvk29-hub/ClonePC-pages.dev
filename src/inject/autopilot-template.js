@@ -1205,7 +1205,7 @@
 
   var isAuthOrProtectedModalOpen = function () {
     try {
-      var authIds = ['ngU', 'ngP', 'ngStart', 'ngIn', 'csel', 'csGo', 'sfRe', 'ngRetry'];
+      var authIds = ['ngU', 'ngP', 'ngStart', 'ngIn', 'svChon', 'svOk', 'h5lost', 'h5bt', 'csel', 'csGo', 'sfRe', 'ngRetry'];
       for (var ai = 0; ai < authIds.length; ai++) {
         var aEl = document.getElementById(authIds[ai]);
         if (aEl && isVis(aEl)) return true;

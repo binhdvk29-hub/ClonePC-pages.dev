@@ -80,6 +80,16 @@ test('All generated browser injection scripts parse with zero syntax errors and 
   assert.equal(mailSend.includes('nmGdOn'), true);
   assert.equal(mailSend.includes('actualSentKnb'), true);
   assert.equal(mailSend.includes('keepGold'), false);
+  assert.equal(login.includes('#svChon'), true);
+  assert.equal(login.includes('svOk'), true);
+  assert.equal(login.includes('h5lost'), true);
+  assert.equal(login.includes('h5bt'), true);
+  assert.equal(auto.includes("'svChon', 'svOk', 'h5lost', 'h5bt'"), true);
+
+  const uiJs = fs.readFileSync(new URL('../src/ui/app.js', import.meta.url), 'utf8');
+  assert.equal(uiJs.includes('aTbkTinVat'), true);
+  assert.equal(uiJs.includes('aBangLbdt'), true);
+  assert.equal(uiJs.includes('aBangPd'), true);
 
   for (const [name, src] of [
     ['preload', preload],

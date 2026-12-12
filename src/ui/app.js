@@ -276,6 +276,7 @@ function openAccountDialog({ kind, account = null }) {
     thap: false, thapNeDon: false, thapAfterMode: 'NORMAL', thapNeDonStyle: 'AUTO', thapOrbitSpeed: 'FAST',
     onlyTowerHetAction: 'FARM', onlyTowerStMax: 0, afterTowerHetAction: 'FARM', afterTowerStMax: 0,
     qua: true, khan: true, ttl: true, tt2: true, theGiaoDich: false, knbMua: 0,
+    tbkTinVat: false, bangLbdt: false, bangPd: false,
     lienDau: false, lienDauMua: 0, uyThacWhenOut: false, treoMayToiManHinh: true,
     doiNguyenLieu: []
   };
@@ -389,6 +390,14 @@ function openAccountDialog({ kind, account = null }) {
       <div class="field"><label>Mua lượt Liên Đấu/ngày (KNB khóa, 0 = không mua)</label><input type="number" id="aLienDauMua" min="0" max="20" value="${ac.lienDauMua || 0}" /></div>
     </div>
     <div class="muted" id="aTowerHint" style="margin-top:4px"></div>
+
+    <hr class="sep" />
+    <h4 style="margin:0 0 6px 0;">Cửa hàng Bang Hội (Vật phẩm)</h4>
+    <div class="checks">
+      <label class="chk"><input type="checkbox" id="aTbkTinVat" ${ac.tbkTinVat ? 'checked' : ''} /> 🏛️ Bang: Tín vật Thiên Bảo Khố</label>
+      <label class="chk"><input type="checkbox" id="aBangLbdt" ${ac.bangLbdt ? 'checked' : ''} /> 🏛️ Bang: Lệnh bài Dã Tẩu</label>
+      <label class="chk"><input type="checkbox" id="aBangPd" ${ac.bangPd ? 'checked' : ''} /> 🏛️ Bang: Gói 10 Phúc Duyên</label>
+    </div>
 
     <hr class="sep" />
     <h4 style="margin:0 0 6px 0;">Đổi Nguyên Liệu Thừa (Tab Sự Kiện — Ưu tiên Đại Hồng Bao trước)</h4>
@@ -545,6 +554,9 @@ function collectAutoAndTransferForm() {
     lienDau: Boolean(document.getElementById('aLienDau')?.checked),
     lienDauMua: Math.max(0, Math.min(20, Math.floor(Number(document.getElementById('aLienDauMua')?.value || 0)))),
     treoMayToiManHinh: document.getElementById('aTreoMayBlack') ? document.getElementById('aTreoMayBlack').checked : true,
+    tbkTinVat: Boolean(document.getElementById('aTbkTinVat')?.checked),
+    bangLbdt: Boolean(document.getElementById('aBangLbdt')?.checked),
+    bangPd: Boolean(document.getElementById('aBangPd')?.checked),
     uyThacWhenOut: false,
     knbMua: Number(document.getElementById('aKnbMua').value || 0),
     afterDailyEnabled: afterAction !== 'OFF',
