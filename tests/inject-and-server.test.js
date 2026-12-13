@@ -8,7 +8,7 @@ import { ConfigStore, defaultAutoConfig } from '../src/config/store.js';
 import { Coordinator } from '../src/core/coordinator.js';
 import { createDashboardServer } from '../src/server/dashboard-server.js';
 import { compareVersions, createAppUpdater } from '../src/core/updater.js';
-import { buildHeadlessLaunchArgs, findBrowserExecutable, isHeadlessShellPath } from '../src/cdp/browser-pool.js';
+import { buildHeadlessLaunchArgs, buildVisibleLaunchArgs, findBrowserExecutable, isHeadlessShellPath } from '../src/cdp/browser-pool.js';
 import { getHeadlessShellDir } from '../src/cdp/browser-installer.js';
 import { generateAppIcon } from '../build/generate-icon.mjs';
 import { buildPreloadScript } from '../src/inject/stealth-loop.js';
@@ -1292,4 +1292,173 @@ test('compareVersions and createAppUpdater prevent false alerts and downgrades w
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('buildPreloadScript restores sessionStorage auth tokens, kills CSS animations, and implements vlm:hoi/multiSession/rareDrop', async () => {
+  const { buildPreloadScript } = await import('../src/inject/stealth-loop.js');
+  const script = buildPreloadScript({
+    tabIndex: 0,
+    accountId: 'acc-preload',
+    disableCanvasRender: true,
+    sessionSnapshot: {
+      jxidle_slot: '2',
+      __sessionStorage: { h5auth_jxidle_auth: 'tok-xyz-123' }
+    }
+  });
+
+  const lsMap = new Map();
+  const ssMap = new Map();
+  const makeStorage = (m) => ({
+    get length() { return m.size; },
+    key: (i) => Array.from(m.keys())[i] ?? null,
+    getItem: (k) => (m.has(k) ? m.get(k) : null),
+    setItem: (k, v) => { m.set(String(k), String(v)); }
+  });
+
+  const emitted = [];
+  const winListeners = new Map();
+  const appendedStyles = [];
+  const loc = { origin: 'https://volamidle.pages.dev' };
+  const doc = {
+    hidden: false,
+    webkitHidden: false,
+    visibilityState: 'visible',
+    head: { appendChild: (el) => { appendedStyles.push(el); } },
+    documentElement: { appendChild: (el) => { appendedStyles.push(el); } },
+    getElementById: (id) => (appendedStyles.find((s) => s.id === id) || null),
+    createElement: (tag) => ({ tagName: tag, id: '', textContent: '' }),
+    addEventListener: () => {}
+  };
+  const win = {
+    location: loc,
+    __pcBridgeEmit: (payload) => emitted.push(JSON.parse(payload)),
+    postMessage: (data) => {
+      if (data && data.vlm === 'hoi' && data.k === 'luu') {
+        const list = winListeners.get('message') || [];
+        for (const fn of list) {
+          fn({ source: win, data: { vlm: 'tra', id: data.id, r: { ok: true } } });
+        }
+      }
+    },
+    addEventListener: (t, fn) => {
+      if (!winListeners.has(t)) winListeners.set(t, []);
+      winListeners.get(t).push(fn);
+    },
+    requestAnimationFrame: () => 1,
+    cancelAnimationFrame: () => {}
+  };
+  const FakeCanvas = { prototype: { getContext: () => ({}) } };
+  const fn = new Function(
+    'window', 'document', 'localStorage', 'sessionStorage', 'performance', 'HTMLCanvasElement', 'location',
+    script
+  );
+  fn(win, doc, makeStorage(lsMap), makeStorage(ssMap), { now: () => Date.now() }, FakeCanvas, loc);
+
+  assert.equal(lsMap.get('jxidle_slot'), '2');
+  assert.equal(ssMap.get('h5auth_jxidle_auth'), 'tok-xyz-123');
+  assert.equal(ssMap.get('jxidle_in'), '2');
+  assert.ok(appendedStyles.some((s) => s.id === '__pcNoCssFx' && /animation:none!important/.test(s.textContent)));
+
+  const exported = win.__pcSnapshotStorage();
+  assert.equal(exported.jxidle_slot, '2');
+  assert.equal(exported.__sessionStorage?.h5auth_jxidle_auth, 'tok-xyz-123');
+
+  const luuRes = await win.__pcQueryGame('luu', null, 1500);
+  assert.deepEqual(luuRes, { ok: true });
+
+  for (const listener of winListeners.get('message') || []) {
+    listener({
+      source: win,
+      data: {
+        vlm: 'st',
+        st: { ten: 'Hero', knb: 100, luong: 50, phien: 'da', moi: [{ id: 12, k: 'dp', n: 'Đồ Phổ VLMT' }] }
+      }
+    });
+  }
+  assert.ok(emitted.some((m) => m.type === 'multiSession' && m.data?.phien === 'da'));
+  assert.ok(emitted.some((m) => m.type === 'rareDrop' && m.data?.n === 'Đồ Phổ VLMT'));
+});
+
+test('autopilot-core syncGameBlackScreenMode activates S.lowFx and official vlm:hoi den protocol', () => {
+  const js = buildAutoPilotInjectScript({ tabIndex: 0, autoConfig: { treoMayToiManHinh: true } });
+  assert.match(js, /window\.S\.lowFx\s*=\s*true/);
+  assert.match(js, /cLowFx/);
+  assert.match(js, /vlm:\s*'hoi'[^}]*k:\s*'den'/);
+});
+
+test('buildVisibleLaunchArgs launches standalone app window directly at gameUrl and disables browser CPU bloat', () => {
+  const directArgs = buildVisibleLaunchArgs({
+    port: 9333,
+    userDataDir: 'C:\\tmp\\inspect-1',
+    gameUrl: 'https://volamidle.pages.dev',
+    proxyGroup: { proxyUrl: 'socks5://127.0.0.1:41000' },
+    needsAuth: false
+  });
+  assert.ok(directArgs.includes('--app=https://volamidle.pages.dev'));
+  assert.equal(directArgs.includes('--app=about:blank'), false);
+  assert.ok(directArgs.includes('--disable-background-networking'));
+  assert.ok(directArgs.includes('--renderer-process-limit=1'));
+
+  const authArgs = buildVisibleLaunchArgs({
+    port: 9334,
+    userDataDir: 'C:\\tmp\\inspect-2',
+    gameUrl: 'https://volamidle.pages.dev',
+    proxyGroup: { proxyUrl: 'http://1.2.3.4:8080', username: 'u', password: 'p' },
+    needsAuth: true
+  });
+  assert.ok(authArgs.includes('--app=about:blank'));
+});
+
+test('Two-way sync of theGiaoDich between ConfigStore, Coordinator bridge, and autopilot-template', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'clone-pc-tgd-'));
+  try {
+    const store = new ConfigStore(dir);
+    store.load();
+    const acc = store.upsertAccount({ username: 'tgd_user', password: 'p', role: 'CLONE' });
+    assert.equal(acc.autoConfig.theGiaoDich, false);
+    assert.equal(acc.autoConfig.theGiaoDichPendingPush, false);
+
+    // PC UI enables theGiaoDich -> marks pending push to sync into game S.autoTgd
+    const updated = store.upsertAccount({
+      id: acc.id,
+      autoConfig: { ...acc.autoConfig, theGiaoDich: true }
+    });
+    assert.equal(updated.autoConfig.theGiaoDich, true);
+    assert.equal(updated.autoConfig.theGiaoDichPendingPush, true);
+
+    // Coordinator receives confirmation/toggle from in-game #tTgd -> updates store & clears pending push
+    const coord = new Coordinator(store);
+    coord._handlePageBridge(acc.id, JSON.stringify({
+      type: 'inGameAutoTgd',
+      data: { autoTgd: false, clearPendingPush: true }
+    }));
+    assert.equal(store.getAccount(acc.id).autoConfig.theGiaoDich, false);
+    assert.equal(store.getAccount(acc.id).autoConfig.theGiaoDichPendingPush, false);
+
+    // Telemetry fallback also updates store when no pending push
+    coord._handlePageBridge(acc.id, JSON.stringify({
+      type: 'telemetry',
+      data: { inGameAutoTgd: true, serverTruthReady: true }
+    }));
+    assert.equal(store.getAccount(acc.id).autoConfig.theGiaoDich, true);
+
+    const js = buildAutoPilotInjectScript({ tabIndex: 0, autoConfig: store.getAccount(acc.id).autoConfig });
+    assert.ok(js.includes('readInGameAutoTgd'));
+    assert.ok(js.includes('writeInGameAutoTgd'));
+    assert.ok(js.includes("'tTgd'"));
+    assert.ok(js.includes('inGameAutoTgd'));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Classic Desktop UI uses dblclick without standalone Xem button and exposes synced #aGd + 8 tabs', () => {
+  const html = fs.readFileSync(new URL('../src/ui/index.html', import.meta.url), 'utf8');
+  const uiJs = fs.readFileSync(new URL('../src/ui/app.js', import.meta.url), 'utf8');
+  assert.equal(html.includes('👁 Xem'), false);
+  assert.ok(uiJs.includes("addEventListener('dblclick'"));
+  assert.ok(uiJs.includes('/visible'));
+  assert.ok(uiJs.includes('id="aGd"'));
+  assert.ok(uiJs.includes("['basic', 'Cơ bản']"));
+  assert.ok(uiJs.includes("['pc', 'Cài đặt PC']"));
 });

@@ -11,6 +11,7 @@ export function defaultAutoConfig(role = 'CLONE') {
   return {
     on: true,
     theGiaoDich: false,
+    theGiaoDichPendingPush: false,
     dt: true,
     ldtMua: true,
     k2k: 0,
@@ -267,6 +268,10 @@ export function normalizeAccount(raw = {}, existing = null) {
   const baseAuto = existing?.autoConfig || defaultAutoConfig(role);
   const baseTransfer = existing?.transferConfig || defaultTransferConfig();
   const mergedAuto = { ...baseAuto, ...(raw.autoConfig || {}) };
+  delete mergedAuto._fromInGameSync;
+  delete mergedAuto._forcePushTgd;
+  mergedAuto.theGiaoDich = Boolean(mergedAuto.theGiaoDich);
+  mergedAuto.theGiaoDichPendingPush = Boolean(mergedAuto.theGiaoDichPendingPush);
   mergedAuto.doiNguyenLieu = normalizeDoiNguyenLieu(mergedAuto.doiNguyenLieu);
   mergedAuto.lienDau = Boolean(mergedAuto.lienDau);
   mergedAuto.lienDauMua = Math.max(0, Math.min(20, Math.floor(Number(mergedAuto.lienDauMua) || 0)));
@@ -623,6 +628,17 @@ export class ConfigStore {
     const existing = input.id ? this.getAccount(input.id) : null;
     const acc = normalizeAccount(input, existing);
     if (!acc.username) throw new Error('Thiếu tên đăng nhập');
+    if (input.autoConfig && Object.prototype.hasOwnProperty.call(input.autoConfig, 'theGiaoDich')) {
+      if (input.autoConfig._fromInGameSync) {
+        acc.autoConfig.theGiaoDichPendingPush = false;
+      } else if (existing) {
+        if (Boolean(existing.autoConfig?.theGiaoDich) !== Boolean(acc.autoConfig.theGiaoDich)) {
+          acc.autoConfig.theGiaoDichPendingPush = true;
+        }
+      } else if (acc.autoConfig.theGiaoDich) {
+        acc.autoConfig.theGiaoDichPendingPush = true;
+      }
+    }
     if (existing) {
       if (existing.dailyProgress?.farmDoneDate && this._didEnableNewDailyActivity(existing.autoConfig, acc.autoConfig)) {
         acc.dailyProgress = { ...acc.dailyProgress, farmDoneDate: '' };
@@ -786,6 +802,16 @@ export class ConfigStore {
       if (autoConfig && typeof autoConfig === 'object') {
         const prevAc = acc.autoConfig || {};
         const merged = { ...prevAc, ...autoConfig };
+        const hasTgd = Object.prototype.hasOwnProperty.call(autoConfig, 'theGiaoDich');
+        const forcePushTgd = Boolean(autoConfig._forcePushTgd);
+        delete merged._fromInGameSync;
+        delete merged._forcePushTgd;
+        merged.theGiaoDich = Boolean(merged.theGiaoDich);
+        if (hasTgd && !autoConfig._fromInGameSync && (Boolean(prevAc.theGiaoDich) !== merged.theGiaoDich || forcePushTgd)) {
+          merged.theGiaoDichPendingPush = true;
+        } else {
+          merged.theGiaoDichPendingPush = Boolean(merged.theGiaoDichPendingPush);
+        }
         if (autoConfig.doiNguyenLieu !== undefined) {
           merged.doiNguyenLieu = normalizeDoiNguyenLieu(merged.doiNguyenLieu);
         }
@@ -809,6 +835,21 @@ export class ConfigStore {
 
   applyAutoToAllAccounts(autoConfig) {
     return this.applyPresetToClones({ autoConfig, scope: 'ALL' });
+  }
+
+  syncInGameAutoTgd(accId, enabled, { clearPendingPush = false } = {}) {
+    const acc = this.getAccount(accId);
+    if (!acc) return false;
+    if (!acc.autoConfig || typeof acc.autoConfig !== 'object') {
+      acc.autoConfig = defaultAutoConfig(acc.role);
+    }
+    const nextVal = Boolean(enabled);
+    const changed = Boolean(acc.autoConfig.theGiaoDich) !== nextVal ||
+      (clearPendingPush && Boolean(acc.autoConfig.theGiaoDichPendingPush));
+    acc.autoConfig.theGiaoDich = nextVal;
+    if (clearPendingPush) acc.autoConfig.theGiaoDichPendingPush = false;
+    if (changed) this.save();
+    return changed;
   }
 
   applyTransferCategoriesToAll(categories = ['dophotim']) {

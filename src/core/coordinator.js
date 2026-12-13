@@ -138,6 +138,8 @@ export class Coordinator extends EventEmitter {
         towerLiveFpm: -1,
         towerSampleReady: false,
         lastTowerMetricPersistAt: 0,
+        lastMoiId: 0,
+        multiSessionAlertedAt: 0,
         effectiveProxyGroupId: '',
         page: null,
         closePage: null,
@@ -540,6 +542,7 @@ export class Coordinator extends EventEmitter {
     let uyThacStarted = false;
     if (rt.page) {
       try {
+        await rt.page.evaluate("window.__pcQueryGame ? window.__pcQueryGame('luu', null, 3500) : null").catch(() => null);
         const snap = await rt.page.evaluate('window.__pcSnapshotStorage ? window.__pcSnapshotStorage() : null');
         if (snap) this.store.saveSessionSnapshot(accountId, snap);
       } catch {}
@@ -810,6 +813,25 @@ export class Coordinator extends EventEmitter {
       this._log(accountId, msg.data);
     } else if (msg.type === 'charName') {
       this._onCharNameDetected(accountId, msg.data);
+    } else if (msg.type === 'multiSession') {
+      rt.multiSessionAlertedAt = Date.now();
+      this._log(accountId, '⚠️ Tài khoản đang được mở ở thiết bị/cửa sổ khác (phien=da) — tạm giữ, không tải lại tranh phiên!', 'warn');
+    } else if (msg.type === 'rareDrop' && msg.data && typeof msg.data === 'object') {
+      const dropId = Number(msg.data.id || 0);
+      if (dropId > (rt.lastMoiId || 0)) {
+        const firstSeen = !rt.lastMoiId;
+        rt.lastMoiId = dropId;
+        if (!firstSeen && msg.data.n) {
+          const kind = msg.data.k === 'dp' ? 'Đồ Phổ' : 'Trang Bị Hoàng Kim';
+          this._log(accountId, `🎁 Nhặt được ${kind}: ${msg.data.n}!`, 'success');
+        }
+      }
+    } else if (msg.type === 'inGameAutoTgd' && msg.data && typeof msg.data === 'object') {
+      if (typeof msg.data.autoTgd === 'boolean') {
+        this.store.syncInGameAutoTgd(accountId, msg.data.autoTgd, {
+          clearPendingPush: Boolean(msg.data.clearPendingPush)
+        });
+      }
     } else if (msg.type === 'gameState' && msg.data && typeof msg.data === 'object') {
       if (typeof msg.data.luong === 'number' && msg.data.luong > 0) rt.gold = Math.round(msg.data.luong);
       if (typeof msg.data.knb === 'number' && msg.data.knb >= 0) rt.knb = Math.round(msg.data.knb);
@@ -837,6 +859,9 @@ export class Coordinator extends EventEmitter {
           this.store.clearAccountFarmDone(accountId);
           this._log(accountId, `🔧 [${accTel.username}] Đồng bộ lại HĐ ngày từ server: còn [${inc.reasons.join(', ')}] (gỡ Xong ngày ảo)!`, 'warn');
         }
+      }
+      if (accTel && typeof msg.data.inGameAutoTgd === 'boolean' && !accTel.autoConfig?.theGiaoDichPendingPush) {
+        this.store.syncInGameAutoTgd(accountId, msg.data.inGameAutoTgd);
       }
       this._updateTowerSpeedTracker(accountId, rt, msg.data);
     }
@@ -1109,35 +1134,46 @@ export class Coordinator extends EventEmitter {
         await this.reclaimTabMemory(accountId, { level: 'moderate' });
       }
 
+      const multiSessLocked = Boolean(
+        rt.multiSessionAlertedAt && (Date.now() - rt.multiSessionAlertedAt) < 10 * 60_000
+      );
       const heapLimit = Number(settings.tabHeapLimitMb || 140);
       let didReload = false;
-      if (heapLimit > 0 && rt.heapMb > heapLimit) {
+      if (!multiSessLocked && heapLimit > 0 && rt.heapMb > heapLimit) {
         rt.overHeapStrikes = (rt.overHeapStrikes || 0) + 1;
         await this.reclaimTabMemory(accountId, { level: 'critical' });
         if (rt.heapMb > heapLimit && rt.overHeapStrikes >= 2) {
           rt.lastReloadAt = Date.now();
           rt.overHeapStrikes = 0;
+          await rt.page.evaluate("window.__pcQueryGame ? window.__pcQueryGame('luu', null, 3500) : null").catch(() => null);
           const snap = await rt.page.evaluate('window.__pcSnapshotStorage ? window.__pcSnapshotStorage() : null').catch(() => null);
           if (snap) this.store.saveSessionSnapshot(accountId, snap);
           rt.autoInstalled = false;
           await rt.page.send('Page.reload', { ignoreCache: false }).catch(() => {});
           didReload = true;
-          this._log(accountId, `⚠️ Tab vượt ngưỡng ${heapLimit}MB -> đã tự làm mới giải phóng RAM`, 'warn');
+          this._log(accountId, `⚠️ Tab vượt ngưỡng ${heapLimit}MB -> đã lưu server & làm mới giải phóng RAM`, 'warn');
         }
       } else {
         rt.overHeapStrikes = 0;
       }
 
       const reloadIntervalMs = (settings.softReloadMinutes || 120) * 60_000;
-      if (!didReload && rt.lastReloadAt && Date.now() - rt.lastReloadAt >= reloadIntervalMs) {
-        rt.lastReloadAt = Date.now();
-        rt.overHeapStrikes = 0;
-        const snap = await rt.page.evaluate('window.__pcSnapshotStorage ? window.__pcSnapshotStorage() : null').catch(() => null);
-        if (snap) this.store.saveSessionSnapshot(accountId, snap);
-        rt.autoInstalled = false;
-        await rt.page.send('HeapProfiler.collectGarbage').catch(() => {});
-        await rt.page.send('Page.reload', { ignoreCache: false }).catch(() => {});
-        this._log(accountId, 'Soft-reload định kỳ để giải phóng RAM');
+      if (!didReload && !multiSessLocked && rt.lastReloadAt && Date.now() - rt.lastReloadAt >= reloadIntervalMs) {
+        const f5Check = await rt.page.evaluate("window.__pcQueryGame ? window.__pcQueryGame('f5', null, 3500) : null").catch(() => null);
+        if (f5Check && f5Check.ok === false) {
+          this._log(accountId, `⏳ Hoãn làm mới RAM (${f5Check.why || 'đang bận'})`);
+          rt.lastReloadAt = Date.now() - Math.max(0, reloadIntervalMs - 5 * 60_000);
+        } else {
+          rt.lastReloadAt = Date.now();
+          rt.overHeapStrikes = 0;
+          await rt.page.evaluate("window.__pcQueryGame ? window.__pcQueryGame('luu', null, 3500) : null").catch(() => null);
+          const snap = await rt.page.evaluate('window.__pcSnapshotStorage ? window.__pcSnapshotStorage() : null').catch(() => null);
+          if (snap) this.store.saveSessionSnapshot(accountId, snap);
+          rt.autoInstalled = false;
+          await rt.page.send('HeapProfiler.collectGarbage').catch(() => {});
+          await rt.page.send('Page.reload', { ignoreCache: false }).catch(() => {});
+          this._log(accountId, 'Soft-reload an toàn (đã lưu server) để giải phóng RAM');
+        }
       }
     } catch (err) {
       if (rt.status !== 'PAUSED_VISIBLE' && rt.status !== 'STOPPED') {

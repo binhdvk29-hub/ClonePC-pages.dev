@@ -533,7 +533,8 @@
         bossHkSlot: activeBossSlot,
         bossHkClearedSlot: clearedBossSlot,
         bossHkKills: bossHkDone,
-        bossHkServerKilled: truth.gb.killed
+        bossHkServerKilled: truth.gb.killed,
+        inGameAutoTgd: (typeof readInGameAutoTgd === 'function') ? readInGameAutoTgd() : null
       };
       window.AndroidBridge.onLiveTelemetry(TAB, JSON.stringify(payload));
     } catch (eTel) {}
@@ -729,6 +730,105 @@
     return getOrbitSpeedKey() === 'NORMAL' ? 80 : 0;
   }
 
+  function readInGameAutoTgd() {
+    try {
+      if (typeof window.S === 'object' && window.S && typeof window.S.autoTgd === 'boolean') {
+        return window.S.autoTgd;
+      }
+      if (window.H5 && window.H5.st && window.H5.st.char && typeof window.H5.st.char.autoTgd === 'boolean') {
+        return window.H5.st.char.autoTgd;
+      }
+    } catch (e) {}
+    return null;
+  }
+
+  function writeInGameAutoTgd(want, saveGame) {
+    var nextVal = !!want;
+    var applied = false;
+    try {
+      if (typeof window.S === 'object' && window.S) {
+        window.S.autoTgd = nextVal;
+        applied = true;
+      }
+      if (window.H5 && window.H5.st && window.H5.st.char) {
+        window.H5.st.char.autoTgd = nextVal;
+        applied = true;
+      }
+      var chk = document.getElementById('tTgd');
+      if (chk && typeof chk.checked === 'boolean' && chk.checked !== nextVal) {
+        chk.checked = nextVal;
+      }
+      if (applied) {
+        A._lastObservedGameTgd = nextVal;
+        A._tgdInitSynced = true;
+        if (saveGame && typeof window.save === 'function') {
+          try { window.save(); } catch (eSv) {}
+        }
+      }
+    } catch (eWr) {}
+    return applied;
+  }
+
+  function emitInGameTgdToHost(val, clearPendingPush) {
+    try {
+      if (typeof window.__pcEmitHost === 'function') {
+        window.__pcEmitHost('inGameAutoTgd', { autoTgd: !!val, clearPendingPush: !!clearPendingPush });
+      }
+    } catch (eEm) {}
+  }
+
+  function installInGameTgdHook() {
+    if (window.__vlmTgdChangeHook) return;
+    window.__vlmTgdChangeHook = true;
+    try {
+      document.addEventListener('change', function (e) {
+        try {
+          var t = e && e.target;
+          if (!t || t.id !== 'tTgd') return;
+          var val = !!t.checked;
+          A._lastObservedGameTgd = val;
+          A._tgdInitSynced = true;
+          A.cfg.theGiaoDich = val;
+          A.cfg.theGiaoDichPendingPush = false;
+          emitInGameTgdToHost(val, true);
+          if (val) delete A.cool.theGd;
+        } catch (eCh) {}
+      }, true);
+    } catch (eHook) {}
+  }
+
+  function isGameAutoHydratedForTgd() {
+    try {
+      if (!window.H5 || !window.H5.inGame || !window.H5.st || !window.H5.st.char) return false;
+      if (typeof window.S !== 'object' || !window.S) return false;
+      var cid = window.H5.st.char.id;
+      if (cid && localStorage.getItem('h5tt_' + cid)) return true;
+      return !!(A.started > 0 && (Date.now() - A.started >= 2500));
+    } catch (e) {
+      return false;
+    }
+  }
+
+  function syncTheGiaoDichWithGame() {
+    installInGameTgdHook();
+    if (!isGameAutoHydratedForTgd()) return;
+    if (A.cfg.theGiaoDichPendingPush) {
+      if (writeInGameAutoTgd(A.cfg.theGiaoDich, true)) {
+        A.cfg.theGiaoDichPendingPush = false;
+        emitInGameTgdToHost(!!A.cfg.theGiaoDich, true);
+      }
+      return;
+    }
+    var cur = readInGameAutoTgd();
+    if (typeof cur === 'boolean' && (!A._tgdInitSynced || cur !== A._lastObservedGameTgd)) {
+      A._tgdInitSynced = true;
+      A._lastObservedGameTgd = cur;
+      A.cfg.theGiaoDich = cur;
+      if (cur) delete A.cool.theGd;
+      emitInGameTgdToHost(cur, false);
+    }
+  }
+
   function setCfg(j, t, imm) {
     var prevOn = !!A.cfg.on;
     var prevSt = !!A.cfg.st;
@@ -867,6 +967,14 @@
       }
       if (!prevTgd && A.cfg.theGiaoDich) {
         delete A.cool.theGd;
+      }
+      if (A._bootFirstCfgDone && (A.cfg.theGiaoDichPendingPush || prevTgd !== !!A.cfg.theGiaoDich)) {
+        if (isGameAutoHydratedForTgd() && writeInGameAutoTgd(A.cfg.theGiaoDich, true)) {
+          A.cfg.theGiaoDichPendingPush = false;
+          emitInGameTgdToHost(!!A.cfg.theGiaoDich, true);
+        } else {
+          A.cfg.theGiaoDichPendingPush = true;
+        }
       }
       var checkKeys = ['dt', 'ldtMua', 'pd', 'st', 'pb', 'tbk', 'afterDailyEnabled', 'afterDailyFarm', 'thap', 'thapNeDon', 'qua', 'khan', 'ttl', 'tt2', 'qht', 'theGiaoDich'];
       for (var ck = 0; ck < checkKeys.length; ck++) {
@@ -3586,6 +3694,17 @@
             setUiPrefFn({ black: true, saver: true, noSk: true, noAlly: true });
             try { var ub1 = document.getElementById('uBlack'); if (ub1) ub1.checked = true; } catch (eUb1) {}
           }
+          try {
+            if (typeof window.S === 'object' && window.S) {
+              if (!window.S.lowFx) window.S.lowFx = true;
+              if (window.S.lookFx !== false) window.S.lookFx = false;
+            }
+            var cLow = document.getElementById('cLowFx');
+            if (cLow && !cLow.checked) {
+              cLow.checked = true;
+              cLow.dispatchEvent(new Event('change', { bubbles: true }));
+            }
+          } catch (eFx) {}
         } else if (cur && cur.black) {
           setUiPrefFn({ black: false });
           try { var ub0 = document.getElementById('uBlack'); if (ub0) ub0.checked = false; } catch (eUb0) {}
@@ -3606,6 +3725,9 @@
           }
         } catch (eLsUi) {}
       }
+      try {
+        window.postMessage({ vlm: 'hoi', id: 'pc_den_' + Date.now(), k: 'den', on: !!wantBlack }, location.origin);
+      } catch (eHoiDen) {}
     } catch (eBlk) {}
   }
 
@@ -5134,6 +5256,13 @@
   async function muaTheGiaoDich(I) {
     if (!A.cfg.on || !A.cfg.theGiaoDich) return;
     if (dayGet('theGd') >= 1) return;
+    try {
+      var tgdBuf = window.H5 && window.H5.st && window.H5.st.char && window.H5.st.char.buf && window.H5.st.char.buf.tgd;
+      if (tgdBuf && Number(tgdBuf.until) > Date.now() + 120000) {
+        daySet('theGd', 1);
+        return;
+      }
+    } catch (eBuf) {}
     if (I && I.dead) return;
     if (!await ensureHiddenModalReady()) return;
     if (!ready('theGd', 35000)) return;
@@ -10991,6 +11120,11 @@
   };
 
   setCfg(CFG0, TOUCH0, IMM0);
+  A._bootFirstCfgDone = true;
+  installInGameTgdHook();
+  setTimeout(syncTheGiaoDichWithGame, 1200);
+  if (window.__vlmTgdSyncTimer) clearInterval(window.__vlmTgdSyncTimer);
+  window.__vlmTgdSyncTimer = setInterval(syncTheGiaoDichWithGame, 1500);
   if (IMM0 && A.cfg.on) {
     setTimeout(function () { tick().catch(function () {}); }, 250);
   }

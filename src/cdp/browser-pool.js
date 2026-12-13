@@ -21,6 +21,14 @@ const CANDIDATE_BROWSERS = [
   'C:\\Program Files\\BraveSoftware\\Brave-Browser\\Application\\brave.exe'
 ];
 
+const CANDIDATE_VISIBLE_BROWSERS = [
+  'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+  'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
+  'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
+  'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
+  'C:\\Program Files\\BraveSoftware\\Brave-Browser\\Application\\brave.exe'
+];
+
 export function isHeadlessShellPath(exePath = '') {
   return /chrome-headless-shell/i.test(path.basename(String(exePath || '')));
 }
@@ -35,10 +43,50 @@ export function findBrowserExecutable(configuredPath = '', { dataDir = '', prefe
     const shellExe = findInstalledHeadlessShell(dataDir);
     if (shellExe) return shellExe;
   }
-  for (const p of CANDIDATE_BROWSERS) {
+  const list = requireVisibleGui ? CANDIDATE_VISIBLE_BROWSERS : CANDIDATE_BROWSERS;
+  for (const p of list) {
     if (fs.existsSync(p)) return p;
   }
   return null;
+}
+
+export function buildVisibleLaunchArgs({
+  port = 0,
+  userDataDir,
+  gameUrl,
+  proxyGroup = null,
+  needsAuth = false
+}) {
+  const args = [];
+  if (port > 0) args.push(`--remote-debugging-port=${port}`);
+  if (userDataDir) args.push(`--user-data-dir=${userDataDir}`);
+  args.push(
+    '--no-first-run',
+    '--no-default-browser-check',
+    '--disable-extensions',
+    '--disable-sync',
+    '--disable-background-mode',
+    '--disable-background-networking',
+    '--disable-component-update',
+    '--disable-default-apps',
+    '--disable-domain-reliability',
+    '--disable-client-side-phishing-detection',
+    '--disable-breakpad',
+    '--disable-hang-monitor',
+    '--disable-popup-blocking',
+    '--metrics-recording-only',
+    '--no-pings',
+    '--renderer-process-limit=1',
+    '--disk-cache-size=20971520',
+    '--js-flags=--max-old-space-size=192',
+    '--disable-features=msEdgeFirstRunExperience,msEdgeSidebarV2,EdgeDiscoverFeed,EdgeShoppingAssist,EdgeFollow,EdgeCollections,EdgeWorkspaces,msEdgeMiniMenu,Translate,OptimizationHints,MediaRouter,CalculateNativeWinOcclusion',
+    '--window-size=450,820',
+    `--app=${needsAuth ? 'about:blank' : gameUrl}`
+  );
+  if (proxyGroup?.proxyUrl) {
+    args.push(`--proxy-server=${proxyGroup.proxyUrl}`);
+  }
+  return args;
 }
 
 function getFreePort() {
@@ -664,21 +712,14 @@ export class BrowserPoolManager {
       }
     };
 
-    const args = [
-      `--remote-debugging-port=${port}`,
-      `--user-data-dir=${userDataDir}`,
-      '--no-first-run',
-      '--no-default-browser-check',
-      '--disable-extensions',
-      '--disable-sync',
-      '--disable-background-mode',
-      '--disable-features=msEdgeFirstRunExperience,msEdgeSidebarV2,EdgeDiscoverFeed,Translate,OptimizationHints',
-      '--window-size=480,860',
-      '--app=about:blank'
-    ];
-    if (proxyGroup?.proxyUrl) {
-      args.push(`--proxy-server=${proxyGroup.proxyUrl}`);
-    }
+    const needsAuth = Boolean(proxyGroup?.proxyUrl && proxyGroup?.username);
+    const args = buildVisibleLaunchArgs({
+      port,
+      userDataDir,
+      gameUrl,
+      proxyGroup,
+      needsAuth
+    });
 
     const proc = spawn(exePath, args, { stdio: 'ignore', windowsHide: false });
     proc.once('exit', cleanupInspectProfile);
@@ -698,18 +739,13 @@ export class BrowserPoolManager {
       }
       const fallbackDir = path.join(this.profilesDir, `inspect-${accountId}-fb-${Date.now().toString(36)}`);
       fs.mkdirSync(fallbackDir, { recursive: true });
-      const fbArgs = [
-        `--user-data-dir=${fallbackDir}`,
-        '--no-first-run',
-        '--no-default-browser-check',
-        '--disable-extensions',
-        '--disable-sync',
-        '--disable-background-mode',
-        '--disable-features=msEdgeFirstRunExperience,msEdgeSidebarV2,EdgeDiscoverFeed,Translate,OptimizationHints',
-        '--window-size=480,860',
-        `--app=${gameUrl}`
-      ];
-      if (proxyGroup?.proxyUrl) fbArgs.push(`--proxy-server=${proxyGroup.proxyUrl}`);
+      const fbArgs = buildVisibleLaunchArgs({
+        port: 0,
+        userDataDir: fallbackDir,
+        gameUrl,
+        proxyGroup,
+        needsAuth: false
+      });
       const fbProc = spawn(exePath, fbArgs, { stdio: 'ignore', windowsHide: false });
       fbProc.once('exit', () => {
         try { fs.rmSync(fallbackDir, { recursive: true, force: true }); } catch {}
@@ -760,7 +796,6 @@ export class BrowserPoolManager {
           });
         }
 
-        const needsAuth = Boolean(proxyGroup?.proxyUrl && proxyGroup?.username);
         if (needsAuth) {
           await client.send('Fetch.enable', {
             patterns: [{ urlPattern: '*', requestStage: 'Request' }],
@@ -813,9 +848,12 @@ export class BrowserPoolManager {
           window.__pcTabIndex = ${Number(tabIndex) || 0};
           window.__pcAccountId = ${accJson};
           var dl = ${localJson};
-          for (var k in dl) if (Object.prototype.hasOwnProperty.call(dl, k)) localStorage.setItem(k, dl[k]);
+          for (var k in dl) if (Object.prototype.hasOwnProperty.call(dl, k) && typeof dl[k] === 'string') localStorage.setItem(k, dl[k]);
+          if (dl.__sessionStorage && typeof dl.__sessionStorage === 'object') {
+            for (var sk in dl.__sessionStorage) if (Object.prototype.hasOwnProperty.call(dl.__sessionStorage, sk) && typeof dl.__sessionStorage[sk] === 'string') sessionStorage.setItem(sk, dl.__sessionStorage[sk]);
+          }
           var ds = ${sessJson};
-          for (var s in ds) if (Object.prototype.hasOwnProperty.call(ds, s)) sessionStorage.setItem(s, ds[s]);
+          for (var s in ds) if (Object.prototype.hasOwnProperty.call(ds, s) && typeof ds[s] === 'string') sessionStorage.setItem(s, ds[s]);
           function emitToHost(type, data) {
             try {
               if (typeof window.__pcBridgeEmit === 'function') {
@@ -878,8 +916,14 @@ export class BrowserPoolManager {
           }
         };
 
-        // Navigate AFTER cookies & storage preload are armed so the game reads them on initial load
-        await client.send('Page.navigate', { url: gameUrl }, sessionId).catch(() => {});
+        // Navigate / reload AFTER cookies & storage preload are armed so the game reads them cleanly
+        if (needsAuth) {
+          await client.send('Page.navigate', { url: gameUrl }, sessionId).catch(() => {});
+        } else {
+          await client.send('Page.reload', { ignoreCache: false }, sessionId).catch(async () => {
+            await client.send('Page.navigate', { url: gameUrl }, sessionId).catch(() => {});
+          });
+        }
 
         const runVisibleBootAndInject = async () => {
           if (proc.exitCode !== null || client.closed) return;
@@ -936,7 +980,7 @@ export class BrowserPoolManager {
           snapTimer = setInterval(async () => {
             if (proc.exitCode !== null || client.closed) return;
             const resSnap = await client.send('Runtime.evaluate', {
-              expression: '(function(){var o={};try{for(var i=0;i<localStorage.length;i++){var k=localStorage.key(i);if(k)o[k]=localStorage.getItem(k);}}catch(e){}return o;})()',
+              expression: '(function(){var o={};try{for(var i=0;i<localStorage.length;i++){var k=localStorage.key(i);if(k)o[k]=localStorage.getItem(k);}}catch(e){}try{var sa={};for(var j=0;j<sessionStorage.length;j++){var sk=sessionStorage.key(j);if(sk&&(/^(h5auth_)?jxidle_auth/.test(sk)||sk==="jxidle_in")){var sv=sessionStorage.getItem(sk);if(typeof sv==="string")sa[sk]=sv;}}if(Object.keys(sa).length>0)o.__sessionStorage=sa;}catch(e2){}return o;})()',
               returnByValue: true
             }, sessionId).catch(() => null);
             if (resSnap?.result?.value && typeof resSnap.result.value === 'object') {

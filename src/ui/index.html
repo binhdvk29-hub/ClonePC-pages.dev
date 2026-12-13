@@ -2,419 +2,561 @@
 <html lang="vi">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Clone PC pages.dev — Siêu Ứng Dụng Treo Clone & Dồn Tài Nguyên</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Clone PC pages.dev — Quản Lý Tài Khoản &amp; Dồn Tài Nguyên</title>
   <link rel="icon" type="image/x-icon" href="/favicon.ico" />
   <style>
     :root {
-      --bg: #0b101b;
-      --panel: #131b2e;
-      --panel-2: #19233c;
-      --border: #283554;
-      --text: #e6ecf8;
-      --muted: #8b9bb8;
-      --accent: #f59e0b;
-      --green: #10b981;
-      --red: #ef4444;
-      --blue: #3b82f6;
-      --purple: #a855f7;
+      --bg: #f0f0f0;
+      --panel: #ffffff;
+      --border: #adadad;
+      --border-soft: #d9d9d9;
+      --text: #1b1b1b;
+      --muted: #666666;
+      --sel: #cce8ff;
+      --green: #0a8a2a;
+      --red: #c4271b;
+      --yellow: #b07a00;
+      --blue: #0b5cad;
+      --pink: #a83286;
     }
     * { box-sizing: border-box; }
-    body {
+    html, body {
       margin: 0;
-      font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+      height: 100%;
       background: var(--bg);
       color: var(--text);
-      font-size: 13px;
-      line-height: 1.45;
+      font: 12px/1.38 "Segoe UI", Tahoma, system-ui, sans-serif;
+      overflow: hidden;
     }
-    header {
+    button {
+      font: inherit;
+      color: var(--text);
+      background: linear-gradient(#fdfdfd, #e6e6e6);
+      border: 1px solid var(--border);
+      border-radius: 3px;
+      padding: 3px 9px;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    button:hover:not(:disabled) {
+      background: linear-gradient(#eaf6fd, #d9f0fc);
+      border-color: #3c7fb1;
+    }
+    button:active:not(:disabled) { background: #c4e5f6; }
+    button:disabled { color: #9a9a9a; cursor: default; opacity: 0.72; }
+    button.primary {
+      border-color: #2f6fa7;
+      background: linear-gradient(#f3f9ff, #d7ebfc);
+      font-weight: 600;
+    }
+    button.danger {
+      border-color: #b84a42;
+      background: linear-gradient(#fff5f5, #f9dada);
+      color: #7f1d1d;
+    }
+    button.success {
+      border-color: #2c8a47;
+      background: linear-gradient(#f2fbf4, #d7f3de);
+      color: #0d5e24;
+      font-weight: 600;
+    }
+    button.sm { padding: 2px 7px; font-size: 11px; }
+    input[type="text"], input[type="password"], input[type="number"], select, textarea {
+      font: inherit;
+      border: 1px solid var(--border);
+      background: #fff;
+      padding: 2px 5px;
+      border-radius: 2px;
+      color: var(--text);
+    }
+    input[type="checkbox"] {
+      margin: 0 5px 0 0;
+      vertical-align: -2px;
+      accent-color: #0b5cad;
+    }
+
+    #app {
       display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      justify-content: space-between;
-      gap: 12px;
-      padding: 12px 20px;
-      background: #0f1626;
-      border-bottom: 1px solid var(--border);
+      flex-direction: column;
+      height: 100%;
+      padding: 6px;
+      gap: 4px;
+    }
+
+    /* Bảng danh sách trên */
+    #listWrap {
+      flex: 1 1 46%;
+      min-height: 165px;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      overflow: auto;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      table-layout: fixed;
+    }
+    th {
       position: sticky;
       top: 0;
-      z-index: 20;
-    }
-    .brand { display: flex; align-items: center; gap: 10px; }
-    .brand h1 { margin: 0; font-size: 17px; color: var(--accent); letter-spacing: .2px; }
-    .brand span { font-size: 11px; color: var(--muted); background: var(--panel-2); padding: 2px 8px; border-radius: 99px; border: 1px solid var(--border); }
-    .actions { display: flex; flex-wrap: wrap; gap: 8px; }
-    button {
-      cursor: pointer;
-      border: 1px solid var(--border);
-      background: var(--panel-2);
-      color: var(--text);
-      padding: 6px 12px;
-      border-radius: 6px;
-      font-size: 12px;
+      z-index: 2;
+      background: linear-gradient(#ffffff, #eff1f4);
+      border-right: 1px solid var(--border-soft);
+      border-bottom: 1px solid var(--border);
       font-weight: 600;
-      transition: .15s;
+      text-align: left;
+      padding: 4px 6px;
+      white-space: nowrap;
+      color: #222;
     }
-    button:hover { filter: brightness(1.15); }
-    button.primary { background: #b45309; border-color: var(--accent); color: #fff; }
-    button.success { background: #047857; border-color: var(--green); color: #fff; }
-    button.danger { background: #991b1b; border-color: var(--red); color: #fff; }
-    button.info { background: #1d4ed8; border-color: var(--blue); color: #fff; }
-    button.sm { padding: 4px 8px; font-size: 11px; }
-
-    .wrap { padding: 16px 20px; max-width: 1520px; margin: 0 auto; display: flex; flex-direction: column; gap: 14px; }
-    .stats-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 10px; }
-    .card {
-      background: var(--panel);
-      border: 1px solid var(--border);
-      border-radius: 10px;
-      padding: 12px 14px;
+    td {
+      padding: 3px 6px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      border-bottom: 1px solid #f0f0f0;
+      cursor: default;
     }
-    .stat-label { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .5px; }
-    .stat-val { font-size: 20px; font-weight: 700; margin-top: 4px; color: #fff; }
-    .stat-sub { font-size: 11px; color: var(--muted); margin-top: 2px; }
+    tr.row:hover td { background: #eaf4fc; }
+    tr.row.sel td { background: var(--sel); }
+    tr.row.off td { color: var(--muted); }
+    tr.row.vis td.col-name { color: var(--pink); font-weight: 600; }
+    tr.row.err td.col-name { color: var(--red); }
+    td.c { text-align: center; padding: 2px; }
+    td.n { text-align: right; font-variant-numeric: tabular-nums; }
+    .dot {
+      display: inline-block;
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: #b9b9b9;
+      margin-right: 5px;
+    }
+    .dot.g { background: #23b04a; }
+    .dot.y { background: #e0a800; }
+    .dot.r { background: #d8392b; }
+    .st-g { color: var(--green); }
+    .st-y { color: var(--yellow); }
+    .st-r { color: var(--red); }
+    .tag-main {
+      display: inline-block;
+      padding: 0 4px;
+      font-size: 10px;
+      border: 1px solid #c69500;
+      background: #fff7db;
+      color: #7c5800;
+      border-radius: 2px;
+      margin-right: 4px;
+    }
+    .tag-vpn { color: var(--blue); font-weight: 600; }
+    .badge-mini {
+      display: inline-block;
+      padding: 0 4px;
+      font-size: 10px;
+      border-radius: 2px;
+      border: 1px solid var(--border-soft);
+      background: #f5f5f5;
+      color: #333;
+      margin-right: 3px;
+    }
+    .badge-mini.ok { border-color: #9dd8ad; background: #edf9f0; color: #0a7a26; }
+    .badge-mini.info { border-color: #9ec5ea; background: #eef6ff; color: #0b5cad; }
+    .badge-mini.warn { border-color: #e3c168; background: #fff9e6; color: #8c5a00; }
+    .badge-mini.err { border-color: #e0a09a; background: #fff0ef; color: #b42318; }
 
-    .section-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; flex-wrap: wrap; gap: 8px; }
-    .section-head h2 { margin: 0; font-size: 14px; color: #f8fafc; }
+    /* Thanh công cụ 1 dòng + dải trạng thái gọn */
+    #toolbar {
+      display: flex;
+      align-items: center;
+      gap: 3px;
+      flex-wrap: wrap;
+    }
+    #toolbar .sep {
+      width: 1px;
+      height: 18px;
+      background: var(--border);
+      margin: 0 3px;
+    }
+    #toolbar .sp { flex: 1; }
+    #statusBar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      background: #fafafa;
+      border: 1px solid var(--border-soft);
+      padding: 3px 8px;
+      font-size: 11px;
+      color: var(--muted);
+      white-space: nowrap;
+      overflow: hidden;
+    }
+    #statusBar b { color: var(--text); }
+    #statusBarLeft, #statusBarRight {
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
 
-    .proxy-strip { display: flex; flex-wrap: wrap; gap: 10px; }
-    .proxy-chip {
-      background: var(--panel-2);
+    /* Khu tab dưới */
+    #tabsWrap {
+      flex: 1 1 54%;
+      min-height: 225px;
+      display: flex;
+      flex-direction: column;
+    }
+    .tab-row {
+      display: flex;
+      gap: 0;
+      padding-left: 2px;
+    }
+    .tab-row button {
+      border-radius: 3px 3px 0 0;
+      border-bottom: none;
+      background: #e9e9e9;
+      padding: 4px 10px;
+      margin-right: -1px;
+      position: relative;
+      top: 1px;
+    }
+    .tab-row button.on {
+      background: #ffffff;
+      z-index: 2;
+      padding-bottom: 5px;
+      top: 0;
+      font-weight: 600;
+      color: var(--blue);
+    }
+    #tabBody {
+      flex: 1;
+      background: #ffffff;
       border: 1px solid var(--border);
-      border-radius: 8px;
-      padding: 8px 12px;
-      min-width: 240px;
+      padding: 9px 11px;
+      overflow: auto;
+      position: relative;
+      z-index: 1;
+    }
+
+    fieldset {
+      border: 1px solid var(--border-soft);
+      border-radius: 3px;
+      margin: 0 0 8px;
+      padding: 7px 10px 9px;
+    }
+    legend { padding: 0 5px; color: var(--blue); font-weight: 600; }
+    .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 14px; }
+    .grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px 12px; }
+    .form-row { display: flex; align-items: center; gap: 6px; margin: 4px 0; flex-wrap: wrap; }
+    .form-row > span.lbl { min-width: 132px; color: var(--muted); }
+    label.ck { display: block; margin: 3px 0; cursor: pointer; }
+    .note { color: var(--muted); font-size: 11px; margin-top: 3px; }
+
+    .logs-box {
+      font: 11px/1.45 Consolas, "Cascadia Mono", monospace;
+      background: #fafafa;
+      border: 1px solid var(--border-soft);
+      padding: 6px 8px;
+      height: 195px;
+      overflow-y: auto;
+      color: #222;
+    }
+    .log-line { margin-bottom: 2px; word-break: break-word; }
+    .log-time { color: #777; margin-right: 5px; }
+    .log-tag { color: var(--blue); font-weight: 600; margin-right: 5px; }
+    .log-success { color: var(--green); }
+    .log-warn { color: var(--yellow); }
+    .log-error { color: var(--red); }
+
+    .ip-list { display: flex; flex-direction: column; gap: 5px; }
+    .ip-row {
       display: flex;
       justify-content: space-between;
       align-items: center;
-      gap: 10px;
+      gap: 8px;
+      padding: 5px 8px;
+      border: 1px solid var(--border-soft);
+      background: #fafafa;
+      border-radius: 2px;
     }
-    .proxy-chip.full { border-color: var(--accent); }
+    .ip-row.full { border-color: #d4a115; background: #fffcf0; }
 
-    table { width: 100%; border-collapse: collapse; }
-    th, td { text-align: left; padding: 9px 10px; border-bottom: 1px solid var(--border); vertical-align: middle; }
-    th { color: var(--muted); font-size: 11px; text-transform: uppercase; background: #101728; position: sticky; top: 0; }
-    tr:hover td { background: rgba(255,255,255,0.02); }
-    .table-wrap { overflow-x: auto; max-height: 460px; border: 1px solid var(--border); border-radius: 8px; }
-
-    .badge { display: inline-block; padding: 2px 7px; border-radius: 5px; font-size: 11px; font-weight: 700; }
-    .b-main { background: rgba(245,158,11,.2); color: #fbbf24; border: 1px solid rgba(245,158,11,.5); }
-    .b-clone { background: rgba(59,130,246,.2); color: #93c5fd; border: 1px solid rgba(59,130,246,.4); }
-    .b-run { background: rgba(16,185,129,.2); color: #34d399; }
-    .b-warn { background: rgba(245,158,11,.2); color: #fcd34d; }
-    .b-err { background: rgba(239,68,68,.2); color: #fca5a5; }
-    .b-off { background: rgba(148,163,184,.15); color: #94a3b8; }
-
-    .logs-box {
-      background: #070b14;
-      border: 1px solid var(--border);
-      border-radius: 8px;
-      height: 210px;
-      overflow-y: auto;
-      padding: 8px 10px;
-      font-family: Consolas, monospace;
-      font-size: 12px;
+    /* Chân trang */
+    #footer {
+      display: flex;
+      align-items: center;
+      gap: 5px;
     }
-    .log-line { margin-bottom: 3px; word-break: break-word; }
-    .log-time { color: #64748b; margin-right: 6px; }
-    .log-tag { color: var(--accent); font-weight: 700; margin-right: 6px; }
-    .log-success { color: #34d399; }
-    .log-warn { color: #fbbf24; }
-    .log-error { color: #f87171; }
+    #footer .sp { flex: 1; }
+    #footer .ver { color: var(--muted); font-size: 11px; }
 
+    /* Hộp thoại chuẩn Classic */
     dialog {
-      background: var(--panel);
+      background: var(--bg);
       color: var(--text);
-      border: 1px solid var(--border);
-      border-radius: 10px;
+      border: 1px solid #7a7a7a;
+      border-radius: 4px;
       padding: 0;
-      width: min(740px, 95vw);
+      width: min(700px, 95vw);
       max-height: 90vh;
+      box-shadow: 0 6px 24px rgba(0,0,0,0.22);
     }
-    dialog::backdrop { background: rgba(0,0,0,0.72); }
-    .dlg-head { padding: 12px 16px; border-bottom: 1px solid var(--border); display: flex; justify-content: space-between; align-items: center; }
-    .dlg-head h3 { margin: 0; font-size: 15px; }
-    .dlg-body { padding: 14px 16px; overflow-y: auto; max-height: 70vh; }
-    .dlg-foot { padding: 10px 16px; border-top: 1px solid var(--border); display: flex; justify-content: flex-end; gap: 8px; }
-
-    .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; }
-    .field { display: flex; flex-direction: column; gap: 4px; margin-bottom: 8px; }
+    dialog::backdrop { background: rgba(0,0,0,0.35); }
+    .dlg-head {
+      padding: 8px 12px;
+      background: linear-gradient(#ffffff, #ebebeb);
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    .dlg-head h3 { margin: 0; font-size: 13px; color: #111; }
+    .dlg-body {
+      padding: 10px 12px;
+      background: #ffffff;
+      overflow-y: auto;
+      max-height: 70vh;
+    }
+    .dlg-foot {
+      padding: 8px 12px;
+      background: var(--bg);
+      border-top: 1px solid var(--border);
+      display: flex;
+      justify-content: flex-end;
+      gap: 6px;
+    }
+    .field { display: flex; flex-direction: column; gap: 3px; margin-bottom: 7px; }
     .field label { font-size: 11px; color: var(--muted); font-weight: 600; }
-    input[type="text"], input[type="password"], input[type="number"], select, textarea {
-      background: #0b1120;
-      color: var(--text);
-      border: 1px solid var(--border);
-      border-radius: 6px;
-      padding: 7px 9px;
-      font-size: 12px;
-      width: 100%;
+    .field input, .field select, .field textarea { width: 100%; }
+
+    #toast {
+      position: fixed;
+      right: 12px;
+      bottom: 36px;
+      background: #fffbe6;
+      border: 1px solid #d4b145;
+      color: #1b1b1b;
+      padding: 6px 10px;
+      border-radius: 3px;
+      box-shadow: 0 2px 8px rgba(0,0,0,0.16);
+      display: none;
+      z-index: 60;
     }
-    .checks { display: grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); gap: 6px; margin: 8px 0; }
-    .chk { display: flex; align-items: center; gap: 6px; font-size: 12px; cursor: pointer; background: var(--panel-2); padding: 6px 8px; border-radius: 6px; border: 1px solid var(--border); }
-    .sep { border: 0; border-top: 1px solid var(--border); margin: 12px 0; }
-    .muted { color: var(--muted); font-size: 11px; }
+
     .sleep-overlay {
       position: fixed; inset: 0; z-index: 99999; background: #000000;
       display: flex; align-items: center; justify-content: center; padding: 24px;
-      user-select: none; -webkit-user-select: none; touch-action: manipulation;
+      user-select: none; -webkit-user-select: none;
     }
     .sleep-overlay.hidden { display: none; }
     .sleep-card {
-      text-align: center; opacity: 0.42; transition: transform 0.6s ease;
+      text-align: center; opacity: 0.45; transition: transform 0.6s ease;
       max-width: 420px; width: 100%; display: flex; flex-direction: column; gap: 10px; align-items: center;
     }
     .sleep-clock { font-size: 40px; font-weight: 700; letter-spacing: 2px; color: #e2e8f0; font-variant-numeric: tabular-nums; }
     .sleep-stats { font-size: 13px; color: #cbd5e1; line-height: 1.5; }
     .sleep-hint { font-size: 11px; color: #64748b; }
-    .sleep-wake-btn { background: #0f172a; border: 1px solid #334155; color: #cbd5e1; padding: 8px 16px; border-radius: 999px; font-size: 12px; }
+    .sleep-wake-btn { background: #18181b; border: 1px solid #3f3f46; color: #e4e4e7; padding: 7px 14px; border-radius: 4px; font-size: 12px; }
   </style>
 </head>
 <body>
-  <header>
-    <div class="brand">
-      <h1>Clone PC pages.dev</h1>
-      <span id="buildBadge">Headless CDP • Tốc độ 1.0x • Max 8 acc/IP</span>
-    </div>
-    <div class="actions">
-      <button class="success" id="btnStartAll">▶ Chạy Tất Cả (Cuốn chiếu ≤8/IP)</button>
-      <button class="danger" id="btnStopAll">■ Dừng Tất Cả</button>
-      <button class="success" id="btnCompactPreset" title="Áp dụng cấu hình Farm Gọn (DT + Phó Bản + Mua KNB không khóa + Train/Đổi/Mở Đại Hồng Bao + Boss HK + Dồn Thư) cho tất cả acc và bật Cuốn chiếu">⚡ Preset Farm Gọn KNB</button>
-      <button id="btnResetDailyQueue" title="Đặt lại trạng thái Đã xong ngày để chạy lại vòng hàng chờ">🔄 Reset Hàng Chờ Ngày</button>
-      <button class="info" id="btnClaimAll">📬 Nick Chính Nhận Thư</button>
-      <button class="primary" id="btnAddAcc">+ Thêm Tài Khoản</button>
-      <button id="btnBulkImport">☰ Nhập Hàng Loạt</button>
-      <button id="btnClonePreset">⚙ Preset Toàn Bộ Clone</button>
-      <button id="btnProxyMgr">🌐 Proxy / IP</button>
-      <button id="btnSettings">🛠 Cài Đặt PC</button>
-      <button id="btnSleepScreen" title="Chế độ Treo máy tối màn hình (giảm sáng &amp; ẩn giao diện tiết kiệm pin/màn hình)">🌑 Treo máy (Tối màn hình)</button>
-      <button id="btnFreeRam" title="Ép giải phóng RAM tất cả tab đang chạy ngay lập tức">🧹 Dọn RAM</button>
-      <button id="btnUpdateApp" title="Cập nhật bản build mới nhất trực tiếp trong App">🔄 Cập nhật App</button>
-      <button class="danger" id="btnExitApp" title="Lưu phiên, tắt toàn bộ trình duyệt ảo & thoát hẳn ứng dụng để giải phóng 100% RAM">⏻ Thoát App</button>
-    </div>
-  </header>
-
-  <div class="wrap">
-    <div class="stats-grid" id="statsGrid"></div>
-
-    <div class="card">
-      <div class="section-head">
-        <h2>Trạng thái Nhóm IP / Proxy & Xoay Ca (Giới hạn an toàn ≤ 8 acc / 1 IP)</h2>
-        <span class="muted">Nếu 1 IP có &gt; 8 acc, hệ thống tự chia Ca và luân phiên chạy ngày + dồn tài nguyên rồi đăng xuất sạch.</span>
-      </div>
-      <div class="proxy-strip" id="proxyStrip"></div>
-    </div>
-
-    <div class="card">
-      <div class="section-head">
-        <h2>Danh sách Tài Khoản (Main &amp; Clone)</h2>
-        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
-          <label class="chk" style="font-size:12px" title="Chỉ thay đổi hiển thị để dễ theo dõi tab đang mở; bỏ chọn để trở lại đúng thứ tự đã lưu"><input type="checkbox" id="chkPinRunningTop" /> 📌 Ghim đang chạy lên đầu</label>
-          <select id="selQuickSort" style="width:auto;padding:4px 8px;font-size:12px" title="Sắp xếp &amp; lưu thứ tự cố định">
-            <option value="">↕ Sắp xếp nhanh...</option>
-            <option value="role_keep">Main → 📌 Giữ chạy → Clone</option>
-            <option value="username">Tên tài khoản (A → Z)</option>
-            <option value="proxy">Theo Nhóm IP / Proxy</option>
-          </select>
-          <span class="muted" id="accCountHint"></span>
-        </div>
-      </div>
-      <div class="table-wrap">
-        <table>
-          <thead>
-            <tr>
-              <th style="width:78px">#</th>
-              <th>Vai trò</th>
-              <th>Tài khoản / Nhân vật</th>
-              <th>IP / Proxy</th>
-              <th>Trạng thái</th>
-              <th>Bạc / KNB</th>
-              <th>Tiến độ Auto</th>
-              <th>Đã dồn về Main</th>
-              <th>JS Heap</th>
-              <th>Thao tác</th>
-            </tr>
-          </thead>
-          <tbody id="accountsTbody"></tbody>
-        </table>
-      </div>
-    </div>
-
-    <div class="card">
-      <div class="section-head">
-        <h2>Nhật ký Hoạt Động &amp; Dồn Tài Nguyên Trực Tiếp</h2>
-        <button class="sm" id="btnClearLogUi">Xóa hiển thị</button>
-      </div>
-      <div class="logs-box" id="logsBox"></div>
-    </div>
+<div id="app">
+  <!-- Bảng danh sách tài khoản gọn như Manager chuẩn (nhấp đúp dòng để mở cửa sổ game) -->
+  <div id="listWrap">
+    <table>
+      <colgroup>
+        <col style="width:26px" />
+        <col style="width:30px" />
+        <col style="width:195px" />
+        <col style="width:135px" />
+        <col style="width:115px" />
+        <col style="width:62px" />
+        <col style="width:82px" />
+        <col />
+        <col style="width:78px" />
+        <col style="width:58px" />
+      </colgroup>
+      <thead>
+        <tr>
+          <th title="Bật tham gia hàng chờ Auto">✓</th>
+          <th>#</th>
+          <th>Nhân vật / Tài khoản</th>
+          <th>Nhóm IP / VPN</th>
+          <th>Tình trạng</th>
+          <th style="text-align:right">KNB</th>
+          <th style="text-align:right">Bạc</th>
+          <th>Hoạt động hiện tại</th>
+          <th style="text-align:right">Đã dồn</th>
+          <th style="text-align:right">RAM</th>
+        </tr>
+      </thead>
+      <tbody id="accountsTbody"></tbody>
+    </table>
   </div>
 
-  <!-- Add/Edit Single Account or Clone Preset Dialog -->
-  <dialog id="dlgAccount">
-    <div class="dlg-head">
-      <h3 id="dlgAccTitle">Cấu hình Tài khoản</h3>
-      <button class="sm" onclick="document.getElementById('dlgAccount').close()">✕</button>
-    </div>
-    <div class="dlg-body" id="dlgAccBody"></div>
-    <div class="dlg-foot">
-      <button onclick="document.getElementById('dlgAccount').close()">Hủy</button>
-      <button class="info" id="btnSaveAutoAllTabs" title="Lưu &amp; áp dụng tùy chọn Auto này cho toàn bộ tài khoản (cả Chính &amp; Clone + mọi tab đang chạy)">💾 Lưu Auto cho TẤT CẢ Tab</button>
-      <button class="primary" id="btnSaveAccount">Lưu cấu hình</button>
-    </div>
-  </dialog>
+  <!-- Thanh công cụ 1 dòng -->
+  <div id="toolbar">
+    <button id="btnRowStart" title="Chạy tài khoản đang chọn">▶ Chạy</button>
+    <button id="btnRowTransfer" title="Dồn Thư (KNB &amp; đồ) cho tài khoản đang chọn">📦 Dồn Thư</button>
+    <button id="btnRowStop" title="Dừng tài khoản đang chọn">■ Dừng</button>
+    <span class="sep"></span>
+    <button id="btnAddAcc" title="Thêm 1 tài khoản mới">＋ Thêm</button>
+    <button id="btnBulkImport" title="Nhập / Xuất danh sách nhiều tài khoản (PC &amp; Android)">📋 Nhập nhiều</button>
+    <button id="btnStartAll" class="primary" title="Chạy tất cả (cuốn chiếu ≤ 8 acc/IP)">⏩ Chạy tất cả</button>
+    <button id="btnStopAll" title="Dừng toàn bộ tab đang chạy">⏹ Dừng hết</button>
+    <span class="sep"></span>
+    <button id="btnProxyMgr" title="Quản lý Proxy &amp; nạp file WireGuard .conf">🌐 Proxy / VPN</button>
+    <button id="btnFreeRam" title="Gom rác RAM &amp; diệt tiến trình thừa">🧹 Dọn RAM</button>
+    <button id="btnCompactPreset" title="Áp dụng Preset Farm Gọn KNB cho tất cả tài khoản">⚡ Farm gọn</button>
+    <button id="btnSleepScreen" title="Tối màn hình khi treo máy 24/7">🌑 Treo máy</button>
+    <span class="sp"></span>
+    <button id="btnClaimAll" class="sm" title="Cho Nick Chính nhận hết Thư ngay">📬 Main nhận Thư</button>
+  </div>
 
-  <!-- Bulk Import / Export Dialog -->
-  <dialog id="dlgBulk">
-    <div class="dlg-head">
-      <h3>Nhập / Xuất hàng loạt tài khoản (Dùng chung PC &amp; Android)</h3>
-      <button class="sm" onclick="document.getElementById('dlgBulk').close()">✕</button>
-    </div>
-    <div class="dlg-body">
-      <p class="muted">Định dạng mỗi dòng: <code>username|password</code> hoặc đầy đủ <code>username|password|role|proxyGroupId|TenNV|1(Giữ chạy)</code> (hỗ trợ cả JSON)</p>
-      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
-        <button type="button" class="sm info" id="btnBulkPickFile">📂 Chọn file (.txt / .json)</button>
-        <button type="button" class="sm ok" id="btnBulkExportFile">📤 Xuất file lưu (.txt)</button>
-        <button type="button" class="sm" id="btnBulkLoadCurrent">📋 Nạp DS hiện tại</button>
-        <input type="file" id="bulkFileInput" accept=".txt,.csv,.json,text/plain" style="display:none" />
+  <!-- Dải tóm tắt phiên chạy 1 dòng -->
+  <div id="statusBar">
+    <span id="statusBarLeft">Đang kết nối dữ liệu...</span>
+    <span id="statusBarRight"></span>
+  </div>
+
+  <!-- Khối Tab 2 hàng kiểu cổ điển -->
+  <div id="tabsWrap">
+    <div class="tab-row" id="tabRow1"></div>
+    <div class="tab-row" id="tabRow2"></div>
+    <div id="tabBody"></div>
+  </div>
+
+  <!-- Chân trang -->
+  <div id="footer">
+    <span class="ver" id="buildBadge">Clone PC pages.dev · Headless CDP · Max 8/IP</span>
+    <button id="btnUpdateApp">🔄 Cập nhật App</button>
+    <span class="sp"></span>
+    <span class="note" style="margin:0 8px 0 0;">Nhấp đúp dòng để mở cửa sổ game · Chọn dòng để chỉnh cấu hình bên dưới</span>
+    <button id="btnExitApp" class="danger">⏻ Thoát</button>
+    <button id="btnApplyAll" title="Lưu &amp; áp dụng cấu hình Auto đang mở cho TẤT CẢ các tab">Áp dụng tất cả</button>
+    <button id="btnApply" class="primary" title="Lưu &amp; áp dụng cho tài khoản đang chọn (hoặc Cài đặt PC)">Áp dụng</button>
+  </div>
+</div>
+
+<!-- Hộp thoại Thêm tài khoản mới -->
+<dialog id="dlgAddAcc">
+  <div class="dlg-head">
+    <h3>＋ Thêm Tài Khoản Mới</h3>
+    <button class="sm" onclick="document.getElementById('dlgAddAcc').close()">✕</button>
+  </div>
+  <div class="dlg-body">
+    <div class="grid-2">
+      <div class="field"><label>Tên đăng nhập</label><input type="text" id="newUser" placeholder="taikhoan01" /></div>
+      <div class="field"><label>Mật khẩu</label><input type="password" id="newPass" placeholder="••••••" /></div>
+      <div class="field">
+        <label>Vai trò</label>
+        <select id="newRole">
+          <option value="CLONE">CLONE (Cày dồn tài nguyên)</option>
+          <option value="MAIN">MAIN (Nick Chính nhận tài nguyên)</option>
+        </select>
       </div>
-      <div class="grid-2">
-        <div class="field">
-          <label>Vai trò mặc định</label>
-          <select id="bulkRole">
-            <option value="CLONE">CLONE (Cày dồn tài nguyên)</option>
-            <option value="MAIN">MAIN (Nick Chính nhận đồ)</option>
-          </select>
-        </div>
-        <div class="field">
-          <label>Nhóm IP / Proxy mặc định</label>
-          <select id="bulkProxy"></select>
-        </div>
+      <div class="field"><label>Nhóm IP / Proxy</label><select id="newProxy"></select></div>
+      <div class="field"><label>Tên nhân vật (tự nhận khi vào game)</label><input type="text" id="newChar" placeholder="Tùy chọn" /></div>
+      <div class="field"><label>Số Ca cố định (0 = tự chia ≤ 8/IP)</label><input type="number" id="newShift" min="0" value="0" /></div>
+    </div>
+    <label class="ck"><input type="checkbox" id="newKeepRunning" /> 📌 Giữ chạy sau khi hết tất cả hoạt động (không tự out nhường slot)</label>
+  </div>
+  <div class="dlg-foot">
+    <button onclick="document.getElementById('dlgAddAcc').close()">Hủy</button>
+    <button class="primary" id="btnSaveNewAcc">Lưu tài khoản</button>
+  </div>
+</dialog>
+
+<!-- Bulk Import / Export Dialog -->
+<dialog id="dlgBulk">
+  <div class="dlg-head">
+    <h3>Nhập / Xuất hàng loạt tài khoản (Dùng chung PC &amp; Android)</h3>
+    <button class="sm" onclick="document.getElementById('dlgBulk').close()">✕</button>
+  </div>
+  <div class="dlg-body">
+    <div class="note" style="margin-bottom:6px;">Định dạng mỗi dòng: <code>username|password</code> hoặc <code>username|password|role|proxyGroupId|TenNV|1(Giữ chạy)</code> (hỗ trợ cả JSON)</div>
+    <div class="form-row" style="margin-bottom:8px;">
+      <button type="button" class="sm" id="btnBulkPickFile">📂 Chọn file (.txt / .json)</button>
+      <button type="button" class="sm" id="btnBulkExportFile">📤 Xuất file lưu (.txt)</button>
+      <button type="button" class="sm" id="btnBulkLoadCurrent">📋 Nạp DS hiện tại</button>
+      <input type="file" id="bulkFileInput" accept=".txt,.csv,.json,text/plain" style="display:none" />
+    </div>
+    <div class="grid-2">
+      <div class="field">
+        <label>Vai trò mặc định</label>
+        <select id="bulkRole">
+          <option value="CLONE">CLONE (Cày dồn tài nguyên)</option>
+          <option value="MAIN">MAIN (Nick Chính nhận đồ)</option>
+        </select>
       </div>
       <div class="field">
-        <label>Danh sách tài khoản</label>
-        <textarea id="bulkText" rows="8" placeholder="clone01|matkhau123&#10;clone02|matkhau123|CLONE|direct||1"></textarea>
+        <label>Nhóm IP / Proxy mặc định</label>
+        <select id="bulkProxy"></select>
       </div>
-      <label class="chk"><input type="checkbox" id="bulkUpdateExisting" /> Cập nhật lại thông tin nếu tài khoản đã tồn tại (mật khẩu, vai trò, proxy, tên NV, giữ chạy)</label>
     </div>
-    <div class="dlg-foot">
-      <button onclick="document.getElementById('dlgBulk').close()">Hủy</button>
-      <button class="primary" id="btnRunBulk">Nhập ngay</button>
+    <div class="field">
+      <label>Danh sách tài khoản</label>
+      <textarea id="bulkText" rows="8" placeholder="clone01|matkhau123&#10;clone02|matkhau123|CLONE|direct||1"></textarea>
     </div>
-  </dialog>
+    <label class="ck"><input type="checkbox" id="bulkUpdateExisting" /> Cập nhật lại thông tin nếu tài khoản đã tồn tại (mật khẩu, vai trò, proxy, tên NV, giữ chạy)</label>
+  </div>
+  <div class="dlg-foot">
+    <button onclick="document.getElementById('dlgBulk').close()">Hủy</button>
+    <button class="primary" id="btnRunBulk">Nhập ngay</button>
+  </div>
+</dialog>
 
-  <!-- Proxy Manager Dialog -->
-  <dialog id="dlgProxy">
-    <div class="dlg-head">
-      <h3>Quản lý Proxy / Nhóm IP (Tối đa 8 acc/IP)</h3>
-      <button class="sm" onclick="document.getElementById('dlgProxy').close()">✕</button>
-    </div>
-    <div class="dlg-body">
-      <div id="proxyListEdit" style="margin-bottom:14px;"></div>
-      <hr class="sep" />
-      <h4 style="margin:0 0 8px 0;">Thêm Proxy HTTP / SOCKS5</h4>
-      <div class="grid-2">
+<!-- Proxy Manager Dialog -->
+<dialog id="dlgProxy">
+  <div class="dlg-head">
+    <h3>Quản lý Proxy &amp; WireGuard .conf (Tối đa 8 acc / IP)</h3>
+    <button class="sm" onclick="document.getElementById('dlgProxy').close()">✕</button>
+  </div>
+  <div class="dlg-body">
+    <div id="proxyListEdit" style="margin-bottom:10px;"></div>
+    <fieldset><legend>Thêm Proxy HTTP / SOCKS5</legend>
+      <div class="grid-3">
         <div class="field"><label>Tên gợi nhớ</label><input type="text" id="pxName" placeholder="VD: Proxy VN #1" /></div>
-        <div class="field"><label>Chuỗi Proxy (http://user:pass@ip:port, socks5://ip:port, ip:port:user:pass)</label><input type="text" id="pxRaw" placeholder="103.1.2.3:8080:user:pass" /></div>
+        <div class="field"><label>Chuỗi Proxy (socks5://..., ip:port:user:pass)</label><input type="text" id="pxRaw" placeholder="103.1.2.3:8080:user:pass" /></div>
         <div class="field"><label>Giới hạn acc/IP (1-8)</label><input type="number" id="pxMax" value="8" min="1" max="8" /></div>
       </div>
-      <hr class="sep" />
-      <h4 style="margin:0 0 6px 0;">🔐 Nạp file WireGuard <code>.conf</code> (ProtonVPN Free / VPN khác — IP sạch +8 slot)</h4>
-      <div class="muted" style="font-size:12px;margin-bottom:8px;">Tải file <code>.conf</code> từ ProtonVPN (chọn Japan / Netherlands / US Free để ít đụng người chơi VN) rồi chọn file hoặc dán nội dung vào đây. App tự chạy ngầm qua <code>wireproxy</code>, không cần bật app VPN hệ thống.</div>
-      <div class="grid-2">
+      <button class="primary sm" id="btnAddProxy">＋ Thêm Proxy</button>
+    </fieldset>
+    <fieldset><legend>🔐 Nạp file WireGuard .conf (ProtonVPN Free / VPN riêng · +8 slot)</legend>
+      <div class="note" style="margin-bottom:6px;">Chọn file <code>.conf</code> hoặc dán nội dung WireGuard — app tự chạy ngầm qua <code>wireproxy</code>, không cần bật app VPN hệ thống.</div>
+      <div class="grid-3">
         <div class="field"><label>Tên gợi nhớ VPN</label><input type="text" id="wgName" placeholder="VD: ProtonVPN Japan #1" /></div>
         <div class="field"><label>Chọn file .conf từ máy</label><input type="file" id="wgFile" accept=".conf,.txt" /></div>
         <div class="field"><label>Giới hạn acc/IP (1-8)</label><input type="number" id="wgMax" value="8" min="1" max="8" /></div>
-        <div class="field" style="display:flex;align-items:flex-end;"><label class="chk"><input type="checkbox" id="wgAutoPool" checked /> Tự động dùng chung cho acc vượt ngưỡng 8/IP</label></div>
       </div>
-      <div class="field" style="margin-top:8px;">
-        <label>Nội dung cấu hình WireGuard (<code>[Interface]</code> &amp; <code>[Peer]</code>)</label>
-        <textarea id="wgConfText" rows="5" placeholder="[Interface]&#10;PrivateKey = ...&#10;Address = 10.2.0.2/32&#10;&#10;[Peer]&#10;PublicKey = ...&#10;Endpoint = ...:51820"></textarea>
+      <label class="ck"><input type="checkbox" id="wgAutoPool" checked /> Tự động dùng chung cho acc vượt ngưỡng 8/IP</label>
+      <div class="field" style="margin-top:6px;">
+        <label>Nội dung WireGuard ([Interface] &amp; [Peer])</label>
+        <textarea id="wgConfText" rows="4" placeholder="[Interface]&#10;PrivateKey = ...&#10;Address = 10.2.0.2/32&#10;&#10;[Peer]&#10;PublicKey = ...&#10;Endpoint = ...:51820"></textarea>
       </div>
-    </div>
-    <div class="dlg-foot">
-      <button onclick="document.getElementById('dlgProxy').close()">Đóng</button>
-      <button class="info" id="btnAddWgProxy">🔐 + Nạp WireGuard .conf</button>
-      <button class="primary" id="btnAddProxy">+ Thêm Proxy</button>
-    </div>
-  </dialog>
-
-  <!-- PC Settings Dialog -->
-  <dialog id="dlgSettings">
-    <div class="dlg-head">
-      <h3>Cài đặt Tối ưu PC &amp; Xoay Ca</h3>
-      <button class="sm" onclick="document.getElementById('dlgSettings').close()">✕</button>
-    </div>
-    <div class="dlg-body">
-      <div class="grid-2">
-        <div class="field"><label>Link Game</label><input type="text" id="setUrl" /></div>
-        <div class="field"><label>Đường dẫn Edge/Chrome (bỏ trống = tự tìm)</label><input type="text" id="setBrowser" /></div>
-        <div class="field"><label>Nhịp Render Headless (ms, khuyến nghị 115ms ~ 8.7 FPS, luôn tốc độ 1.0x)</label><input type="number" id="setFps" min="50" max="500" /></div>
-        <div class="field"><label>Độ trễ mở tab nối tiếp (ms)</label><input type="number" id="setStagger" min="1000" max="30000" /></div>
-        <div class="field"><label>Tự làm mới RAM sau (phút)</label><input type="number" id="setReload" min="30" max="1440" /></div>
-        <div class="field"><label>Thời lượng mỗi Ca xoay (phút)</label><input type="number" id="setShiftMin" min="10" max="720" /></div>
-        <div class="field"><label>Giới hạn V8 Heap mỗi tab (MB, 64-512)</label><input type="number" id="setV8Heap" min="64" max="512" /></div>
-        <div class="field"><label>Ngưỡng tự dọn/reload RAM tab (MB, 80-1024)</label><input type="number" id="setTabHeapLimit" min="80" max="1024" /></div>
-        <div class="field"><label>Số tab chạy đồng thời tối đa (0 = theo nhóm IP)</label><input type="number" id="setMaxTabs" min="0" max="64" /></div>
-        <div class="field"><label>Chế độ Điều phối Hàng chờ</label>
-          <select id="setSchedulerMode">
-            <option value="DYNAMIC_QUEUE">Cuốn chiếu từng acc xong là out</option>
-            <option value="FIXED_SHIFT">Xoay ca cứng theo phút</option>
-          </select>
-        </div>
-        <div class="field"><label>Giới hạn phút tối đa/acc khi Farm Gọn (15-720)</label><input type="number" id="setMaxAccMin" min="15" max="720" /></div>
-        <div class="field"><label>Chế độ đánh Boss Hoàng Kim</label>
-          <select id="setBossHkMode">
-            <option value="AUTO">Tự động (1 IP: Tiếp sức / Nhiều Proxy: Bung full)</option>
-            <option value="RELAY_WAVE">Phương án A: Tiếp sức 2 đợt (1 IP)</option>
-            <option value="ALL_GROUPS_BURST">Phương án B: Bung song song mọi nhóm IP</option>
-          </select>
-        </div>
-        <div class="field"><label>Vào chờ Boss HK trước (phút, 1-10)</label><input type="number" id="setBossHkPrep" min="1" max="10" /></div>
-        <div class="field"><label>Giới hạn phút đánh Boss HK (0 = chờ Boss chết hẳn, 0-30)</label><input type="number" id="setBossHkMaxFight" min="0" max="30" /></div>
-        <div class="field"><label>Số tab tối đa khi bung Boss HK đa Proxy (8-64)</label><input type="number" id="setBossHkBurstTabs" min="8" max="64" /></div>
-        <div class="field"><label>Số tunnel Auto-WARP tối đa (1 = tối đa 16 tab, 1-3)</label><input type="number" id="setAutoWarpMax" min="1" max="3" /></div>
-      </div>
-      <div class="checks">
-        <label class="chk"><input type="checkbox" id="setHeadless" /> Chạy ẩn siêu nhẹ (Headless)</label>
-        <label class="chk"><input type="checkbox" id="setPreferShell" /> Ưu tiên lõi chrome-headless-shell (giảm ~30–40% RAM)</label>
-        <label class="chk"><input type="checkbox" id="setLowRam" /> Chế độ Siêu tiết kiệm RAM (máy ≤ 16GB)</label>
-        <label class="chk"><input type="checkbox" id="setBlockAssets" /> Chặn Ảnh &amp; Âm thanh tiết kiệm RAM</label>
-        <label class="chk"><input type="checkbox" id="setLightCanvas" /> Giảm hiệu ứng Canvas (Ultra-light)</label>
-        <label class="chk"><input type="checkbox" id="setShiftOn" /> Bật tự Xoay ca khi &gt; 8 acc/IP</label>
-        <label class="chk"><input type="checkbox" id="setShiftEarly" /> Đổi ca sớm khi xong Dã Tẩu &amp; đã dồn Thư</label>
-        <label class="chk"><input type="checkbox" id="setMainYield" /> Tài khoản Main cũng tự out nhường slot khi xong</label>
-        <label class="chk"><input type="checkbox" id="setBossHkOn" /> Tự động ưu tiên Boss Hoàng Kim (12:00, 15:30, 19:30, 22:00)</label>
-        <label class="chk"><input type="checkbox" id="setAutoWarp" /> Tự động mở rộng IP bằng Cloudflare WARP miễn phí (tùy chọn — dễ trùng IP dùng chung; khuyên dùng nạp WireGuard .conf trong Proxy / IP)</label>
-      </div>
-      <hr class="sep" />
-      <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;background:var(--panel-2);padding:10px 12px;border-radius:8px;border:1px solid var(--border);">
-        <div>
-          <div style="font-weight:700;">Lõi trình duyệt chạy nền (Headless Engine)</div>
-          <div class="muted" id="engineStatusText">Đang kiểm tra...</div>
-        </div>
-        <button type="button" class="info" id="btnInstallShell">⚡ Tải &amp; Cài chrome-headless-shell</button>
-      </div>
-    </div>
-    <div class="dlg-foot">
-      <button onclick="document.getElementById('dlgSettings').close()">Hủy</button>
-      <button class="primary" id="btnSaveSettings">Lưu cài đặt</button>
-    </div>
-  </dialog>
-
-  <div id="updateOverlay" style="display:none;position:fixed;inset:0;background:rgba(11,16,27,0.88);z-index:9999;align-items:center;justify-content:center;flex-direction:column;gap:12px;text-align:center;padding:24px;">
-    <div style="font-size:20px;font-weight:700;color:var(--accent);">🔄 Đang cập nhật &amp; khởi động lại ứng dụng...</div>
-    <div id="updateOverlayMsg" class="muted" style="font-size:13px;max-width:460px;">Đang lưu phiên đăng nhập, thay thế mã nguồn mới và tự động kết nối lại. Vui lòng đợi vài giây...</div>
+      <button class="primary sm" id="btnAddWgProxy">🔐 ＋ Nạp WireGuard .conf</button>
+    </fieldset>
   </div>
-
-  <div id="sleepScreenOverlay" class="sleep-overlay hidden">
-    <div class="sleep-card" id="sleepCard">
-      <div class="sleep-clock" id="sleepClock">00:00:00</div>
-      <div class="sleep-stats" id="sleepStats">🌑 Chế độ Treo máy tối màn hình — Auto vẫn chạy nền</div>
-      <div class="sleep-hint">Chạm đúp màn hình, nhấn phím bất kỳ hoặc bấm nút bên dưới để mở sáng lại</div>
-      <button type="button" class="sleep-wake-btn" id="btnWakeScreen">☀ Mở sáng màn hình</button>
-    </div>
+  <div class="dlg-foot">
+    <button onclick="document.getElementById('dlgProxy').close()">Đóng</button>
   </div>
+</dialog>
 
-  <script type="module" src="/app.js"></script>
+<div id="toast"></div>
+
+<div id="updateOverlay" style="display:none;position:fixed;inset:0;background:rgba(240,240,240,0.92);z-index:9999;align-items:center;justify-content:center;flex-direction:column;gap:10px;text-align:center;padding:24px;">
+  <div style="font-size:18px;font-weight:700;color:#0b5cad;">🔄 Đang cập nhật &amp; khởi động lại ứng dụng...</div>
+  <div id="updateOverlayMsg" style="font-size:12px;max-width:460px;color:#333;">Đang lưu phiên đăng nhập, thay thế mã nguồn mới và tự động kết nối lại. Vui lòng đợi vài giây...</div>
+</div>
+
+<div id="sleepScreenOverlay" class="sleep-overlay hidden">
+  <div class="sleep-card" id="sleepCard">
+    <div class="sleep-clock" id="sleepClock">00:00:00</div>
+    <div class="sleep-stats" id="sleepStats">🌑 Chế độ Treo máy tối màn hình — Auto vẫn chạy nền</div>
+    <div class="sleep-hint">Chạm đúp màn hình, nhấn phím bất kỳ hoặc bấm nút bên dưới để mở sáng lại</div>
+    <button type="button" class="sleep-wake-btn" id="btnWakeScreen">☀ Mở sáng màn hình</button>
+  </div>
+</div>
+
+<script type="module" src="/app.js"></script>
 </body>
 </html>
