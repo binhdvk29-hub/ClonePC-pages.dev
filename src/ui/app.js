@@ -30,6 +30,7 @@ let dirtyTgd = false;
 let draftSettings = null;
 let dirtySettings = false;
 let lastServerTgdByAcc = new Map();
+let autoSaveTimer = null;
 
 const TABS_ROW1 = [
   ['basic', 'Cơ bản'],
@@ -334,7 +335,7 @@ function renderTableAndSummary() {
       return `<tr class="${rowCls}" data-acc-id="${esc(acc.id)}">
         <td class="c"><input type="checkbox" data-act="toggle-enabled" data-id="${esc(acc.id)}" ${acc.enabled ? 'checked' : ''} title="Bật/tắt chạy tự động" /></td>
         <td><span class="drag-grip" title="Kéo thả để sắp xếp thứ tự">⋮⋮</span>${savedIdx + 1}</td>
-        <td class="col-name" title="${esc(acc.username)}${sectFullTitle ? ` · ${esc(sectFullTitle)}` : ''}${transferTarget}">${acc.role === 'MAIN' ? '<span class="tag-main">MAIN</span>' : ''}<span class="dot ${st.dot}"></span><b>${esc(displayName)}</b>${sectBadge}${subUser}</td>
+        <td class="col-name" title="${esc(acc.username)}${sectFullTitle ? ` · ${esc(sectFullTitle)}` : ''}${transferTarget}">${acc.role === 'MAIN' ? '<span class="tag-main">MAIN</span>' : ''}<span class="dot ${st.dot}"></span><span class="acc-char-link" title="Nhấp đúp vào tên nhân vật để mở cửa sổ xem thực tế">${esc(displayName)}</span>${sectBadge}${subUser}</td>
         <td title="${esc(ipName)}">${isVpn ? `<span class="tag-vpn">${esc(ipName)}</span>` : esc(ipName)}${keepPin}</td>
         <td class="${rt.error ? 'st-r' : st.cls}" title="${esc(rt.error || st.label)}">${rt.error ? `lỗi: ${esc(rt.error)}` : esc(st.label)}</td>
         <td class="n">${fmtNum(rt.knb)}</td>
@@ -526,6 +527,7 @@ function captureActiveTabIntoDraft() {
     if (document.getElementById('setTabHeapLimit')) draftSettings.tabHeapLimitMb = Number(val('setTabHeapLimit') || 140);
     if (document.getElementById('setTabPrivLimit')) draftSettings.tabPrivateLimitMb = Number(val('setTabPrivLimit') || 350);
     if (document.getElementById('setMaxTabs')) draftSettings.maxConcurrentTabs = Number(val('setMaxTabs') || 0);
+    if (document.getElementById('setMaxPerIp')) draftSettings.maxAccountsPerIp = Number(val('setMaxPerIp') || 8);
     if (document.getElementById('setSchedulerMode')) draftSettings.schedulerMode = val('setSchedulerMode');
     if (document.getElementById('setMaxAccMin')) draftSettings.maxMinutesPerAccount = Number(val('setMaxAccMin') || 120);
     if (document.getElementById('setAutoWarpMax')) draftSettings.autoWarpMaxTunnels = Number(val('setAutoWarpMax') || 1);
@@ -929,7 +931,7 @@ function renderAccIpTab(body, acc) {
         ` : `<div class="note">Chưa chọn tài khoản.</div>`}
       </fieldset>
 
-      <fieldset><legend>Nhóm IP / VPN &amp; Sắp xếp danh sách (≤ 8 acc / IP)</legend>
+      <fieldset><legend>Nhóm IP / VPN &amp; Sắp xếp danh sách (≤ ${state.settings?.maxAccountsPerIp || 8} acc / IP)</legend>
         <div class="form-row" style="margin-bottom:6px;">
           <label class="ck" style="margin:0 10px 0 0;"><input type="checkbox" id="chkPinRunningTop" ${pinRunningTop ? 'checked' : ''} /> 📌 Ghim đang chạy lên đầu</label>
           <select id="selQuickSort">
@@ -1176,9 +1178,9 @@ function renderPcTab(body) {
             <option value="FIXED_SHIFT" ${s.schedulerMode === 'FIXED_SHIFT' ? 'selected' : ''}>Xoay ca cứng theo phút</option>
           </select>
         </div>
-        <div class="form-row"><span class="lbl">Số tab tối đa / Trễ mở:</span><input type="number" id="setMaxTabs" min="0" max="128" value="${s.maxConcurrentTabs ?? 8}" style="width:64px" /> tab · <input type="number" id="setStagger" min="1000" max="30000" value="${s.staggerLoginMs || 4500}" style="width:72px" /> ms</div>
+        <div class="form-row"><span class="lbl">Giới hạn IP / Tab / Trễ:</span><input type="number" id="setMaxPerIp" min="1" max="8" value="${s.maxAccountsPerIp ?? 8}" style="width:46px" title="Số tài khoản tối đa chạy cùng lúc trên 1 IP (1–8)" /> /IP · <input type="number" id="setMaxTabs" min="0" max="128" value="${s.maxConcurrentTabs ?? 8}" style="width:56px" title="Tổng số tab tối đa toàn máy (0 = không giới hạn)" /> tab · <input type="number" id="setStagger" min="1000" max="30000" value="${s.staggerLoginMs || 4500}" style="width:66px" /> ms</div>
         <div class="form-row"><span class="lbl">Ca (p) / Làm mới / Giới hạn:</span><input type="number" id="setShiftMin" min="10" max="720" value="${s.shiftDurationMinutes || 90}" style="width:56px" /> / <input type="number" id="setReload" min="30" max="1440" value="${s.softReloadMinutes || 120}" style="width:58px" /> / <input type="number" id="setMaxAccMin" min="15" max="720" value="${s.maxMinutesPerAccount || 120}" style="width:58px" /> p</div>
-        <label class="ck"><input type="checkbox" id="setShiftOn" ${s.shiftRotationEnabled !== false ? 'checked' : ''} /> Bật tự Xoay ca khi &gt; 8 acc / IP</label>
+        <label class="ck"><input type="checkbox" id="setShiftOn" ${s.shiftRotationEnabled !== false ? 'checked' : ''} /> Bật tự Xoay ca khi vượt giới hạn acc / IP</label>
         <label class="ck"><input type="checkbox" id="setShiftEarly" ${s.autoSwitchWhenDailyDone !== false ? 'checked' : ''} /> Đổi ca sớm ngay khi xong hoạt động &amp; đã dồn Thư</label>
         <label class="ck"><input type="checkbox" id="setMainYield" ${s.mainYieldSlotWhenDone !== false ? 'checked' : ''} /> Tài khoản Main cũng tự out nhường slot khi xong</label>
         <label class="ck" style="color:#0b5cad;font-weight:600;"><input type="checkbox" id="setSmartScale8to16" ${s.smartScale8to16 ? 'checked' : ''} /> 🔄 Chế độ thông minh 8 &lt;-&gt; 16 (tự co tab khi xong ngày giảm RAM/CPU, mở full giờ Boss HK)</label>
@@ -1220,7 +1222,7 @@ function renderActiveTab(forceFormRefresh = false) {
     const isEditingInside = body.contains(document.activeElement) && document.activeElement !== body;
     const isSettingsTab = activeTab === 'pc';
     const hasUnsaved = isSettingsTab ? dirtySettings : (activeTab === 'tower' ? (dirtyAcc || dirtySettings) : dirtyAcc);
-    if (!forceFormRefresh && body.dataset.renderedTab === activeTab && body.dataset.renderedAcc === (acc?.id || '') && (hasUnsaved || isEditingInside)) {
+    if (!forceFormRefresh && body.dataset.renderedTab === activeTab && body.dataset.renderedAcc === (acc?.id || '') && (hasUnsaved || isEditingInside || Boolean(autoSaveTimer))) {
       if (activeTab === 'acc') {
         const listEl = document.getElementById('accIpShiftList');
         if (listEl) {
@@ -1264,12 +1266,18 @@ function renderAll({ forceTab = false } = {}) {
   if (document.getElementById('dlgProxy')?.open) renderProxyListEdit();
 }
 
-// Track form edits inside #tabBody
+// Track form edits inside #tabBody and auto-save immediately / debounced
 document.getElementById('tabBody').addEventListener('input', (ev) => {
-  if (ev.target?.id === 'setUrl' || ev.target?.id === 'setBrowser' || ev.target?.id?.startsWith('set')) {
+  const t = ev.target;
+  if (!t) return;
+  if (t.id === 'chkPinRunningTop' || t.id === 'selQuickSort') return;
+  if (t.id === 'setUrl' || t.id === 'setBrowser' || t.id?.startsWith('set')) {
     dirtySettings = true;
   } else {
     dirtyAcc = true;
+  }
+  if (t.type !== 'checkbox' && t.tagName !== 'SELECT') {
+    scheduleAutoSave(false);
   }
 });
 document.getElementById('tabBody').addEventListener('change', async (ev) => {
@@ -1289,8 +1297,12 @@ document.getElementById('tabBody').addEventListener('change', async (ev) => {
     return;
   }
   if (t.id === 'aGd') dirtyTgd = true;
-  if (t.id && t.id.startsWith('set')) dirtySettings = true;
+  if (t.id && (t.id === 'setUrl' || t.id === 'setBrowser' || t.id.startsWith('set'))) dirtySettings = true;
   else dirtyAcc = true;
+  scheduleAutoSave(true);
+});
+document.getElementById('tabBody').addEventListener('focusout', () => {
+  if (autoSaveTimer) scheduleAutoSave(true);
 });
 
 // Click actions inside #tabBody
@@ -1413,7 +1425,7 @@ document.getElementById('tabsWrap').addEventListener('click', (ev) => {
   if (!b) return;
   const nextTab = b.dataset.tab;
   if (nextTab === activeTab) return;
-  captureActiveTabIntoDraft();
+  flushAutoSaveIfDirty();
   activeTab = nextTab;
   renderActiveTab(true);
 });
@@ -1441,6 +1453,7 @@ document.getElementById('accountsTbody').addEventListener('click', async (ev) =>
   if (!tr) return;
   const nextId = tr.dataset.accId;
   if (nextId !== selId) {
+    flushAutoSaveIfDirty();
     selId = nextId;
     const acc = getSelectedAccount();
     resetDraftForAccount(acc);
@@ -1450,7 +1463,7 @@ document.getElementById('accountsTbody').addEventListener('click', async (ev) =>
 });
 
 document.getElementById('accountsTbody').addEventListener('dblclick', async (ev) => {
-  if (ev.target.closest('input[type="checkbox"]')) return;
+  if (!ev.target.closest('.acc-char-link')) return;
   const tr = ev.target.closest('tr[data-acc-id]');
   if (!tr) return;
   const id = tr.dataset.accId;
@@ -1838,45 +1851,90 @@ document.getElementById('btnFreeRam').onclick = async () => {
   }
 };
 
-// Footer Apply / Apply All
-document.getElementById('btnApply').onclick = async () => {
+// Auto-save active tab changes + Footer Apply All
+async function persistCurrentDraftNow({ silentToast = false } = {}) {
+  if (autoSaveTimer) {
+    clearTimeout(autoSaveTimer);
+    autoSaveTimer = null;
+  }
   captureActiveTabIntoDraft();
   const acc = getSelectedAccount();
-  try {
-    let savedMsg = [];
-    if (activeTab === 'pc' || activeTab === 'tower') {
-      if (draftSettings && (activeTab === 'pc' || dirtySettings)) {
-        await api('/api/settings', 'POST', draftSettings);
-        dirtySettings = false;
-        savedMsg.push('Cài đặt hệ thống');
-      }
-    }
-    if (activeTab !== 'pc' && acc && draftAcc) {
-      await api('/api/accounts', 'POST', {
-        id: acc.id,
-        username: draftAcc.username,
-        password: draftAcc.password,
-        role: draftAcc.role,
-        charName: draftAcc.charName,
-        proxyGroupId: draftAcc.proxyGroupId,
-        shiftGroup: draftAcc.shiftGroup,
-        mainAccountId: draftAcc.mainAccountId,
-        keepRunningAfterDaily: draftAcc.keepRunningAfterDaily,
-        autoConfig: draftAcc.autoConfig,
-        transferConfig: draftAcc.transferConfig,
-        pushRunning: true
-      });
-      dirtyAcc = false;
-      dirtyTgd = false;
-      savedMsg.push(`TK [${draftAcc.charName || draftAcc.username}]`);
-    }
-    toast(savedMsg.length ? `✅ Đã lưu & áp dụng: ${savedMsg.join(' + ')}` : 'Không có thay đổi để lưu');
-  } catch (err) {
-    alert(err.message);
+  const shouldSaveSettings = Boolean(draftSettings && dirtySettings);
+  const shouldSaveAcc = Boolean(activeTab !== 'pc' && acc && draftAcc && dirtyAcc);
+  if (!shouldSaveSettings && !shouldSaveAcc) return false;
+
+  const settingsPayload = shouldSaveSettings ? cloneJson(draftSettings, {}) : null;
+  const accPayload = shouldSaveAcc ? {
+    id: acc.id,
+    username: draftAcc.username,
+    password: draftAcc.password,
+    role: draftAcc.role,
+    charName: draftAcc.charName,
+    proxyGroupId: draftAcc.proxyGroupId,
+    shiftGroup: draftAcc.shiftGroup,
+    mainAccountId: draftAcc.mainAccountId,
+    keepRunningAfterDaily: draftAcc.keepRunningAfterDaily,
+    autoConfig: cloneJson(draftAcc.autoConfig, {}),
+    transferConfig: cloneJson(draftAcc.transferConfig, {}),
+    pushRunning: true
+  } : null;
+
+  if (shouldSaveSettings) dirtySettings = false;
+  if (shouldSaveAcc) {
+    dirtyAcc = false;
+    dirtyTgd = false;
   }
-};
+
+  try {
+    const savedMsg = [];
+    if (settingsPayload) {
+      await api('/api/settings', 'POST', settingsPayload);
+      const badge = document.getElementById('buildBadge');
+      if (badge && badge.dataset.baseText) {
+        badge.textContent = `${badge.dataset.baseText} · Max ${settingsPayload.maxAccountsPerIp || 8}/IP`;
+      }
+      savedMsg.push('Cài đặt');
+    }
+    if (accPayload) {
+      await api('/api/accounts', 'POST', accPayload);
+      savedMsg.push(accPayload.charName || accPayload.username);
+    }
+    if (!silentToast && savedMsg.length) {
+      toast(`✅ Đã tự lưu & áp dụng: ${savedMsg.join(' + ')}`);
+    }
+    return true;
+  } catch (err) {
+    toast(`⚠️ Lỗi tự lưu: ${err.message}`);
+    return false;
+  }
+}
+
+function scheduleAutoSave(immediate = false) {
+  if (autoSaveTimer) {
+    clearTimeout(autoSaveTimer);
+    autoSaveTimer = null;
+  }
+  if (immediate) {
+    persistCurrentDraftNow().catch(() => {});
+  } else {
+    autoSaveTimer = setTimeout(() => {
+      autoSaveTimer = null;
+      persistCurrentDraftNow().catch(() => {});
+    }, 450);
+  }
+}
+
+function flushAutoSaveIfDirty() {
+  if (autoSaveTimer || dirtySettings || dirtyAcc) {
+    persistCurrentDraftNow({ silentToast: true }).catch(() => {});
+  }
+}
 
 document.getElementById('btnApplyAll').onclick = async () => {
+  if (autoSaveTimer) {
+    clearTimeout(autoSaveTimer);
+    autoSaveTimer = null;
+  }
   captureActiveTabIntoDraft();
   const acc = getSelectedAccount();
   try {
@@ -2147,7 +2205,8 @@ async function refreshUpdateStatus(force = false) {
     const badge = document.getElementById('buildBadge');
     if (badge) {
       const verTag = st.currentReleaseTag || (st.currentVersion ? `v${st.currentVersion}` : (st.currentBuildId || 'dev'));
-      badge.textContent = `Clone PC pages.dev ${verTag} · Headless CDP · Max 8/IP`;
+      badge.dataset.baseText = `Clone PC pages.dev ${verTag} · Headless CDP`;
+      badge.textContent = `${badge.dataset.baseText} · Max ${state.settings?.maxAccountsPerIp || 8}/IP`;
     }
     const btn = document.getElementById('btnUpdateApp');
     if (btn) {

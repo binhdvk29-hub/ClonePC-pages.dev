@@ -223,10 +223,11 @@ export class Coordinator extends EventEmitter {
       assignedCountByGroup.set(pid, (assignedCountByGroup.get(pid) || 0) + 1);
     }
 
+    const maxPerIp = Math.max(1, Math.min(8, Number(settings.maxAccountsPerIp) || 8));
     const persistedExtraSlots = mergedPersisted
       .filter((g) => g.id !== 'direct' && Boolean(g.proxyUrl))
       .reduce((sum, g) => {
-        const cap = Math.max(0, Number(g.maxOnline) || 0);
+        const cap = Math.min(maxPerIp, Math.max(0, Number(g.maxOnline) || 0));
         if (cap <= 0) return sum;
         const assigned = assignedCountByGroup.get(g.id) || 0;
         const usesAutoPool = (g.type === 'wireguard' && g.autoPool !== false) || g.autoPool === true;
@@ -235,7 +236,7 @@ export class Coordinator extends EventEmitter {
       }, 0);
 
     const warpExtraSlots = settings.autoWarpEnabled === true
-      ? this.autoWarp.getActiveProxyGroups().reduce((sum, g) => sum + Math.max(0, Number(g.maxOnline) || 0), 0)
+      ? this.autoWarp.getActiveProxyGroups().reduce((sum, g) => sum + Math.min(maxPerIp, Math.max(0, Number(g.maxOnline) || 0)), 0)
       : 0;
 
     const extraSlots = persistedExtraSlots + warpExtraSlots;

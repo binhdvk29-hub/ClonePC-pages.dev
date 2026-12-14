@@ -545,11 +545,12 @@ export function computeEffectiveMaxTabs({
   freeRamGb = os.freemem() / 1073741824,
   cpuThreads = (os.cpus()?.length || 4)
 }) {
-  const configured = Number(settings.maxConcurrentTabs ?? MAX_ACCOUNTS_PER_IP_SAFE);
+  const maxPerIp = Math.max(1, Math.min(MAX_ACCOUNTS_PER_IP_SAFE, Number(settings.maxAccountsPerIp) || MAX_ACCOUNTS_PER_IP_SAFE));
+  const configured = Number(settings.maxConcurrentTabs ?? maxPerIp);
   if (!Number.isFinite(configured) || configured <= 0) return 0;
   const resolvedExtraSlots = (extraSlots !== null && extraSlots !== undefined)
     ? Math.max(0, Number(extraSlots) || 0)
-    : (settings.autoWarpEnabled === true ? Math.max(0, Number(activeWarpCount) || 0) * MAX_ACCOUNTS_PER_IP_SAFE : 0);
+    : (settings.autoWarpEnabled === true ? Math.max(0, Number(activeWarpCount) || 0) * maxPerIp : 0);
   if (resolvedExtraSlots <= 0) return configured;
 
   const autoScale = settings.autoScaleTabsWithWg === true;
@@ -557,7 +558,7 @@ export function computeEffectiveMaxTabs({
   if (configured !== MAX_ACCOUNTS_PER_IP_SAFE && !autoScale) return configured;
   if (!autoScale && (totalRamGb < 12 || freeRamGb < 1.2)) return configured;
 
-  const target = MAX_ACCOUNTS_PER_IP_SAFE + resolvedExtraSlots;
+  const target = maxPerIp + resolvedExtraSlots;
   if (settings.preferHeadlessShell === true || autoScale) {
     const rec = computeHardwareSpecRecommendation({
       totalRamGb,

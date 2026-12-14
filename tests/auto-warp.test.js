@@ -429,6 +429,17 @@ test('Multi-WG support: allows N distinct WireGuard configs, rejects duplicate c
     const counts = {};
     for (const a of topo.accounts) counts[a.proxyGroupId] = (counts[a.proxyGroupId] || 0) + 1;
     assert.deepEqual(counts, { direct: 8, 'wg-1': 8, 'wg-2': 8, 'wg-3': 8 });
+
+    assert.equal(
+      computeEffectiveMaxTabs({
+        settings: { maxAccountsPerIp: 5, maxConcurrentTabs: 8, autoScaleTabsWithWg: true, autoWarpEnabled: true, preferHeadlessShell: true },
+        activeWarpCount: 1,
+        totalRamGb: 16,
+        freeRamGb: 10,
+        cpuThreads: 12
+      }),
+      10
+    );
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

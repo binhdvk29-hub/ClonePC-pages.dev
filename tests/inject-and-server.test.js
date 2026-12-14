@@ -1902,3 +1902,14 @@ test('TBK guild gating: no guild clamps TBK to 60m & blocks guild shop, in guild
   assert.equal(tYes.guild.bangName, 'ThienDia');
   assert.equal(tYes.tbk.done, false, 'char in guild at 60/60p with tbkTinVat=true stays pending to buy/use Tin Vat for 120p');
 });
+
+test('UI has #setMaxPerIp, removes #btnApply while keeping #btnApplyAll with auto-save, and highlights char name link on hover/dblclick', () => {
+  const html = fs.readFileSync(path.join(process.cwd(), 'src/ui/index.html'), 'utf8');
+  const appJs = fs.readFileSync(path.join(process.cwd(), 'src/ui/app.js'), 'utf8');
+  assert.ok(!html.includes('id="btnApply"'), 'standalone Apply button must be removed');
+  assert.ok(html.includes('id="btnApplyAll"'), 'Apply All button must be kept');
+  assert.ok(html.includes('.acc-char-link:hover') && html.includes('text-decoration: underline'), 'char name link hover style');
+  assert.ok(appJs.includes('id="setMaxPerIp"'), 'custom acc/IP control exists in PC settings');
+  assert.ok(appJs.includes('persistCurrentDraftNow') && appJs.includes('scheduleAutoSave'), 'auto-save handlers exist');
+  assert.ok(appJs.includes('class="acc-char-link"') && appJs.includes("ev.target.closest('.acc-char-link')"), 'dblclick triggers only on char name link');
+});

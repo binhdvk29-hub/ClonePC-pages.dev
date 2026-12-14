@@ -227,6 +227,8 @@
     tr.row.off td { color: var(--muted); }
     tr.row.vis td.col-name { color: var(--pink); font-weight: 600; }
     tr.row.err td.col-name { color: var(--red); }
+    .acc-char-link { cursor: pointer; font-weight: 700; }
+    tr.row td.col-name .acc-char-link:hover { color: var(--green); text-decoration: underline; }
     td.c { text-align: center; padding: 2px; }
     td.n { text-align: right; font-variant-numeric: tabular-nums; }
     .dot {
@@ -550,10 +552,9 @@
     <span class="ver" id="buildBadge">Clone PC pages.dev · Headless CDP · Max 8/IP</span>
     <button id="btnUpdateApp">🔄 Cập nhật App</button>
     <span class="sp"></span>
-    <span class="note" style="margin:0 8px 0 0;">Nhấp đúp dòng để mở cửa sổ game · Chọn dòng để chỉnh cấu hình bên dưới</span>
+    <span class="note" style="margin:0 8px 0 0;">Nhấp đúp vào tên nhân vật để mở xem game · Thay đổi tự động lưu</span>
     <button id="btnExitApp" class="danger">⏻ Thoát</button>
-    <button id="btnApplyAll" title="Lưu &amp; áp dụng cấu hình Auto đang mở cho TẤT CẢ các tab">Áp dụng tất cả</button>
-    <button id="btnApply" class="primary" title="Lưu &amp; áp dụng cho tài khoản đang chọn (hoặc Cài đặt PC)">Áp dụng</button>
+    <button id="btnApplyAll" class="primary" title="Lưu &amp; áp dụng cấu hình Auto đang mở cho TẤT CẢ các tab">Áp dụng tất cả</button>
   </div>
 </div>
 
