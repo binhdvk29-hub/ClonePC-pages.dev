@@ -635,12 +635,14 @@
   <div class="dlg-body">
     <div id="proxyListSummary" class="note" style="margin-bottom:6px;font-weight:600;color:#0b5cad;"></div>
     <div id="proxyListEdit" style="margin-bottom:10px;"></div>
-    <fieldset><legend>Thêm Proxy HTTP / SOCKS5</legend>
-      <div class="grid-3">
-        <div class="field"><label>Tên gợi nhớ</label><input type="text" id="pxName" placeholder="VD: Proxy VN #1" /></div>
-        <div class="field"><label>Chuỗi Proxy (socks5://..., ip:port:user:pass)</label><input type="text" id="pxRaw" placeholder="103.1.2.3:8080:user:pass" /></div>
+    <fieldset><legend>Thêm Proxy SOCKS5 / HTTP</legend>
+      <div class="grid-2" style="gap:6px;">
+        <div class="field"><label>Loại Proxy</label><select id="pxScheme"><option value="socks5">SOCKS5 (có hoặc không mật khẩu)</option><option value="http">HTTP / HTTPS</option></select></div>
+        <div class="field"><label>Tên gợi nhớ</label><input type="text" id="pxName" placeholder="VD: Proxy SOCKS5 #1" /></div>
+        <div class="field"><label>Chuỗi Proxy (ip:port:user:pass hoặc socks5://...)</label><input type="text" id="pxRaw" placeholder="103.82.24.174:21610:user:pass" /></div>
         <div class="field"><label>Giới hạn acc/IP (1-8)</label><input type="number" id="pxMax" value="8" min="1" max="8" /></div>
       </div>
+      <label class="ck" style="margin-bottom:6px;"><input type="checkbox" id="pxAutoPool" checked /> Tự động chia đều cho acc vượt ngưỡng IP Gốc (Auto-Pool · chạy thẳng 16–24+ acc)</label>
       <button class="primary sm" id="btnAddProxy">＋ Thêm Proxy</button>
     </fieldset>
     <fieldset><legend>🔐 Nạp nhiều file WireGuard .conf (ProtonVPN / VPN riêng · +8 slot mỗi WG khác IP)</legend>

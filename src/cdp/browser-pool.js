@@ -602,7 +602,7 @@ export class BrowserPoolManager {
         });
       }
 
-      const needsAuth = Boolean(proxyGroup?.proxyUrl && proxyGroup?.username);
+      const needsAuth = Boolean(proxyGroup?.proxyUrl && proxyGroup?.username && !/^socks/i.test(proxyGroup.proxyUrl));
       if (blockHeavyAssets || needsAuth) {
         const patterns = [];
         if (blockHeavyAssets) {
@@ -734,7 +734,7 @@ export class BrowserPoolManager {
       }
     };
 
-    const needsAuth = Boolean(proxyGroup?.proxyUrl && proxyGroup?.username);
+    const needsAuth = Boolean(proxyGroup?.proxyUrl && proxyGroup?.username && !/^socks/i.test(proxyGroup.proxyUrl));
     const args = buildVisibleLaunchArgs({
       port,
       userDataDir,

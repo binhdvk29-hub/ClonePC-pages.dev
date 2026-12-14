@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import net from 'node:net';
 import {
   AutoWarpManager,
   MAX_WARP_TUNNELS,
@@ -15,7 +16,8 @@ import {
   parseCloudflareTrace,
   parseWireGuardConf
 } from '../src/core/auto-warp.js';
-import { ConfigStore, defaultDirectProxyGroup } from '../src/config/store.js';
+import { Socks5BridgeManager } from '../src/core/socks5-bridge.js';
+import { ConfigStore, defaultDirectProxyGroup, parseProxyInput } from '../src/config/store.js';
 import { buildLoginAndProbeScript } from '../src/inject/login-step.js';
 import { canStartAccountOnIp } from '../src/core/shift-scheduler.js';
 
@@ -442,5 +444,130 @@ test('Multi-WG support: allows N distinct WireGuard configs, rejects duplicate c
     );
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Socks5BridgeManager bridges authenticated SOCKS5 to no-auth loopback and splits 24 accounts via Auto-Pool', async () => {
+  const parsedSocks = parseProxyInput('103.82.24.174:21610:mh18:pass:123', 'socks5');
+  assert.deepEqual(parsedSocks, {
+    proxyUrl: 'socks5://103.82.24.174:21610',
+    username: 'mh18',
+    password: 'pass:123'
+  });
+
+  // Mock target echo TCP server
+  const echoSrv = net.createServer((s) => s.on('data', (d) => s.write(Buffer.from('ECHO:' + d.toString()))));
+  await new Promise((r) => echoSrv.listen(0, '127.0.0.1', r));
+  const echoPort = echoSrv.address().port;
+
+  // Mock upstream SOCKS5 server requiring RFC1929 user=mh18 pass=okpass
+  let authVerified = false;
+  const upstreamSocks = net.createServer((sock) => {
+    let stage = 'greeting';
+    let buf = Buffer.alloc(0);
+    let targetSock = null;
+    sock.on('data', (chunk) => {
+      if (stage === 'tunnel') return;
+      buf = Buffer.concat([buf, chunk]);
+      if (stage === 'greeting') {
+        if (buf.length < 2) return;
+        const n = buf[1];
+        if (buf.length < 2 + n) return;
+        buf = buf.subarray(2 + n);
+        stage = 'auth';
+        sock.write(Buffer.from([0x05, 0x02]));
+      }
+      if (stage === 'auth') {
+        if (buf.length < 2) return;
+        const uLen = buf[1];
+        if (buf.length < 2 + uLen + 1) return;
+        const pLen = buf[2 + uLen];
+        if (buf.length < 3 + uLen + pLen) return;
+        const u = buf.subarray(2, 2 + uLen).toString('utf8');
+        const p = buf.subarray(3 + uLen, 3 + uLen + pLen).toString('utf8');
+        buf = buf.subarray(3 + uLen + pLen);
+        authVerified = (u === 'mh18' && p === 'okpass');
+        sock.write(Buffer.from([0x01, authVerified ? 0x00 : 0x01]));
+        if (!authVerified) return sock.destroy();
+        stage = 'req';
+      }
+      if (stage === 'req') {
+        if (buf.length < 10) return;
+        const port = buf.readUInt16BE(8);
+        stage = 'tunnel';
+        targetSock = net.connect({ host: '127.0.0.1', port }, () => {
+          sock.write(Buffer.from([0x05, 0x00, 0x00, 0x01, 127, 0, 0, 1, 0, 0]));
+          sock.pipe(targetSock);
+          targetSock.pipe(sock);
+        });
+      }
+    });
+    sock.on('close', () => targetSock?.destroy());
+  });
+  await new Promise((r) => upstreamSocks.listen(0, '127.0.0.1', r));
+  const upPort = upstreamSocks.address().port;
+
+  const bridge = new Socks5BridgeManager();
+  try {
+    const pxGroup = {
+      id: 'px-socks-1',
+      type: 'proxy',
+      proxyUrl: `socks5://127.0.0.1:${upPort}`,
+      username: 'mh18',
+      password: 'okpass',
+      autoPool: true,
+      maxOnline: 8
+    };
+    const localUrl = await bridge.ensureBridge(pxGroup);
+    assert.ok(localUrl.startsWith('socks5://127.0.0.1:'));
+    const effGroup = bridge.getEffectiveProxyGroup(pxGroup);
+    assert.equal(effGroup.proxyUrl, localUrl);
+    assert.equal(effGroup.username, '');
+    assert.equal(effGroup.socksBridged, true);
+
+    // Connect as Chromium (no-auth SOCKS5) to local bridge -> target echo server
+    const localPort = Number(new URL(localUrl).port);
+    const echoed = await new Promise((resolve, reject) => {
+      const c = net.connect({ host: '127.0.0.1', port: localPort }, () => {
+        c.write(Buffer.from([0x05, 0x01, 0x00]));
+      });
+      let step = 0;
+      c.on('data', (d) => {
+        if (step === 0) {
+          step = 1;
+          const pBuf = Buffer.alloc(2);
+          pBuf.writeUInt16BE(echoPort, 0);
+          c.write(Buffer.concat([Buffer.from([0x05, 0x01, 0x00, 0x01, 127, 0, 0, 1]), pBuf]));
+        } else if (step === 1) {
+          step = 2;
+          assert.equal(d[1], 0x00);
+          c.write(Buffer.from('PING'));
+        } else {
+          c.destroy();
+          resolve(d.toString());
+        }
+      });
+      c.on('error', reject);
+    });
+    assert.equal(authVerified, true);
+    assert.equal(echoed, 'ECHO:PING');
+
+    // Verify 24 accounts auto-split 8 + 8 + 8 across direct + 2 SOCKS5 autoPool proxies
+    const accs24 = Array.from({ length: 24 }, (_, i) => ({ id: `a${i + 1}`, username: `u${i + 1}`, enabled: true, proxyGroupId: 'direct' }));
+    const topo = buildEffectiveTopology({
+      accounts: accs24,
+      proxyGroups: [
+        defaultDirectProxyGroup(),
+        effGroup,
+        { id: 'px-socks-2', type: 'proxy', proxyUrl: 'socks5://127.0.0.1:41099', autoPool: true, maxOnline: 8 }
+      ]
+    });
+    const counts = {};
+    for (const a of topo.accounts) counts[a.proxyGroupId] = (counts[a.proxyGroupId] || 0) + 1;
+    assert.deepEqual(counts, { direct: 8, 'px-socks-1': 8, 'px-socks-2': 8 });
+  } finally {
+    await bridge.stopAll();
+    upstreamSocks.close();
+    echoSrv.close();
   }
 });

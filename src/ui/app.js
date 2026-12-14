@@ -2077,14 +2077,21 @@ function renderProxyListEdit() {
   }
   document.getElementById('proxyListEdit').innerHTML = groups.map((g) => {
     const isWg = g.type === 'wireguard';
+    const isPx = g.type === 'proxy';
     const live = g.liveTunnel;
+    const isSocks = isPx && /^socks5:\/\//i.test(g.proxyUrl || '');
     const wgLine = isWg
       ? `🔐 WireGuard (${esc(g.wgEndpoint || '')})${g.autoPool !== false ? ' · Auto-Pool' : ''}${live?.alive ? ` · <span class="st-g">Exit: ${esc(live.exitIp)}${live.colo ? ` (${esc(live.colo)})` : ''} · ${live.maxOnline}/${live.baseMaxOnline} slot</span>` : (live?.lastError ? ` · <span class="st-r">${esc(live.lastError)}</span>` : ' · Chờ chạy')}`
-      : (g.proxyUrl ? esc(g.proxyUrl) : 'Mạng trực tiếp PC');
+      : (isPx
+        ? `🌐 <b>${isSocks ? 'SOCKS5' : 'HTTP'}</b> (${esc(g.proxyUrl)})${g.username ? ` · user: ${esc(g.username)}` : ''}${g.autoPool ? ' · <span class="st-g">Auto-Pool</span>' : ' · <span class="st-y">Chỉ gán tay</span>'}${g.socksBridged ? ' · <span class="st-g">Bridge OK</span>' : ''}`
+        : 'Mạng trực tiếp PC');
     return `
       <div class="ip-row" style="margin-bottom:4px;">
         <div><b>${esc(g.name)}</b> <span class="note">[${esc(g.id)}]</span><div class="note" style="margin:0;">${wgLine} — Max ${g.maxOnline}/IP</div></div>
-        <div style="display:flex;gap:4px;">
+        <div style="display:flex;gap:4px;flex-wrap:wrap;">
+          ${isPx ? `<button type="button" class="sm" data-toggle-scheme="${esc(g.id)}" title="Chuyển giữa HTTP và SOCKS5">🔄 ${isSocks ? 'Sang HTTP' : 'Sang SOCKS5'}</button>` : ''}
+          ${isPx ? `<button type="button" class="sm" data-toggle-autopool="${esc(g.id)}" title="Bật/tắt tự động chia đều acc vượt ngưỡng IP Gốc">${g.autoPool ? '✓ Auto-Pool' : '＋ Auto-Pool'}</button>` : ''}
+          ${isPx ? `<button type="button" class="sm" data-test-px="${esc(g.id)}">🧪 Test IP</button>` : ''}
           ${isWg ? `<button type="button" class="sm" data-test-wg="${esc(g.id)}">🧪 Test IP</button>` : ''}
           ${g.id !== 'direct' ? `<button type="button" class="sm danger" data-del-px="${esc(g.id)}">Xóa</button>` : ''}
         </div>
@@ -2160,8 +2167,10 @@ document.getElementById('btnAddWgProxy')?.addEventListener('click', async () => 
 document.getElementById('btnAddProxy').onclick = async () => {
   try {
     const res = await api('/api/proxies', 'POST', {
+      scheme: document.getElementById('pxScheme')?.value || 'socks5',
       name: document.getElementById('pxName').value.trim(),
       rawProxy: document.getElementById('pxRaw').value.trim(),
+      autoPool: Boolean(document.getElementById('pxAutoPool')?.checked),
       maxOnline: Number(document.getElementById('pxMax').value || 8)
     });
     if (res?.proxyGroup && !(state.proxyGroups || []).some((x) => x.id === res.proxyGroup.id)) {
@@ -2174,6 +2183,51 @@ document.getElementById('btnAddProxy').onclick = async () => {
   } catch (err) { alert(err.message); }
 };
 document.getElementById('proxyListEdit').addEventListener('click', async (ev) => {
+  const testPxId = ev.target?.dataset?.testPx;
+  if (testPxId) {
+    const btn = ev.target;
+    const prev = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = '⏳ Đang test...';
+    try {
+      const r = await api(`/api/proxies/${encodeURIComponent(testPxId)}/test`, 'POST');
+      alert(`✅ Proxy (${r.protocol}) kết nối tốt (${r.latencyMs}ms)!\nExit IP: ${r.exitIp}${r.colo ? ` (${r.colo})` : ''}\nIP gốc: ${r.hostDirectIp || '?'}\nKhác IP gốc: ${r.distinctFromHost ? 'Có (+8 slot sạch)' : 'KHÔNG (trùng IP!)'}`);
+    } catch (err) { alert(`❌ Lỗi test Proxy: ${err.message}`); } finally {
+      btn.disabled = false;
+      btn.textContent = prev;
+    }
+    return;
+  }
+  const togSchemeId = ev.target?.dataset?.toggleScheme;
+  if (togSchemeId) {
+    const cur = (state.proxyGroups || []).find((x) => x.id === togSchemeId);
+    if (!cur) return;
+    const nextScheme = /^socks5:\/\//i.test(cur.proxyUrl || '') ? 'http' : 'socks5';
+    try {
+      const r = await api('/api/proxies', 'POST', { id: cur.id, scheme: nextScheme });
+      if (r?.proxyGroup) {
+        state.proxyGroups = (state.proxyGroups || []).map((x) => (x.id === cur.id ? r.proxyGroup : x));
+      }
+      renderProxyListEdit();
+      toast(`Đã chuyển sang ${nextScheme.toUpperCase()}`);
+    } catch (err) { alert(err.message); }
+    return;
+  }
+  const togAutoId = ev.target?.dataset?.toggleAutopool;
+  if (togAutoId) {
+    const cur = (state.proxyGroups || []).find((x) => x.id === togAutoId);
+    if (!cur) return;
+    const nextAuto = !cur.autoPool;
+    try {
+      const r = await api('/api/proxies', 'POST', { id: cur.id, autoPool: nextAuto });
+      if (r?.proxyGroup) {
+        state.proxyGroups = (state.proxyGroups || []).map((x) => (x.id === cur.id ? r.proxyGroup : x));
+      }
+      renderProxyListEdit();
+      toast(nextAuto ? 'Đã bật Auto-Pool (tự chia acc vượt IP Gốc)' : 'Đã tắt Auto-Pool');
+    } catch (err) { alert(err.message); }
+    return;
+  }
   const testId = ev.target?.dataset?.testWg;
   if (testId) {
     const btn = ev.target;

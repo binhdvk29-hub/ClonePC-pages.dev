@@ -249,25 +249,28 @@ export function defaultDirectProxyGroup() {
  * - ip:port
  * - ip:port:user:pass
  */
-export function parseProxyInput(raw) {
+export function parseProxyInput(raw, defaultScheme = 'http') {
   const s = String(raw || '').trim();
   if (!s) {
     return { proxyUrl: '', username: '', password: '' };
   }
+  const cleanDefault = ['http', 'https', 'socks4', 'socks5'].includes(String(defaultScheme || '').toLowerCase())
+    ? String(defaultScheme).toLowerCase()
+    : 'http';
 
   // Handle ip:port:user:pass (and passwords containing colons)
   if (!s.includes('://')) {
     const parts = s.split(':');
     if (parts.length >= 4 && /^\d+$/.test(parts[1])) {
       return {
-        proxyUrl: `http://${parts[0].trim()}:${parts[1].trim()}`,
+        proxyUrl: `${cleanDefault}://${parts[0].trim()}:${parts[1].trim()}`,
         username: parts[2].trim(),
         password: parts.slice(3).join(':').trim()
       };
     }
     if (parts.length === 2 && /^\d+$/.test(parts[1])) {
       return {
-        proxyUrl: `http://${parts[0].trim()}:${parts[1].trim()}`,
+        proxyUrl: `${cleanDefault}://${parts[0].trim()}:${parts[1].trim()}`,
         username: '',
         password: ''
       };
@@ -275,7 +278,7 @@ export function parseProxyInput(raw) {
   }
 
   try {
-    const withScheme = s.includes('://') ? s : `http://${s}`;
+    const withScheme = s.includes('://') ? s : `${cleanDefault}://${s}`;
     const u = new URL(withScheme);
     const scheme = u.protocol.replace(':', '').toLowerCase();
     if (!['http', 'https', 'socks4', 'socks5'].includes(scheme)) {
@@ -696,18 +699,37 @@ export class ConfigStore {
         notes: String(input.notes ?? existing?.notes ?? '').trim()
       };
     } else {
-      const parsed = isDirect
-        ? { proxyUrl: '', username: '', password: '' }
-        : parseProxyInput(input.proxyUrl || input.rawProxy || '');
+      const requestedScheme = String(input.scheme || input.protocol || '').toLowerCase().trim();
+      const rawUrlInput = input.proxyUrl !== undefined ? input.proxyUrl : input.rawProxy;
+      let parsed;
+      if (isDirect) {
+        parsed = { proxyUrl: '', username: '', password: '' };
+      } else if (rawUrlInput === undefined && existing?.proxyUrl) {
+        let nextUrl = existing.proxyUrl;
+        if (['http', 'https', 'socks4', 'socks5'].includes(requestedScheme)) {
+          nextUrl = nextUrl.replace(/^[a-z0-9]+:\/\//i, `${requestedScheme}://`);
+        }
+        parsed = {
+          proxyUrl: nextUrl,
+          username: existing.username || '',
+          password: existing.password || ''
+        };
+      } else {
+        parsed = parseProxyInput(rawUrlInput || '', requestedScheme || 'http');
+        if (['http', 'https', 'socks4', 'socks5'].includes(requestedScheme) && !String(rawUrlInput || '').includes('://')) {
+          parsed.proxyUrl = parsed.proxyUrl.replace(/^[a-z0-9]+:\/\//i, `${requestedScheme}://`);
+        }
+      }
       record = {
         id,
         type: isDirect ? 'direct' : 'proxy',
-        name: String(input.name || (isDirect ? 'IP Gốc (Mạng nhà)' : parsed.proxyUrl || id)).trim(),
+        name: String(input.name || existing?.name || (isDirect ? 'IP Gốc (Mạng nhà)' : parsed.proxyUrl || id)).trim(),
         proxyUrl: parsed.proxyUrl,
         username: input.username !== undefined ? String(input.username).trim() : parsed.username,
         password: input.password !== undefined ? String(input.password) : parsed.password,
+        autoPool: isDirect ? false : (input.autoPool !== undefined ? Boolean(input.autoPool) : (existing ? Boolean(existing.autoPool) : true)),
         maxOnline,
-        notes: String(input.notes || '').trim()
+        notes: String(input.notes ?? existing?.notes ?? '').trim()
       };
     }
     const idx = this.data.proxyGroups.findIndex((g) => g.id === id);

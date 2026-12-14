@@ -15,6 +15,7 @@ import {
   computeEffectiveMaxTabs,
   computeHardwareSpecRecommendation
 } from './auto-warp.js';
+import { Socks5BridgeManager } from './socks5-bridge.js';
 import {
   BOSS_HK_DURATION_MIN,
   BOSS_HK_SLOTS_MIN,
@@ -54,6 +55,7 @@ export class Coordinator extends EventEmitter {
       onChange: () => this._emitState()
     });
     this.autoWarp.cleanupOrphanProcesses();
+    this.socksBridge = new Socks5BridgeManager();
 
     this._cachedPoolMem = { totalPrivateMb: 0, totalWorkingSetMb: 0, processCount: 0 };
     this._installingShell = false;
@@ -165,6 +167,7 @@ export class Coordinator extends EventEmitter {
 
   _getMergedPersistedProxyGroups() {
     return this.store.listProxyGroups().map((g) => {
+      if (g.type === 'proxy') return this.socksBridge.getEffectiveProxyGroup(g);
       if (g.type !== 'wireguard') return g;
       const info = this.autoWarp.getCustomTunnelInfo(g.id);
       if (!info || !info.alive) {
@@ -297,6 +300,7 @@ export class Coordinator extends EventEmitter {
     this._autoWarpSyncInFlight = true;
     Promise.resolve()
       .then(async () => {
+        await this.socksBridge.syncAll(rawProxyGroups);
         if (customChanged) {
           await this.autoWarp.ensureCustomWireGuardTunnels(wgGroups, { gameUrl: settings.gameUrl });
         }
@@ -502,7 +506,13 @@ export class Coordinator extends EventEmitter {
 
       try {
         const settings = rawSettingsNow;
-        const proxyGroup = topoNow.proxyGroups.find((g) => g.id === freshAcc.proxyGroupId) || null;
+        const rawPersistedGroup = this.store.listProxyGroups().find((g) => g.id === freshAcc.proxyGroupId);
+        if (rawPersistedGroup?.type === 'proxy') {
+          await this.socksBridge.ensureBridge(rawPersistedGroup);
+        }
+        const proxyGroup = (rawPersistedGroup?.type === 'proxy'
+          ? this.socksBridge.getEffectiveProxyGroup(rawPersistedGroup)
+          : topoNow.proxyGroups.find((g) => g.id === freshAcc.proxyGroupId)) || null;
         const snapshot = this.store.loadSessionSnapshot(accountId);
 
         const preload = buildPreloadScript({
@@ -666,7 +676,13 @@ export class Coordinator extends EventEmitter {
     const chosenGroupId = (prevEffectiveGroupId && topo.proxyGroups.some((g) => g.id === prevEffectiveGroupId))
       ? prevEffectiveGroupId
       : effAcc.proxyGroupId;
-    const proxyGroup = topo.proxyGroups.find((g) => g.id === chosenGroupId) || null;
+    const rawPersistedVisible = this.store.listProxyGroups().find((g) => g.id === chosenGroupId);
+    if (rawPersistedVisible?.type === 'proxy') {
+      await this.socksBridge.ensureBridge(rawPersistedVisible).catch(() => {});
+    }
+    const proxyGroup = (rawPersistedVisible?.type === 'proxy'
+      ? this.socksBridge.getEffectiveProxyGroup(rawPersistedVisible)
+      : topo.proxyGroups.find((g) => g.id === chosenGroupId)) || null;
     rt.effectiveProxyGroupId = proxyGroup?.id || 'direct';
     this._emitState();
     const rawSnap = this.store.loadSessionSnapshot(accountId);
@@ -1537,6 +1553,7 @@ export class Coordinator extends EventEmitter {
       rt.manualPaused = false;
     }
     this.schedulerRunning = true;
+    await this.socksBridge.syncAll(this.store.listProxyGroups()).catch(() => {});
     this._ensureLoops();
     this._ensureAutoWarpAsync();
     const settings = this.store.getSettings();
@@ -1637,6 +1654,7 @@ export class Coordinator extends EventEmitter {
     this._visibleProcs.clear();
     await this.pool.shutdownAll();
     await this.autoWarp.stopAll().catch(() => {});
+    await this.socksBridge.stopAll().catch(() => {});
     this._emitState();
   }
 
@@ -2327,7 +2345,14 @@ export class Coordinator extends EventEmitter {
   }
 
   sanitizeProxyGroupForUi(g) {
-    if (!g || g.type !== 'wireguard') return g;
+    if (!g) return g;
+    if (g.type !== 'wireguard') {
+      const bridged = this.socksBridge.getEffectiveProxyGroup(g);
+      return {
+        ...g,
+        socksBridged: Boolean(bridged?.socksBridged)
+      };
+    }
     const { wgConfig, ...rest } = g;
     return {
       ...rest,
@@ -2335,6 +2360,24 @@ export class Coordinator extends EventEmitter {
       wgEndpoint: wgConfig ? `${wgConfig.endpointHost}:${wgConfig.endpointPort}` : '',
       liveTunnel: this.autoWarp.getCustomTunnelInfo(g.id)
     };
+  }
+
+  async testStandardProxy(groupId) {
+    const g = this.store.listProxyGroups().find((x) => x.id === groupId);
+    if (!g || g.type !== 'proxy' || !g.proxyUrl) {
+      throw new Error('Không tìm thấy cấu hình Proxy cho nhóm này.');
+    }
+    const hostIp = await this.autoWarp.fetchHostDirectIp().catch(() => '');
+    const res = await this.socksBridge.testProxyGroup(g, {
+      gameUrl: this.store.getSettings().gameUrl,
+      hostDirectIp: hostIp
+    });
+    this._log(
+      null,
+      `🧪 Kiểm tra ${res.protocol} [${g.name}]: Exit IP ${res.exitIp}${res.colo ? ` (${res.colo})` : ''} (${res.latencyMs}ms) ${res.distinctFromHost ? '(khác IP Gốc ✅)' : '(TRÙNG IP Gốc ⚠️)'}`,
+      res.distinctFromHost ? 'success' : 'warn'
+    );
+    return res;
   }
 
   async testWireGuardProxy(groupId) {

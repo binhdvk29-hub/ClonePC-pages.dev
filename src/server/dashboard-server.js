@@ -223,8 +223,16 @@ export function createDashboardServer({ store, coordinator, shutdownToken = '', 
       if (m === 'POST' && p === '/api/proxies') {
         const body = await readJsonBody(req);
         const record = store.upsertProxyGroup(body);
+        if (record.type === 'proxy' && coordinator.schedulerRunning) {
+          await coordinator.socksBridge.syncAll(store.listProxyGroups()).catch(() => {});
+        }
         broadcast('state', coordinator.getDashboardSnapshot());
         return sendJson(res, 200, { ok: true, proxyGroup: coordinator.sanitizeProxyGroupForUi(record) });
+      }
+      const proxyTestMatch = p.match(/^\/api\/proxies\/([^/]+)\/test$/);
+      if (m === 'POST' && proxyTestMatch) {
+        const result = await coordinator.testStandardProxy(decodeURIComponent(proxyTestMatch[1]));
+        return sendJson(res, 200, result);
       }
       const proxyTestWgMatch = p.match(/^\/api\/proxies\/([^/]+)\/test-wg$/);
       if (m === 'POST' && proxyTestWgMatch) {
@@ -238,7 +246,9 @@ export function createDashboardServer({ store, coordinator, shutdownToken = '', 
       }
       const proxyDelMatch = p.match(/^\/api\/proxies\/([^/]+)$/);
       if (m === 'DELETE' && proxyDelMatch) {
-        store.deleteProxyGroup(decodeURIComponent(proxyDelMatch[1]));
+        const gid = decodeURIComponent(proxyDelMatch[1]);
+        store.deleteProxyGroup(gid);
+        await coordinator.socksBridge.syncAll(store.listProxyGroups()).catch(() => {});
         broadcast('state', coordinator.getDashboardSnapshot());
         return sendJson(res, 200, { ok: true });
       }
