@@ -193,6 +193,7 @@ function buildActivitySummary(acc) {
   if (acc.autoConfig?.tbk && tel.tbkSummary) parts.push(`TBK:${tel.tbkSummary}`);
   if (acc.autoConfig?.st && tel.stSummary) parts.push(`ST:${tel.stSummary}`);
   if (acc.autoConfig?.lienDau && tel.lienDauSummary) parts.push(`LĐ:${tel.lienDauSummary}`);
+  if (acc.autoConfig?.wb && tel.wbSummary) parts.push(`BT:${tel.wbSummary}`);
   if (tel.bossHoangKim) parts.push(`HK:${tel.bossHoangKim}`);
 
   const plainText = parts.join(' · ') || (rt.error ? `Lỗi: ${rt.error}` : '—');
@@ -339,6 +340,7 @@ function captureActiveTabIntoDraft() {
       ck('aPd', 'pd');
       ck('aSt', 'st');
       ck('aPb', 'pb');
+      ck('aWb', 'wb');
       ck('aTbk', 'tbk');
       ck('aLienDau', 'lienDau');
       ck('aTbkTinVat', 'tbkTinVat');
@@ -611,6 +613,7 @@ function renderAutoTab(body, acc) {
           <input type="number" id="aStMax" min="0" value="${ac.stUseMax || 0}" style="width:62px" title="0 = không giới hạn" />
         </div>
         <label class="ck"><input type="checkbox" id="aPb" ${ac.pb ? 'checked' : ''} /> Phó Bản hằng ngày</label>
+        <label class="ck"><input type="checkbox" id="aWb" ${ac.wb ? 'checked' : ''} /> 🐉 Boss Tuần (đạt S/hết lượt nhận rương)</label>
         <label class="ck"><input type="checkbox" id="aTbk" ${ac.tbk ? 'checked' : ''} /> Thủ Bảo Khố</label>
         <div class="form-row">
           <label class="ck" style="margin:0"><input type="checkbox" id="aLienDau" ${ac.lienDau ? 'checked' : ''} /> 🏆 Liên Đấu</label>

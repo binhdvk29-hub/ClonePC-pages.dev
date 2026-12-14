@@ -46,7 +46,7 @@
 
   var DEF = { on: false, theGiaoDich: false, dt: true, ldtMua: true, k2k: 0, pd: true, st: true, stUseMax: 0, lbMua: 0,
     knbMua: 0, knbGiu: 0, qua: true, evHb: false, evDhb: false, khan: true, ttl: true,
-    ttlMua: false, tt2: true, tt2Mua: false, pb: true, afterDailyEnabled: false, afterDailyFarm: false, farmMap: '', tbk: false, thap: false, thapAfterMode: 'NORMAL', thapNeDon: false, thapNeDonStyle: 'AUTO', thapOrbitSpeed: 'FAST', thapMainSkill: '', qht: false, qhtMua: false,
+    ttlMua: false, tt2: true, tt2Mua: false, pb: true, wb: false, afterDailyEnabled: false, afterDailyFarm: false, farmMap: '', tbk: false, thap: false, thapAfterMode: 'NORMAL', thapNeDon: false, thapNeDonStyle: 'AUTO', thapOrbitSpeed: 'FAST', thapMainSkill: '', qht: false, qhtMua: false,
     onlyTowerHetAction: 'FARM', onlyTowerStMax: 0, afterTowerHetAction: 'FARM', afterTowerStMax: 0,
     lienDau: false, lienDauMua: 0, uyThacWhenOut: false, treoMayToiManHinh: true,
     autoApplyGamePrefs: true, autoSellJunk: true };
@@ -424,6 +424,21 @@
     var gbServerConfirmed = !!(h5st && ('gb' in h5st));
     var gbKilled = !!(gbObj && gbObj.key && gbObj.killed === true);
 
+    // 11. Boss Tuan (H5.st.wb / DG().wbTries, wbRank, wbClaimed)
+    var wbObj = (h5st && h5st.wb && typeof h5st.wb === 'object') ? h5st.wb : null;
+    var dgGetter = h5Get('DG');
+    var dgGameObj = (typeof dgGetter === 'function') ? dgGetter() : dgGetter;
+    var wbServerConfirmed = !!(wbObj || (h5st && ('wb' in h5st)) || (dgGameObj && typeof dgGameObj.wbTries === 'number'));
+    var wbTries = wbObj ? Math.max(0, wbObj.tries | 0) : ((dgGameObj && typeof dgGameObj.wbTries === 'number') ? Math.max(0, dgGameObj.wbTries | 0) : 0);
+    var wbMaxTries = 3;
+    var wbRank = String((wbObj ? wbObj.rank : (dgGameObj ? dgGameObj.wbRank : '')) || '').trim().toUpperCase();
+    var wbClaimed = !!(wbObj ? wbObj.claimed : (dgGameObj && dgGameObj.wbClaimed));
+    var wbInFight = !!(h5st && h5st.run && h5st.run.mode === 'wb') || !!(inf && inf.wb === true);
+    var wbReachedS = (wbRank === 'S');
+    var wbCanClaim = !!(A.cfg.wb && wbRank && !wbClaimed && (wbReachedS || wbTries >= wbMaxTries));
+    var wbCanFight = !!(A.cfg.wb && (lvl >= 20 || reborn > 0) && !wbClaimed && !wbReachedS && wbTries < wbMaxTries);
+    var wbDone = !A.cfg.wb || (lvl > 0 && lvl < 20 && reborn === 0) || wbClaimed || (wbTries >= wbMaxTries && !wbRank);
+
     return {
       lvl: lvl,
       reborn: reborn,
@@ -438,7 +453,8 @@
       st: { done: stDone, lb: lbHave, quotaHit: stQuotaHit, canBuyMoreLb: canBuyMoreLb, inSat: !!inf.sat },
       quaDone: quaDone,
       khanDone: khanDone,
-      gb: { serverConfirmed: gbServerConfirmed, raw: gbObj, killed: gbKilled }
+      gb: { serverConfirmed: gbServerConfirmed, raw: gbObj, killed: gbKilled },
+      wb: { serverConfirmed: wbServerConfirmed, tries: wbTries, maxTries: wbMaxTries, rank: wbRank, claimed: wbClaimed, reachedS: wbReachedS, inFight: wbInFight, canClaim: wbCanClaim, canFight: wbCanFight, done: wbDone }
     };
   }
 
@@ -583,6 +599,9 @@
       var sectMeta = (typeof detectSectAndMainSkill === 'function') ? detectSectAndMainSkill(I) : { sect: '', skill: '', short: '' };
       var smartTgd = (typeof evaluateSmartTgdPolicy === 'function') ? evaluateSmartTgdPolicy(I) : { state: 'DISABLED', tgdUntilMs: 0, note: '' };
 
+      var wbSummary = !A.cfg.wb ? '' : (truth.wb.done
+        ? ('Xong' + (truth.wb.rank ? (' (' + truth.wb.rank + ')') : ''))
+        : (truth.wb.tries + '/' + truth.wb.maxTries + (truth.wb.rank ? (' · ' + truth.wb.rank) : '')));
       var payload = {
         serverTruthReady: !!(window.H5 && window.H5.st),
         sectName: sectMeta.sect || '',
@@ -594,6 +613,11 @@
         daiHongBao: dhbStr,
         hongBao: truth.event.hbDone + '/3',
         bossHoangKim: bossHkDone + '/4 lượt',
+        wbSummary: wbSummary,
+        wbDone: truth.wb.done,
+        wbTries: truth.wb.tries,
+        wbRank: truth.wb.rank,
+        wbClaimed: truth.wb.claimed,
         daTauQuest: dtStr,
         knbSummary: knbStr,
         actionStatus: extraStatus ? String(extraStatus) : '',
@@ -2168,12 +2192,153 @@
     return '';
   }
 
+  function isInWbNow() {
+    try {
+      var h5 = window.H5;
+      if (h5 && h5.st && h5.st.run && h5.st.run.mode === 'wb') return true;
+      var gR = h5Get('R');
+      if (gR && gR.dg && gR.dg.kind === 'wb') return true;
+      if (A.st && (A.st.noi === 'bosstuan' || A.st.lt === 'bosstuan')) return true;
+      var stg = document.getElementById('stageLbl');
+      if (stg && noAccent(stg.textContent || '').indexOf('boss tuan') >= 0) return true;
+    } catch (eWbNow) {}
+    return false;
+  }
+
+  async function bossTuanAction(I) {
+    if (!A.cfg.wb) return;
+    if (A.cfg.thapNeDon && !isTowerDailyDoneForRun(I)) return;
+    var truth = readServerTruth(I);
+    if (truth.lvl > 0 && truth.lvl < 20 && truth.reborn === 0) return;
+    if (truth.wb.done) {
+      A.wbFailCount = 0;
+      return;
+    }
+    if (isInWbNow() || I.dg || I.tower || I.sat || I.dead || isInTowerNow() || isInTbkNow()) return;
+
+    var openWbTabInDom = async function () {
+      var md = document.getElementById('modal');
+      var actBtn = document.getElementById('actBtn');
+      if (!md || !md.classList.contains('hidden') || !actBtn || actBtn.disabled) return null;
+      if (isModalLocked()) return null;
+      lockModal(15000);
+      stealthObj().enter();
+      try {
+        actBtn.click();
+        var t0 = Date.now();
+        while (md.classList.contains('hidden') && Date.now() - t0 < 2400) await sleep(80);
+        if (md.classList.contains('hidden')) return null;
+        var wbTab = md.querySelector('#actTabs [data-a="wb"]') || document.querySelector('#actTabs [data-a="wb"]');
+        if (wbTab && !wbTab.classList.contains('on')) {
+          wbTab.click();
+          await sleep(220);
+        }
+        return {
+          md: md,
+          go: document.getElementById('wbGo'),
+          claim: document.getElementById('wbClaim'),
+          close: async function () {
+            await closeModalCleanly(md);
+            stealthObj().leave();
+            unlockModal();
+          }
+        };
+      } catch (eDomWb) {
+        try { await closeModalCleanly(md); } catch (eClWb) {}
+        stealthObj().leave();
+        unlockModal();
+        return null;
+      }
+    };
+
+    // 1. Uu tien nhan ruong ngay neu da dat hang S hoac da danh het 3/3 luot
+    if (truth.wb.canClaim) {
+      if (!ready('wb_claim', 12000)) return;
+      var claimedOk = false;
+      var claimVia = '';
+      if (window.H5 && typeof window.H5.cmd === 'function') {
+        try {
+          await window.H5.cmd('wb.claim');
+          claimedOk = true;
+          claimVia = 'H5';
+        } catch (eWbCl) {}
+      }
+      if (!claimedOk) {
+        var uiCl = await openWbTabInDom();
+        if (uiCl) {
+          try {
+            if (uiCl.claim && !uiCl.claim.disabled) {
+              uiCl.claim.click();
+              await sleep(600);
+              claimedOk = true;
+              claimVia = 'DOM';
+            }
+          } finally {
+            await uiCl.close();
+          }
+        }
+      }
+      if (claimedOk) {
+        A.wbFailCount = 0;
+        A.pendingTick = true;
+        note('[BossTuan] Da nhan Ruong Boss Tuan hang ' + (truth.wb.rank || '?') + (truth.wb.reachedS ? ' (dat hang S -> dung danh them)' : ' (het 3/3 luot)') + ' [' + claimVia + ']');
+      }
+      return;
+    }
+
+    // 2. Chua dat hang S va con luot -> Vao khieu chien Boss Tuan (75 giay/luot)
+    if (truth.wb.canFight) {
+      if (!ready('wb_enter', 20000)) return;
+      var entered = false;
+      if (window.H5 && typeof window.H5.cmd === 'function') {
+        try {
+          await window.H5.cmd('mode.start', { m: 'wb' });
+          var wEnd = Date.now() + 2600;
+          while (Date.now() < wEnd) {
+            if (isInWbNow()) { entered = true; break; }
+            await sleep(120);
+          }
+        } catch (eWbStart) {}
+      }
+      if (!entered && !isInWbNow()) {
+        var uiGo = await openWbTabInDom();
+        if (uiGo) {
+          try {
+            if (uiGo.go && !uiGo.go.disabled) {
+              uiGo.go.click();
+              var wEnd2 = Date.now() + 2400;
+              while (Date.now() < wEnd2) {
+                if (isInWbNow()) { entered = true; break; }
+                await sleep(120);
+              }
+            }
+          } finally {
+            await uiGo.close();
+          }
+        }
+      }
+      if (entered || isInWbNow()) {
+        A.wbFailCount = 0;
+        ensureGameAutoOn(false);
+        note('[BossTuan] Khiêu chiến lượt ' + (truth.wb.tries + 1) + '/' + truth.wb.maxTries + (truth.wb.rank ? (' (hiện hạng ' + truth.wb.rank + ', mục tiêu hạng S)') : ' (mục tiêu hạng S)'));
+      } else {
+        A.wbFailCount = (A.wbFailCount | 0) + 1;
+        if (A.wbFailCount >= 3) {
+          A.wbFailCount = 0;
+          A.cool.wb_skip = Date.now() + 5 * 60000;
+          note('[BossTuan] Tam hoan 5p do chua vao duoc Boss Tuan sau 3 lan thu');
+        }
+      }
+    }
+  }
+
   function buildFallbackInfoFromState() {
     var domMode = readDomModeFallback();
     var st = (A.st && Date.now() - A.stT < 30000) ? A.st : {};
     var curMode = st.mode || domMode || (A.info && A.info.mode) || 'farm';
     var lvl = (typeof st.lvl === 'number' && st.lvl > 0) ? st.lvl : ((A.info && A.info.lvl) || 100);
     var dtObj = (st.dt && typeof st.dt === 'object') ? st.dt : ((A.info && A.info.dt) || { today: 0, max: 200, con: 200, du: false });
+    var inWb = isInWbNow();
     return {
       ok: true,
       _fallback: true,
@@ -2182,7 +2347,8 @@
       dt: dtObj,
       ldt: (typeof st.ldt === 'number') ? st.ldt : ((A.info && A.info.ldt) || 0),
       lb: (typeof st.lb === 'number') ? st.lb : ((A.info && A.info.lb) || 0),
-      dg: !!(st.dg || st.noi === 'phoban'),
+      wb: inWb,
+      dg: !!(st.dg || st.noi === 'phoban' || st.noi === 'bosstuan' || inWb),
       tower: !!(st.tower || st.noi === 'thap' || isInTowerNow()),
       sat: !!(st.sat || st.noi === 'satthu'),
       dead: !!(st.dead || st.trongThuong)
@@ -5414,6 +5580,9 @@
       };
     }
 
+    var clk = vnClockMeta(now);
+    var lastBuyDay = tgdLastBuyDayGet();
+
     if (tgdUntilMs > now + 120000 || (lastBuyDay && lastBuyDay === clk.vnDate && dayGet('theGd') >= 1)) {
       return {
         state: 'ACTIVE',
@@ -5426,11 +5595,9 @@
       };
     }
 
-    var clk = vnClockMeta(now);
     var truthKnb = readServerTruth(I).knb;
     var usedToday = truthKnb.used | 0;
     var knbDoneToday = !!(truthKnb.done || dayGet('knbDone') > 0);
-    var lastBuyDay = tgdLastBuyDayGet();
 
     if (clk.curMin < 720) {
       return {
@@ -5442,8 +5609,6 @@
       };
     }
 
-    // Sau 12:00: neu hom nay KHONG phai ngay vua mua the GD va hom nay da doi KNB / da xai luot mien phi truoc 12h,
-    // thi phan KNB phat sinh sau 12h se duoc giu lai cho luot 12h ngay mai de tiet kiem 200 KNB khoa!
     var alreadyBenefitedTodayBeforeExpiry = (lastBuyDay !== clk.vnDate) && (knbDoneToday || usedToday > 0 || dayGet('tgdFreeDayUsed') > 0);
     if (alreadyBenefitedTodayBeforeExpiry) {
       return {
@@ -8821,8 +8986,15 @@
       }
     }
 
+    if (isInWbNow()) {
+      ensureGameAutoOn(false);
+      return;
+    }
+
     var tbkCon = tbkEnabled && !tbkXong() && !(A.cool.tbk_skip_err && now < A.cool.tbk_skip_err);
-    var dailyDone = !dtCon && !stCon && !pldCon && !pbCon && !tbkCon;
+    var wbTruth = truthCheDo.wb;
+    var wbCon = !forceOnlyTower && !!A.cfg.wb && (lv >= 20 || (truthCheDo.reborn | 0) > 0) && !wbTruth.done && !(A.cool.wb_skip && now < A.cool.wb_skip);
+    var dailyDone = !dtCon && !stCon && !pldCon && !pbCon && !tbkCon && !wbCon;
     var towerDone = isTowerDailyDoneForRun(I);
     var twSnapLive = readExactTowerSnapshot();
     if (!towerDone && !inTowerRightNow && !I.dead && !A.koWaitingRecovery && !(twSnapLive && twSnapLive.fromServer) && detectTower1000InLiveUi()) {
@@ -8899,6 +9071,7 @@
       if (pldCon) pend.push('Phong Lang Do');
       if (pbCon) pend.push('Pho Ban');
       if (tbkCon) pend.push('Thien Bao Kho' + (A.tbkStatus && A.tbkStatus.maxMin > 0 ? (' ' + A.tbkStatus.usedMin + '/' + A.tbkStatus.maxMin + 'p') : ''));
+      if (wbCon) pend.push('Boss Tuan (' + wbTruth.tries + '/' + wbTruth.maxTries + (wbTruth.rank ? (' ' + wbTruth.rank) : '') + ')');
       note('Thu tu hoat dong con lai: ' + pend.join(' -> '));
     }
 
@@ -8933,7 +9106,7 @@
       return { checked: false, entered: isInTbkNow(), exhausted: false, summary: '' };
     }
     // Thu tu: Neu Chi Leo Thap -> 'tower'.
-    // Nguoc lai: (1) Da Tau -> (2) Sat Thu / PLD -> (3) Pho Ban -> (4) Thong Thien Thap (TBK) -> (5) Luyen Cong hoac Leo Thap
+    // Nguoc lai: (1) Da Tau -> (2) Sat Thu / PLD -> (3) Pho Ban -> (4) Thong Thien Thap (TBK) -> (5) Boss Tuan -> (6) Luyen Cong hoac Leo Thap
     var want = forceOnlyTower
       ? (!towerDone ? 'tower' : (postTowerStCon ? 'quest' : 'farm'))
       : (dtCon
@@ -8944,11 +9117,13 @@
                   ? 'dg'
                   : (tbkCon
                       ? 'tbk'
-                      : (afterTowerActive
-                          ? 'tower'
-                          : (postTowerStCon
-                              ? 'quest'
-                              : (afterFarmActive ? 'farm' : null)))))));
+                      : (wbCon
+                          ? 'wb'
+                          : (afterTowerActive
+                              ? 'tower'
+                              : (postTowerStCon
+                                  ? 'quest'
+                                  : (afterFarmActive ? 'farm' : null))))))));
     var prev = prevGet();
 
     // Đối chiếu strict chế độ thực tế (H5.G('S').mode / DOM) vs chế độ kỳ vọng (want)
@@ -8987,7 +9162,11 @@
       return;
     }
 
-    if (want === 'tbk') {
+    if (want === 'wb') {
+      if (I.dead || I.sat || I.dg || isInTowerNow() || isInTbkNow()) return;
+      if (!justSaved && isUserControlling(3500)) return;
+      await bossTuanAction(I);
+    } else if (want === 'tbk') {
       if (I.dead || I.sat || I.dg) return;
       if (!justSaved && isUserControlling(3500)) return;
       if (inTbkRightNow) {
@@ -9344,6 +9523,11 @@
       if (truth.tbk.done) done.push(tbkTag);
       else acts.push((A.cool.tbk_skip_err && Date.now() < A.cool.tbk_skip_err) ? (tbkTag + '(cho)') : tbkTag);
     }
+    if (A.cfg.wb && !A.cfg.thapNeDon && (lv >= 20 || (truth.reborn | 0) > 0)) {
+      var wbTag = 'BossTuan(' + truth.wb.tries + '/' + truth.wb.maxTries + (truth.wb.rank ? (',' + truth.wb.rank) : '') + ')';
+      if (truth.wb.done) done.push(wbTag);
+      else acts.push((A.cool.wb_skip && Date.now() < A.cool.wb_skip) ? (wbTag + '(cho)') : wbTag);
+    }
 
     var sig = todo.join(',') + '|' + acts.join(',') + '|' + done.join(',');
     return { todo: todo, acts: acts, done: done, sig: sig };
@@ -9503,7 +9687,7 @@
       // BUOC 2: Viec ngay can mo bang/modal -> chay TRUOC khi chui vao Pho Ban / Thien Bao Kho de khong bi bo sot
       var Ipre = (await getCachedInfo(1800)) || I0;
       syncDailyDoneFlags(Ipre);
-      var inBusyZone = !!(Ipre.dg || Ipre.tower || Ipre.sat || Ipre.dead || isInTowerNow() || isInTbkNow());
+      var inBusyZone = !!(Ipre.dg || Ipre.tower || Ipre.sat || Ipre.dead || isInTowerNow() || isInTbkNow() || isInWbNow());
       if (!inBusyZone && A.cfg.on && (A.cfgSeq | 0) === runSeq) {
         var prevBangPd = dayGet('bangPd');
         var prevBangLb = dayGet('bangLbdt');
@@ -9560,14 +9744,15 @@
         var pldOpenA = (typeof Iafter.pldOpen === 'boolean') ? Iafter.pldOpen : true;
         var pldDoneA = !((Iafter.pldCon > 0) && pldOpenA && !(A.cool.pld_skip && nowAfter < A.cool.pld_skip));
         var tbkDoneA = !A.cfg.tbk || truthA.tbk.done || !!(A.cool.tbk_skip_err && nowAfter < A.cool.tbk_skip_err);
+        var wbDoneA = !A.cfg.wb || truthA.wb.done || !!(A.cool.wb_skip && nowAfter < A.cool.wb_skip);
         var curM = readDomModeFallback() || Iafter.mode || 'farm';
         var towerDoneA = isTowerDailyDoneForRun(Iafter);
         var postInfoA = getPostTowerStQuotaInfo(Iafter);
         var postStDoneA = !(postInfoA.enabled && postInfoA.rem > 0 && lvA >= 20 && ((Iafter.lb | 0) > 0 || !!Iafter.sat) && !stXong() && !(A.cool.st_soft_skip && nowAfter < A.cool.st_soft_skip));
-        var allowAfterDailyFarmA = !A.cfg.thapNeDon && A.cfg.afterDailyEnabled && !A.cfg.thap && (A.cfg.afterDailyFarm || A.cfg.farmMap) && dtDoneA && stDoneA && pbDoneA && pldDoneA && tbkDoneA;
-        var allowPostTowerFarmA = towerDoneA && postStDoneA && (A.cfg.thapNeDon || (A.cfg.afterDailyEnabled && A.cfg.thap && !A.cfg.afterDailyFarm && dtDoneA && stDoneA && pbDoneA && pldDoneA && tbkDoneA));
+        var allowAfterDailyFarmA = !A.cfg.thapNeDon && A.cfg.afterDailyEnabled && !A.cfg.thap && (A.cfg.afterDailyFarm || A.cfg.farmMap) && dtDoneA && stDoneA && pbDoneA && pldDoneA && tbkDoneA && wbDoneA;
+        var allowPostTowerFarmA = towerDoneA && postStDoneA && (A.cfg.thapNeDon || (A.cfg.afterDailyEnabled && A.cfg.thap && !A.cfg.afterDailyFarm && dtDoneA && stDoneA && pbDoneA && pldDoneA && tbkDoneA && wbDoneA));
         if (!Iafter._fallback && A.cfg.farmMap && (allowAfterDailyFarmA || allowPostTowerFarmA) &&
-            curM === 'farm' && !Iafter.dg && !Iafter.tower && !Iafter.sat && !Iafter.dead && !isInTowerNow() && !isInTbkNow() &&
+            curM === 'farm' && !Iafter.dg && !Iafter.tower && !Iafter.sat && !Iafter.dead && !isInTowerNow() && !isInTbkNow() && !isInWbNow() &&
             !isAlreadyOnTrainingMap(Iafter, A.cfg.farmMap)) {
           await selectTrainingMap(Iafter, A.cfg.farmMap);
         }

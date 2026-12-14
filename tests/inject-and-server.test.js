@@ -1739,7 +1739,29 @@ test('Smart TGD 12h->12h cycle, Basic tab alert, Peasant Audit & Rare Loot Histo
     assert.ok(appJs.includes('vlm_audit_box_h_v1'));
     assert.ok(appJs.includes('toggle-audit-expand'));
     assert.ok(appJs.includes('Dự kiến thứ tự Log Ngày'));
+    assert.ok(appJs.includes('aWb'));
     assert.doesNotThrow(() => new vm.Script(appJs), 'src/ui/app.js should parse cleanly');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Boss Tuần (wb): config default/merge, UI toggle, and S-rank / 3-try claim logic in autopilot', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'clone-pc-wb-'));
+  try {
+    const store = new ConfigStore(dir);
+    store.load();
+    const a1 = store.upsertAccount({ username: 'wb1', password: '123', role: 'CLONE' });
+    assert.equal(a1.autoConfig.wb, false);
+    const a2 = store.upsertAccount({ id: a1.id, autoConfig: { wb: true } });
+    assert.equal(a2.autoConfig.wb, true);
+
+    const js = buildAutoPilotInjectScript({ tabIndex: 0, autoConfig: a2.autoConfig, immediate: true });
+    assert.ok(js.includes('bossTuanAction'));
+    assert.ok(js.includes('wb.claim'));
+    assert.ok(js.includes("wbRank === 'S'"));
+    assert.ok(js.includes('wbSummary'));
+    assert.doesNotThrow(() => new vm.Script(js), 'autopilot with wb should parse cleanly');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
