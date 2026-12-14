@@ -13,6 +13,7 @@ let logFilter = 'ALL'; // 'ALL' | 'SELECTED'
 let pinRunningTop = false;
 try { pinRunningTop = localStorage.getItem('vlm_pin_running_top') === '1'; } catch {}
 let dragAccountId = null;
+let activeRowDrag = false;
 
 // Draft state preserves unsaved user edits across SSE refreshes and tab switches
 let draftAcc = null;
@@ -194,6 +195,7 @@ function buildActivitySummary(acc) {
 }
 
 function renderTableAndSummary() {
+  if (activeRowDrag) return;
   const accounts = state.accounts || [];
   const listWrap = document.getElementById('listWrap');
   const prevScroll = listWrap ? listWrap.scrollTop : 0;
@@ -232,13 +234,21 @@ function renderTableAndSummary() {
       ].filter(Boolean).join(' ');
       const displayName = acc.charName || acc.username;
       const subUser = acc.charName ? ` <span style="color:#666">(${esc(acc.username)})</span>` : '';
+      const sectShort = String(rt.sectShort || acc.sectShort || rt.telemetry?.sectShort || '').trim();
+      const sectFullTitle = [
+        rt.sectName || acc.sectName || rt.telemetry?.sectName || '',
+        rt.mainSkill || acc.mainSkill || rt.telemetry?.mainSkill || ''
+      ].filter(Boolean).join(' · ');
+      const sectBadge = sectShort
+        ? `<span class="tag-sect" title="${esc(sectFullTitle || sectShort)}">${esc(sectShort)}</span>`
+        : '';
       const keepPin = acc.keepRunningAfterDaily ? ' 📌' : '';
       const transferTarget = acc.transferConfig?.targetMainCharName ? ` · Dồn→${acc.transferConfig.targetMainCharName}` : '';
 
-      return `<tr class="${rowCls}" data-acc-id="${esc(acc.id)}" draggable="${!pinRunningTop}">
+      return `<tr class="${rowCls}" data-acc-id="${esc(acc.id)}">
         <td class="c"><input type="checkbox" data-act="toggle-enabled" data-id="${esc(acc.id)}" ${acc.enabled ? 'checked' : ''} title="Bật/tắt chạy tự động" /></td>
-        <td>${savedIdx + 1}</td>
-        <td class="col-name" title="${esc(acc.username)}${transferTarget}">${acc.role === 'MAIN' ? '<span class="tag-main">MAIN</span>' : ''}<span class="dot ${st.dot}"></span><b>${esc(displayName)}</b>${subUser}</td>
+        <td><span class="drag-grip" title="Kéo thả để sắp xếp thứ tự">⋮⋮</span>${savedIdx + 1}</td>
+        <td class="col-name" title="${esc(acc.username)}${sectFullTitle ? ` · ${esc(sectFullTitle)}` : ''}${transferTarget}">${acc.role === 'MAIN' ? '<span class="tag-main">MAIN</span>' : ''}<span class="dot ${st.dot}"></span><b>${esc(displayName)}</b>${sectBadge}${subUser}</td>
         <td title="${esc(ipName)}">${isVpn ? `<span class="tag-vpn">${esc(ipName)}</span>` : esc(ipName)}${keepPin}</td>
         <td class="${st.cls}" title="${esc(rt.error || st.label)}">${rt.error ? `lỗi: ${esc(rt.error)}` : esc(st.label)}</td>
         <td class="n">${fmtNum(rt.knb)}</td>
@@ -1182,42 +1192,280 @@ document.getElementById('accountsTbody').addEventListener('dblclick', async (ev)
   }
 });
 
-document.getElementById('accountsTbody').addEventListener('dragstart', (ev) => {
-  if (pinRunningTop || ev.target.closest('input')) {
-    ev.preventDefault();
-    return;
+(function initRowPointerReorder() {
+  const tbody = document.getElementById('accountsTbody');
+  if (!tbody) return;
+  let pending = null;
+  let hoverTargetId = null;
+  let dropAfter = false;
+
+  const clearIndicators = () => {
+    for (const r of tbody.querySelectorAll('tr.row')) {
+      r.classList.remove('dragging', 'drop-above', 'drop-below');
+    }
+  };
+
+  const finishDrag = async (commit) => {
+    if (!pending) return;
+    const p = pending;
+    pending = null;
+    const wasActive = activeRowDrag;
+    activeRowDrag = false;
+    dragAccountId = null;
+    document.body.style.userSelect = '';
+    clearIndicators();
+    if (!wasActive || !commit || !hoverTargetId || hoverTargetId === p.srcId) {
+      if (wasActive) renderTableAndSummary();
+      return;
+    }
+
+    if (pinRunningTop) {
+      pinRunningTop = false;
+      try { localStorage.setItem('vlm_pin_running_top', '0'); } catch {}
+      const chk = document.getElementById('chkPinRunningTop');
+      if (chk) chk.checked = false;
+      toast('Đã tắt "Ghim đang chạy lên đầu" để lưu thứ tự thủ công');
+    }
+
+    const ids = (state.accounts || []).map((a) => a.id);
+    const fromIdx = ids.indexOf(p.srcId);
+    let toIdx = ids.indexOf(hoverTargetId);
+    if (fromIdx < 0 || toIdx < 0) {
+      renderTableAndSummary();
+      return;
+    }
+    if (dropAfter) toIdx += 1;
+    ids.splice(fromIdx, 1);
+    if (fromIdx < toIdx) toIdx -= 1;
+    ids.splice(Math.max(0, Math.min(ids.length, toIdx)), 0, p.srcId);
+
+    const byId = new Map((state.accounts || []).map((a) => [a.id, a]));
+    state.accounts = ids.map((id) => byId.get(id)).filter(Boolean);
+    renderTableAndSummary();
+    try {
+      await api('/api/accounts/reorder', 'POST', { orderedIds: ids });
+    } catch (e) {
+      alert(e.message);
+    }
+  };
+
+  tbody.addEventListener('pointerdown', (ev) => {
+    if (ev.target.closest('input, button, select, label, a')) return;
+    const grip = ev.target.closest('.drag-grip');
+    if (!grip && (ev.pointerType !== 'mouse' || ev.button !== 0)) return;
+    const tr = ev.target.closest('tr[data-acc-id]');
+    if (!tr) return;
+    if (grip) ev.preventDefault();
+    pending = {
+      srcId: tr.dataset.accId,
+      pointerId: ev.pointerId,
+      startX: ev.clientX,
+      startY: ev.clientY,
+      fromGrip: Boolean(grip),
+      tr
+    };
+    hoverTargetId = null;
+    dropAfter = false;
+  });
+
+  window.addEventListener('pointermove', (ev) => {
+    if (!pending || ev.pointerId !== pending.pointerId) return;
+    const dx = ev.clientX - pending.startX;
+    const dy = ev.clientY - pending.startY;
+    if (!activeRowDrag) {
+      const thresh = pending.fromGrip ? 3 : 7;
+      if (Math.hypot(dx, dy) < thresh) return;
+      if (!pending.fromGrip && Math.abs(dx) > Math.abs(dy) * 1.4) {
+        pending = null;
+        return;
+      }
+      activeRowDrag = true;
+      dragAccountId = pending.srcId;
+      document.body.style.userSelect = 'none';
+      pending.tr.classList.add('dragging');
+    }
+
+    const rows = Array.from(tbody.querySelectorAll('tr[data-acc-id]'));
+    let bestRow = null;
+    let bestDist = Infinity;
+    let after = false;
+    for (const r of rows) {
+      const rect = r.getBoundingClientRect();
+      if (ev.clientY >= rect.top && ev.clientY <= rect.bottom) {
+        bestRow = r;
+        after = ev.clientY > (rect.top + rect.height / 2);
+        bestDist = 0;
+        break;
+      }
+      const dist = ev.clientY < rect.top ? (rect.top - ev.clientY) : (ev.clientY - rect.bottom);
+      if (dist < bestDist) {
+        bestDist = dist;
+        bestRow = r;
+        after = ev.clientY > rect.bottom;
+      }
+    }
+    clearIndicators();
+    pending.tr.classList.add('dragging');
+    if (bestRow) {
+      hoverTargetId = bestRow.dataset.accId;
+      dropAfter = after;
+      if (hoverTargetId !== pending.srcId) {
+        bestRow.classList.add(after ? 'drop-below' : 'drop-above');
+      }
+    }
+  });
+
+  window.addEventListener('pointerup', (ev) => {
+    if (pending && ev.pointerId === pending.pointerId) finishDrag(true);
+  });
+  window.addEventListener('pointercancel', (ev) => {
+    if (pending && ev.pointerId === pending.pointerId) finishDrag(false);
+  });
+})();
+
+// Kéo ngang chỉnh độ rộng cột + kéo lên/xuống chỉnh tỷ lệ bảng trên / dưới (lưu localStorage)
+(function initLayoutResizers() {
+  const COL_STORAGE_KEY = 'vlm_col_widths_v1';
+  const SPLIT_STORAGE_KEY = 'vlm_split_top_ratio_v1';
+  const DEFAULT_COL_WIDTHS = [28, 44, 220, 130, 115, 62, 82, 230, 78, 58];
+  const table = document.getElementById('accountsTable');
+  const colGroup = document.getElementById('accountsColGroup');
+  const listWrap = document.getElementById('listWrap');
+  const splitBar = document.getElementById('splitBar');
+  const appEl = document.getElementById('app');
+
+  let colWidths = [...DEFAULT_COL_WIDTHS];
+  try {
+    const savedCols = JSON.parse(localStorage.getItem(COL_STORAGE_KEY) || 'null');
+    if (Array.isArray(savedCols) && savedCols.length === DEFAULT_COL_WIDTHS.length) {
+      colWidths = savedCols.map((w, i) => Math.max(24, Math.min(800, Number(w) || DEFAULT_COL_WIDTHS[i])));
+    }
+  } catch {}
+
+  function applyColWidths() {
+    if (!colGroup || !table) return;
+    const cols = colGroup.querySelectorAll('col');
+    let total = 0;
+    for (let i = 0; i < cols.length; i++) {
+      const w = Math.max(24, Math.round(colWidths[i] || DEFAULT_COL_WIDTHS[i] || 80));
+      cols[i].style.width = `${w}px`;
+      total += w;
+    }
+    table.style.width = `${total}px`;
   }
-  const tr = ev.target.closest('tr[data-acc-id]');
-  if (!tr) return;
-  dragAccountId = tr.dataset.accId;
-  tr.style.opacity = '0.5';
-});
-document.getElementById('accountsTbody').addEventListener('dragend', (ev) => {
-  const tr = ev.target.closest('tr[data-acc-id]');
-  if (tr) tr.style.opacity = '';
-  dragAccountId = null;
-});
-document.getElementById('accountsTbody').addEventListener('dragover', (ev) => {
-  if (!dragAccountId || pinRunningTop) return;
-  if (ev.target.closest('tr[data-acc-id]')) ev.preventDefault();
-});
-document.getElementById('accountsTbody').addEventListener('drop', async (ev) => {
-  if (!dragAccountId || pinRunningTop) return;
-  const tr = ev.target.closest('tr[data-acc-id]');
-  if (!tr) return;
-  ev.preventDefault();
-  const targetId = tr.dataset.accId;
-  const srcId = dragAccountId;
-  dragAccountId = null;
-  if (!targetId || srcId === targetId) return;
-  const ids = (state.accounts || []).map((a) => a.id);
-  const fromIdx = ids.indexOf(srcId);
-  const toIdx = ids.indexOf(targetId);
-  if (fromIdx < 0 || toIdx < 0) return;
-  ids.splice(fromIdx, 1);
-  ids.splice(toIdx, 0, srcId);
-  try { await api('/api/accounts/reorder', 'POST', { orderedIds: ids }); } catch (e) { alert(e.message); }
-});
+  applyColWidths();
+
+  if (colGroup && table) {
+    let colDrag = null;
+    table.querySelector('thead')?.addEventListener('pointerdown', (ev) => {
+      const handle = ev.target.closest('.col-resizer');
+      if (!handle) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      const idx = Number(handle.dataset.colIdx);
+      if (!Number.isInteger(idx) || idx < 0 || idx >= colWidths.length) return;
+      const th = handle.closest('th');
+      const startWidth = th ? Math.round(th.getBoundingClientRect().width) : colWidths[idx];
+      colDrag = { idx, startX: ev.clientX, startWidth, handle, pointerId: ev.pointerId };
+      handle.classList.add('active');
+      document.body.style.cursor = 'col-resize';
+      document.body.style.userSelect = 'none';
+    });
+
+    table.querySelector('thead')?.addEventListener('dblclick', (ev) => {
+      const handle = ev.target.closest('.col-resizer');
+      if (!handle) return;
+      const idx = Number(handle.dataset.colIdx);
+      if (!Number.isInteger(idx) || idx < 0 || idx >= colWidths.length) return;
+      colWidths[idx] = DEFAULT_COL_WIDTHS[idx];
+      applyColWidths();
+      try { localStorage.setItem(COL_STORAGE_KEY, JSON.stringify(colWidths)); } catch {}
+    });
+
+    window.addEventListener('pointermove', (ev) => {
+      if (!colDrag || ev.pointerId !== colDrag.pointerId) return;
+      const nextW = Math.max(24, Math.min(800, Math.round(colDrag.startWidth + (ev.clientX - colDrag.startX))));
+      colWidths[colDrag.idx] = nextW;
+      applyColWidths();
+    });
+
+    const endColDrag = (ev) => {
+      if (!colDrag || (ev && ev.pointerId !== colDrag.pointerId)) return;
+      colDrag.handle?.classList.remove('active');
+      colDrag = null;
+      document.body.style.cursor = '';
+      document.body.style.userSelect = '';
+      try { localStorage.setItem(COL_STORAGE_KEY, JSON.stringify(colWidths)); } catch {}
+    };
+    window.addEventListener('pointerup', endColDrag);
+    window.addEventListener('pointercancel', endColDrag);
+  }
+
+  // Split bar (bảng trên / bảng dưới)
+  let topRatio = 0.44;
+  try {
+    const savedRatio = Number(localStorage.getItem(SPLIT_STORAGE_KEY));
+    if (Number.isFinite(savedRatio) && savedRatio >= 0.12 && savedRatio <= 0.86) {
+      topRatio = savedRatio;
+    }
+  } catch {}
+
+  function getAvailableSplitHeight() {
+    if (!appEl) return 500;
+    const appRect = appEl.getBoundingClientRect();
+    const toolbarH = document.getElementById('toolbar')?.getBoundingClientRect().height || 0;
+    const statusH = document.getElementById('statusBar')?.getBoundingClientRect().height || 0;
+    const footerH = document.getElementById('footer')?.getBoundingClientRect().height || 0;
+    const splitH = splitBar?.getBoundingClientRect().height || 7;
+    return Math.max(200, Math.round(appRect.height - toolbarH - statusH - footerH - splitH - 32));
+  }
+
+  function applySplitHeight(pxHeight) {
+    if (!listWrap) return;
+    const avail = getAvailableSplitHeight();
+    const minTop = 76;
+    const maxTop = Math.max(minTop + 20, avail - 110);
+    const targetPx = Math.max(minTop, Math.min(maxTop, Math.round(pxHeight ?? (avail * topRatio))));
+    listWrap.style.height = `${targetPx}px`;
+    topRatio = Math.max(0.12, Math.min(0.86, targetPx / Math.max(1, avail)));
+  }
+  applySplitHeight();
+  window.addEventListener('resize', () => applySplitHeight());
+
+  if (splitBar && listWrap) {
+    let splitDrag = null;
+    splitBar.addEventListener('pointerdown', (ev) => {
+      ev.preventDefault();
+      splitDrag = {
+        pointerId: ev.pointerId,
+        startY: ev.clientY,
+        startH: listWrap.getBoundingClientRect().height
+      };
+      splitBar.classList.add('active');
+      document.body.style.cursor = 'ns-resize';
+      document.body.style.userSelect = 'none';
+    });
+    splitBar.addEventListener('dblclick', () => {
+      topRatio = 0.44;
+      applySplitHeight(getAvailableSplitHeight() * topRatio);
+      try { localStorage.setItem(SPLIT_STORAGE_KEY, String(topRatio)); } catch {}
+    });
+    window.addEventListener('pointermove', (ev) => {
+      if (!splitDrag || ev.pointerId !== splitDrag.pointerId) return;
+      applySplitHeight(splitDrag.startH + (ev.clientY - splitDrag.startY));
+    });
+    const endSplitDrag = (ev) => {
+      if (!splitDrag || (ev && ev.pointerId !== splitDrag.pointerId)) return;
+      splitBar.classList.remove('active');
+      splitDrag = null;
+      document.body.style.cursor = '';
+      document.body.style.userSelect = '';
+      try { localStorage.setItem(SPLIT_STORAGE_KEY, String(topRatio.toFixed(4))); } catch {}
+    };
+    window.addEventListener('pointerup', endSplitDrag);
+    window.addEventListener('pointercancel', endSplitDrag);
+  }
+})();
 
 // Toolbar actions
 document.getElementById('btnRowStart').onclick = async () => {

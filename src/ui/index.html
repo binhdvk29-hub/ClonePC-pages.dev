@@ -27,7 +27,7 @@
       background: var(--bg);
       color: var(--text);
       font: 12px/1.38 "Segoe UI", Tahoma, system-ui, sans-serif;
-      overflow: hidden;
+      overflow: auto;
     }
     button {
       font: inherit;
@@ -80,20 +80,23 @@
       display: flex;
       flex-direction: column;
       height: 100%;
+      min-height: 280px;
       padding: 6px;
       gap: 4px;
     }
 
     /* Bảng danh sách trên */
     #listWrap {
-      flex: 1 1 46%;
-      min-height: 165px;
+      flex: 0 0 auto;
+      height: 44%;
+      min-height: 76px;
       background: var(--panel);
       border: 1px solid var(--border);
       overflow: auto;
     }
     table {
-      width: 100%;
+      width: max-content;
+      min-width: 100%;
       border-collapse: collapse;
       table-layout: fixed;
     }
@@ -106,9 +109,71 @@
       border-bottom: 1px solid var(--border);
       font-weight: 600;
       text-align: left;
-      padding: 4px 6px;
+      padding: 4px 8px 4px 6px;
       white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
       color: #222;
+      user-select: none;
+    }
+    .col-resizer {
+      position: absolute;
+      top: 0;
+      right: 0;
+      width: 7px;
+      height: 100%;
+      cursor: col-resize;
+      touch-action: none;
+      z-index: 3;
+    }
+    .col-resizer:hover, .col-resizer.active {
+      border-right: 2px solid var(--blue);
+    }
+    #splitBar {
+      flex: 0 0 7px;
+      margin: -2px 0;
+      cursor: ns-resize;
+      touch-action: none;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      user-select: none;
+    }
+    #splitBar::after {
+      content: "";
+      width: 48px;
+      height: 3px;
+      border-top: 1px solid #a8a8a8;
+      border-bottom: 1px solid #a8a8a8;
+    }
+    #splitBar:hover::after, #splitBar.active::after {
+      border-color: var(--blue);
+    }
+    .drag-grip {
+      display: inline-block;
+      color: #8a8a8a;
+      cursor: grab;
+      touch-action: none;
+      padding: 0 3px 0 0;
+      font-size: 11px;
+      letter-spacing: -1px;
+      user-select: none;
+    }
+    .drag-grip:hover { color: var(--blue); }
+    tr.row.dragging td { opacity: 0.48; background: #eef6ff; }
+    tr.row.drop-above td { border-top: 2px solid var(--blue); }
+    tr.row.drop-below td { border-bottom: 2px solid var(--blue); }
+    .tag-sect {
+      display: inline-block;
+      padding: 0 4px;
+      font-size: 10px;
+      font-weight: 600;
+      border: 1px solid #8cb6e0;
+      background: #edf5ff;
+      color: #0b5cad;
+      border-radius: 2px;
+      margin-left: 4px;
+      vertical-align: middle;
     }
     td {
       padding: 3px 6px;
@@ -200,15 +265,17 @@
 
     /* Khu tab dưới */
     #tabsWrap {
-      flex: 1 1 54%;
-      min-height: 225px;
+      flex: 1 1 120px;
+      min-height: 110px;
       display: flex;
       flex-direction: column;
+      overflow: hidden;
     }
     .tab-row {
       display: flex;
       gap: 0;
       padding-left: 2px;
+      flex-wrap: wrap;
     }
     .tab-row button {
       border-radius: 3px 3px 0 0;
@@ -285,9 +352,17 @@
       display: flex;
       align-items: center;
       gap: 5px;
+      flex-wrap: wrap;
     }
     #footer .sp { flex: 1; }
     #footer .ver { color: var(--muted); font-size: 11px; }
+    @media (max-width: 760px) {
+      .grid-3 { grid-template-columns: 1fr 1fr; }
+    }
+    @media (max-width: 520px) {
+      .grid-2, .grid-3 { grid-template-columns: 1fr; }
+      #statusBar { flex-wrap: wrap; white-space: normal; }
+    }
 
     /* Hộp thoại chuẩn Classic */
     dialog {
@@ -362,36 +437,38 @@
 <div id="app">
   <!-- Bảng danh sách tài khoản gọn như Manager chuẩn (nhấp đúp dòng để mở cửa sổ game) -->
   <div id="listWrap">
-    <table>
-      <colgroup>
-        <col style="width:26px" />
-        <col style="width:30px" />
-        <col style="width:195px" />
-        <col style="width:135px" />
+    <table id="accountsTable">
+      <colgroup id="accountsColGroup">
+        <col style="width:28px" />
+        <col style="width:44px" />
+        <col style="width:220px" />
+        <col style="width:130px" />
         <col style="width:115px" />
         <col style="width:62px" />
         <col style="width:82px" />
-        <col />
+        <col style="width:230px" />
         <col style="width:78px" />
         <col style="width:58px" />
       </colgroup>
       <thead>
         <tr>
-          <th title="Bật tham gia hàng chờ Auto">✓</th>
-          <th>#</th>
-          <th>Nhân vật / Tài khoản</th>
-          <th>Nhóm IP / VPN</th>
-          <th>Tình trạng</th>
-          <th style="text-align:right">KNB</th>
-          <th style="text-align:right">Bạc</th>
-          <th>Hoạt động hiện tại</th>
-          <th style="text-align:right">Đã dồn</th>
-          <th style="text-align:right">RAM</th>
+          <th title="Bật tham gia hàng chờ Auto">✓<span class="col-resizer" data-col-idx="0" title="Kéo ngang chỉnh độ rộng (nhấp đúp để mặc định)"></span></th>
+          <th>#<span class="col-resizer" data-col-idx="1" title="Kéo ngang chỉnh độ rộng (nhấp đúp để mặc định)"></span></th>
+          <th>Nhân vật / Tài khoản<span class="col-resizer" data-col-idx="2" title="Kéo ngang chỉnh độ rộng (nhấp đúp để mặc định)"></span></th>
+          <th>Nhóm IP / VPN<span class="col-resizer" data-col-idx="3" title="Kéo ngang chỉnh độ rộng (nhấp đúp để mặc định)"></span></th>
+          <th>Tình trạng<span class="col-resizer" data-col-idx="4" title="Kéo ngang chỉnh độ rộng (nhấp đúp để mặc định)"></span></th>
+          <th style="text-align:right">KNB<span class="col-resizer" data-col-idx="5" title="Kéo ngang chỉnh độ rộng (nhấp đúp để mặc định)"></span></th>
+          <th style="text-align:right">Bạc<span class="col-resizer" data-col-idx="6" title="Kéo ngang chỉnh độ rộng (nhấp đúp để mặc định)"></span></th>
+          <th>Hoạt động hiện tại<span class="col-resizer" data-col-idx="7" title="Kéo ngang chỉnh độ rộng (nhấp đúp để mặc định)"></span></th>
+          <th style="text-align:right">Đã dồn<span class="col-resizer" data-col-idx="8" title="Kéo ngang chỉnh độ rộng (nhấp đúp để mặc định)"></span></th>
+          <th style="text-align:right">RAM<span class="col-resizer" data-col-idx="9" title="Kéo ngang chỉnh độ rộng (nhấp đúp để mặc định)"></span></th>
         </tr>
       </thead>
       <tbody id="accountsTbody"></tbody>
     </table>
   </div>
+
+  <div id="splitBar" title="Kéo lên / xuống để chỉnh kích thước bảng trên &amp; bảng dưới"></div>
 
   <!-- Thanh công cụ 1 dòng -->
   <div id="toolbar">

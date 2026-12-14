@@ -820,10 +820,22 @@ namespace ClonePCLauncher
                 {
                     string uiProfile = Path.Combine(dataDir, "ui-profile");
                     Directory.CreateDirectory(uiProfile);
+                    string prefsFile = Path.Combine(uiProfile, "Default", "Preferences");
+                    string sizeFlag = string.Empty;
+                    if (!File.Exists(prefsFile))
+                    {
+                        Rectangle workArea = Screen.PrimaryScreen != null
+                            ? Screen.PrimaryScreen.WorkingArea
+                            : new Rectangle(0, 0, 1360, 860);
+                        int initW = Math.Min(1360, Math.Max(640, workArea.Width - 20));
+                        int initH = Math.Min(860, Math.Max(480, workArea.Height - 20));
+                        sizeFlag = string.Format(" --window-size={0},{1}", initW, initH);
+                    }
                     string args = string.Format(
-                        "--app={0} --user-data-dir=\"{1}\" --window-size=1360,860 --disable-extensions --disable-sync --disable-background-networking --disk-cache-size=10485760 --disable-features=Translate,OptimizationHints,MediaRouter",
+                        "--app={0} --user-data-dir=\"{1}\"{2} --disable-extensions --disable-sync --disable-background-networking --disk-cache-size=10485760 --disable-features=Translate,OptimizationHints,MediaRouter",
                         url,
-                        uiProfile
+                        uiProfile,
+                        sizeFlag
                     );
                     Process.Start(new ProcessStartInfo(browser, args) { UseShellExecute = false });
                     return;

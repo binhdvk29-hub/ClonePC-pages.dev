@@ -294,6 +294,9 @@ export function normalizeAccount(raw = {}, existing = null) {
     username: String(raw.username ?? existing?.username ?? '').trim(),
     password: String(raw.password ?? existing?.password ?? ''),
     charName: String(raw.charName ?? existing?.charName ?? '').trim(),
+    sectShort: String(raw.sectShort ?? existing?.sectShort ?? '').trim(),
+    sectName: String(raw.sectName ?? existing?.sectName ?? '').trim(),
+    mainSkill: String(raw.mainSkill ?? existing?.mainSkill ?? '').trim(),
     role,
     mainAccountId: String(raw.mainAccountId ?? existing?.mainAccountId ?? '').trim(),
     proxyGroupId: String(raw.proxyGroupId ?? existing?.proxyGroupId ?? 'direct').trim() || 'direct',
@@ -684,6 +687,21 @@ export class ConfigStore {
     }
     this.save();
     return acc;
+  }
+
+  updateAccountSect(accountId, { sectShort = '', sectName = '', mainSkill = '' } = {}) {
+    const acc = this.getAccount(accountId);
+    if (!acc) return false;
+    const nextShort = String(sectShort || '').trim();
+    const nextSect = String(sectName || '').trim();
+    const nextSkill = String(mainSkill || '').trim();
+    if (!nextShort && !nextSect && !nextSkill) return false;
+    let changed = false;
+    if (nextShort && acc.sectShort !== nextShort) { acc.sectShort = nextShort; changed = true; }
+    if (nextSect && acc.sectName !== nextSect) { acc.sectName = nextSect; changed = true; }
+    if (nextSkill && acc.mainSkill !== nextSkill) { acc.mainSkill = nextSkill; changed = true; }
+    if (changed) this.save();
+    return changed;
   }
 
   exportAccountsText() {

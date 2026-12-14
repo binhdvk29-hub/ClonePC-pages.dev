@@ -869,6 +869,16 @@ export class Coordinator extends EventEmitter {
           this._log(accountId, `🔧 [${accTel.username}] Đồng bộ lại HĐ ngày từ server: còn [${inc.reasons.join(', ')}] (gỡ Xong ngày ảo)!`, 'warn');
         }
       }
+      if (msg.data.sectShort) rt.sectShort = String(msg.data.sectShort).trim();
+      if (msg.data.sectName) rt.sectName = String(msg.data.sectName).trim();
+      if (msg.data.mainSkill) rt.mainSkill = String(msg.data.mainSkill).trim();
+      if (msg.data.sectShort || msg.data.sectName || msg.data.mainSkill) {
+        this.store.updateAccountSect(accountId, {
+          sectShort: msg.data.sectShort || '',
+          sectName: msg.data.sectName || '',
+          mainSkill: msg.data.mainSkill || ''
+        });
+      }
       if (accTel && typeof msg.data.inGameAutoTgd === 'boolean' && !accTel.autoConfig?.theGiaoDichPendingPush) {
         this.store.syncInGameAutoTgd(accountId, msg.data.inGameAutoTgd);
       }
@@ -2175,6 +2185,9 @@ export class Coordinator extends EventEmitter {
           phase: rt.phase,
           error: rt.error,
           charName: rt.charName || acc.charName,
+          sectShort: rt.sectShort || acc.sectShort || '',
+          sectName: rt.sectName || acc.sectName || '',
+          mainSkill: rt.mainSkill || acc.mainSkill || '',
           gold: rt.gold,
           knb: rt.knb,
           mapName: rt.mapName,

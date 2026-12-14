@@ -580,8 +580,13 @@
         : (truth.tbk.done ? 'Xong' : (A.tbkStatus && A.tbkStatus.maxMin > 0 ? (A.tbkStatus.usedMin + '/' + A.tbkStatus.maxMin + 'p') : 'Chờ')));
       var stSummary = !A.cfg.st ? '' : (truth.st.done ? 'Xong' : (truth.st.lb + ' LB'));
 
+      var sectMeta = (typeof detectSectAndMainSkill === 'function') ? detectSectAndMainSkill(I) : { sect: '', skill: '', short: '' };
+
       var payload = {
         serverTruthReady: !!(window.H5 && window.H5.st),
+        sectName: sectMeta.sect || '',
+        mainSkill: sectMeta.skill || '',
+        sectShort: sectMeta.short || '',
         daiHongBao: dhbStr,
         hongBao: truth.event.hbDone + '/3',
         bossHoangKim: bossHkDone + '/4 lượt',
@@ -9521,32 +9526,46 @@
 
   // Bảng tham chiếu theo TÊN CHIÊU 9x (chỉ đọc lựa chọn của người chơi, không bao giờ tự đổi skill trong game)
   var ORBIT_MELEE_SKILLS = [
-    { key: 'dat ma do giang', label: 'Đạt Ma Độ Giang' },
-    { key: 'hoanh tao thien quan', label: 'Hoành Tảo Thiên Quân' },
-    { key: 'van long kich', label: 'Vân Long Kích' },
-    { key: 'nhan kiem hop nhat', label: 'Nhân Kiếm Hợp Nhất' },
-    { key: 'truy tinh truc nguyet', label: 'Truy Tinh Trục Nguyệt' },
-    { key: 'truy phong quyet', label: 'Truy Phong Quyết' },
-    { key: 'pha thien tram', label: 'Phá Thiên Trảm' }
+    { key: 'dat ma do giang', label: 'Đạt Ma Độ Giang', sect: 'Thiếu Lâm' },
+    { key: 'hoanh tao thien quan', label: 'Hoành Tảo Thiên Quân', sect: 'Thiếu Lâm' },
+    { key: 'van long kich', label: 'Vân Long Kích', sect: 'Thiên Nhẫn' },
+    { key: 'nhan kiem hop nhat', label: 'Nhân Kiếm Hợp Nhất', sect: 'Võ Đang' },
+    { key: 'truy tinh truc nguyet', label: 'Truy Tinh Trục Nguyệt', sect: 'Thiên Vương' },
+    { key: 'truy phong quyet', label: 'Truy Phong Quyết', sect: 'Thiên Vương' },
+    { key: 'pha thien tram', label: 'Phá Thiên Trảm', sect: 'Thiên Vương' }
   ];
 
   var ORBIT_RANGED_SKILLS = [
-    { key: 'vo tuong tram', label: 'Vô Tướng Trảm' },
-    { key: 'thien ngoai luu tinh', label: 'Thiên Ngoại Lưu Tinh' },
-    { key: 'ngao tuyet tieu phong', label: 'Ngạo Tuyết Tiêu Phong' },
-    { key: 'loi dong cuu thien', label: 'Lôi Động Cửu Thiên' },
-    { key: 'tam nga te tuyet', label: 'Tam Nga Tề Tuyết' },
-    { key: 'phong suong toai anh', label: 'Phong Sương Toái Ảnh' },
-    { key: 'bao vu le hoa', label: 'Bạo Vũ Lê Hoa' },
-    { key: 'nhiep hon nguyet anh', label: 'Nhiếp Hồn Nguyệt Ảnh' },
-    { key: 'cuu cung phi tinh', label: 'Cửu Cung Phi Tinh' },
-    { key: 'phi long tai thien', label: 'Phi Long Tại Thiên' },
-    { key: 'thien ha vo cau', label: 'Thiên Hạ Vô Cẩu' },
-    { key: 'thien dia vo cuc', label: 'Thiên Địa Vô Cực' },
-    { key: 'bang tung vo anh', label: 'Băng Tung Vô Ảnh' },
-    { key: 'bang tam tien tu', label: 'Băng Tâm Tiên Tử' },
-    { key: 'am phong thuc cot', label: 'Âm Phong Thực Cốt' },
-    { key: 'huyen am tram', label: 'Huyền Âm Trảm' }
+    { key: 'vo tuong tram', label: 'Vô Tướng Trảm', sect: 'Thiếu Lâm' },
+    { key: 'thien ngoai luu tinh', label: 'Thiên Ngoại Lưu Tinh', sect: 'Thiên Nhẫn' },
+    { key: 'ngao tuyet tieu phong', label: 'Ngạo Tuyết Tiêu Phong', sect: 'Côn Lôn' },
+    { key: 'loi dong cuu thien', label: 'Lôi Động Cửu Thiên', sect: 'Côn Lôn' },
+    { key: 'tam nga te tuyet', label: 'Tam Nga Tề Tuyết', sect: 'Nga Mi' },
+    { key: 'phong suong toai anh', label: 'Phong Sương Toái Ảnh', sect: 'Nga Mi' },
+    { key: 'bao vu le hoa', label: 'Bạo Vũ Lê Hoa', sect: 'Đường Môn' },
+    { key: 'nhiep hon nguyet anh', label: 'Nhiếp Hồn Nguyệt Ảnh', sect: 'Đường Môn' },
+    { key: 'cuu cung phi tinh', label: 'Cửu Cung Phi Tinh', sect: 'Đường Môn' },
+    { key: 'phi long tai thien', label: 'Phi Long Tại Thiên', sect: 'Cái Bang' },
+    { key: 'thien ha vo cau', label: 'Thiên Hạ Vô Cẩu', sect: 'Cái Bang' },
+    { key: 'thien dia vo cuc', label: 'Thiên Địa Vô Cực', sect: 'Võ Đang' },
+    { key: 'bang tung vo anh', label: 'Băng Tung Vô Ảnh', sect: 'Thúy Yên' },
+    { key: 'bang tam tien tu', label: 'Băng Tâm Tiên Tử', sect: 'Thúy Yên' },
+    { key: 'am phong thuc cot', label: 'Âm Phong Thực Cốt', sect: 'Ngũ Độc' },
+    { key: 'huyen am tram', label: 'Huyền Âm Trảm', sect: 'Ngũ Độc' }
+  ];
+
+  var KNOWN_SECTS = [
+    { key: 'thieu lam', label: 'Thiếu Lâm' },
+    { key: 'thien vuong', label: 'Thiên Vương' },
+    { key: 'duong mon', label: 'Đường Môn' },
+    { key: 'ngu doc', label: 'Ngũ Độc' },
+    { key: 'nga mi', label: 'Nga Mi' },
+    { key: 'nga my', label: 'Nga Mi' },
+    { key: 'thuy yen', label: 'Thúy Yên' },
+    { key: 'cai bang', label: 'Cái Bang' },
+    { key: 'thien nhan', label: 'Thiên Nhẫn' },
+    { key: 'vo dang', label: 'Võ Đang' },
+    { key: 'con lon', label: 'Côn Lôn' }
   ];
 
   function parseCssRgb(fs) {
@@ -10154,44 +10173,124 @@
     return null;
   }
 
-  function autoDetectTowerCombatProfile() {
-    var now = Date.now();
-    if (A._autoTowerProfile && (now - (A._autoTowerProfile.at || 0)) < 20000 && A._autoTowerProfile.style) {
-      return A._autoTowerProfile;
+  function normalizeSectLabel(rawSect) {
+    var s = String(rawSect || '').replace(/\s+/g, ' ').trim();
+    if (!s) return '';
+    var na = noAccent(s);
+    for (var i = 0; i < KNOWN_SECTS.length; i++) {
+      if (na.indexOf(KNOWN_SECTS[i].key) >= 0) return KNOWN_SECTS[i].label;
     }
+    return s;
+  }
+
+  function toVnInitials(text) {
+    var s = String(text || '').replace(/\s+/g, ' ').trim();
+    if (!s) return '';
+    var parts = s.split(/[\s\-_]+/);
+    var out = '';
+    for (var i = 0; i < parts.length; i++) {
+      var w = parts[i].replace(/^[^a-zA-Z\u00C0-\u1EF9]+/, '');
+      if (!w) continue;
+      var ch = w.charAt(0);
+      if (ch === 'đ' || ch === 'Đ') {
+        out += 'Đ';
+      } else {
+        var ascii = noAccent(ch).replace(/[^a-z0-9]/gi, '').toUpperCase();
+        if (ascii) out += ascii.charAt(0);
+      }
+    }
+    return out;
+  }
+
+  function formatSectSkillAbbr(sectName, skillName) {
+    var sec = toVnInitials(normalizeSectLabel(sectName));
+    var sk = toVnInitials(skillName);
+    if (sec && sk) return sec + '-' + sk;
+    return sec || sk || '';
+  }
+
+  function detectSectAndMainSkill(I) {
+    var now = Date.now();
+    if (A._sectMeta && (now - (A._sectMeta.at || 0)) < 10000) {
+      return A._sectMeta;
+    }
+    var inf = I || A.info || {};
+    var h5c = (window.H5 && window.H5.st && window.H5.st.char) ? window.H5.st.char : null;
     var sectRaw = '';
     try {
-      if (A.st) sectRaw = String(A.st.phai || A.st.sect || A.st.monPhai || '');
-      if (!sectRaw && A.info) sectRaw = String(A.info.phai || A.info.sect || A.info.monPhai || '');
+      var srcs = [h5c, A.st, inf];
+      for (var si = 0; si < srcs.length && !sectRaw; si++) {
+        var sr = srcs[si];
+        if (sr && typeof sr === 'object') {
+          sectRaw = String(sr.phai || sr.sect || sr.monPhai || sr.tenPhai || sr.faction || '').trim();
+        }
+      }
+      if (!sectRaw) {
+        var tCharEl = document.getElementById('t-char');
+        if (tCharEl) {
+          var tcNA = noAccent(tCharEl.textContent || '');
+          for (var ki = 0; ki < KNOWN_SECTS.length; ki++) {
+            if (tcNA.indexOf(KNOWN_SECTS[ki].key) >= 0) { sectRaw = KNOWN_SECTS[ki].label; break; }
+          }
+        }
+      }
     } catch (eS) {}
-    var sectNA = noAccent(sectRaw);
+    sectRaw = normalizeSectLabel(sectRaw);
 
-    var found = null;
+    var foundSkill = null;
+    var foundStyle = '';
+    var foundSource = 'none';
+
+    // Tang 0: Chi dinh chieu thu cong cua nguoi dung (neu co)
+    var cfgSkill = String((A.cfg && A.cfg.thapMainSkill) || '').trim();
+    if (cfgSkill) {
+      var cfgNA = noAccent(cfgSkill);
+      var cm = matchSkillInList(cfgNA, ORBIT_MELEE_SKILLS);
+      var cr = cm ? null : matchSkillInList(cfgNA, ORBIT_RANGED_SKILLS);
+      foundSkill = cm ? cm.label : (cr ? cr.label : cfgSkill);
+      foundStyle = cm ? 'melee' : (cr ? 'ranged' : '');
+      foundSource = 'cfg';
+      if (!sectRaw && (cm || cr)) sectRaw = (cm || cr).sect;
+    }
 
     // Tang 1: Doc ten chieu tu API / trang thai nhan vat
     var tryApiSkills = function (src) {
-      if (!src || typeof src !== 'object' || found) return;
-      var fields = [src.mainSkill, src.activeSkill, src.skill, src.chieu, src.curSkill];
+      if (!src || typeof src !== 'object' || foundSkill) return;
+      var fields = [src.mainSkill, src.activeSkill, src.skill, src.chieu, src.curSkill, src.curSk, src.activeSk, src.sk0];
       if (Array.isArray(src.skills)) {
-        for (var si = 0; si < src.skills.length; si++) {
-          var sk = src.skills[si];
+        for (var i = 0; i < src.skills.length; i++) {
+          var sk = src.skills[i];
           fields.push(typeof sk === 'string' ? sk : (sk && (sk.name || sk.ten || sk.id || sk.label)));
         }
       }
       for (var fi = 0; fi < fields.length; fi++) {
-        var rawF = noAccent(String(fields[fi] || ''));
+        var rawStr = String(fields[fi] || '').trim();
+        var rawF = noAccent(rawStr);
         if (!rawF) continue;
         var mF = matchSkillInList(rawF, ORBIT_MELEE_SKILLS);
-        if (mF) { found = { style: 'melee', skill: mF.label, sect: sectRaw, source: 'auto_api' }; return; }
+        if (mF) {
+          foundSkill = mF.label;
+          foundStyle = 'melee';
+          foundSource = 'auto_api';
+          if (!sectRaw) sectRaw = mF.sect;
+          return;
+        }
         var rF = matchSkillInList(rawF, ORBIT_RANGED_SKILLS);
-        if (rF) { found = { style: 'ranged', skill: rF.label, sect: sectRaw, source: 'auto_api' }; return; }
+        if (rF) {
+          foundSkill = rF.label;
+          foundStyle = 'ranged';
+          foundSource = 'auto_api';
+          if (!sectRaw) sectRaw = rF.sect;
+          return;
+        }
       }
     };
+    tryApiSkills(h5c);
     tryApiSkills(A.st);
-    tryApiSkills(A.info);
+    tryApiSkills(inf);
 
     // Tang 2: Quet thanh chieu thuc tren HUD DOM (uu tien o chieu dang bat/chon)
-    if (!found) {
+    if (!foundSkill) {
       try {
         var nodes = document.querySelectorAll('button, [role="button"], .skill, .sk, [data-skill], [title], [aria-label]');
         var cap = Math.min(nodes.length, 260);
@@ -10216,31 +10315,58 @@
           if (txt.length <= 36) score += 25;
           if (score > bestScore) {
             bestScore = score;
-            bestHit = { style: mD ? 'melee' : 'ranged', skill: hit.label, sect: sectRaw, source: 'auto_hud' };
+            bestHit = { style: mD ? 'melee' : 'ranged', skill: hit.label, sect: hit.sect };
           }
         }
-        if (bestHit) found = bestHit;
+        if (bestHit) {
+          foundSkill = bestHit.skill;
+          foundStyle = bestHit.style;
+          foundSource = 'auto_hud';
+          if (!sectRaw) sectRaw = bestHit.sect;
+        }
       } catch (eHud) {}
     }
+
+    var meta = {
+      sect: sectRaw || '',
+      skill: foundSkill || '',
+      style: foundStyle || '',
+      source: foundSource,
+      short: formatSectSkillAbbr(sectRaw, foundSkill),
+      at: now
+    };
+    A._sectMeta = meta;
+    return meta;
+  }
+
+  function autoDetectTowerCombatProfile() {
+    var now = Date.now();
+    if (A._autoTowerProfile && (now - (A._autoTowerProfile.at || 0)) < 20000 && A._autoTowerProfile.style) {
+      return A._autoTowerProfile;
+    }
+    var det = detectSectAndMainSkill(A.info);
+    var sectRaw = det.sect;
+    var sectNA = noAccent(sectRaw);
+    var found = det.style ? { style: det.style, skill: det.skill, sect: sectRaw, source: det.source } : null;
 
     // Tang 3: Suy luan theo Mon phai (neu game an ten chieu tren HUD)
     if (!found && sectNA) {
       if (sectNA.indexOf('thien vuong') >= 0) {
-        found = { style: 'melee', skill: '', sect: 'Thiên Vương Bang', source: 'auto_sect' };
+        found = { style: 'melee', skill: det.skill || '', sect: 'Thiên Vương', source: 'auto_sect' };
       } else if (sectNA.indexOf('con lon') >= 0 || sectNA.indexOf('nga mi') >= 0 || sectNA.indexOf('nga my') >= 0 ||
                  sectNA.indexOf('duong mon') >= 0 || sectNA.indexOf('cai bang') >= 0 ||
                  sectNA.indexOf('thuy yen') >= 0 || sectNA.indexOf('ngu doc') >= 0) {
-        found = { style: 'ranged', skill: '', sect: sectRaw, source: 'auto_sect' };
+        found = { style: 'ranged', skill: det.skill || '', sect: sectRaw, source: 'auto_sect' };
       } else if (sectNA.indexOf('vo dang') >= 0) {
-        found = { style: (sectNA.indexOf('kiem') >= 0 ? 'melee' : 'ranged'), skill: '', sect: sectRaw, source: 'auto_sect' };
+        found = { style: (sectNA.indexOf('kiem') >= 0 ? 'melee' : 'ranged'), skill: det.skill || '', sect: sectRaw, source: 'auto_sect' };
       } else if (sectNA.indexOf('thien nhan') >= 0) {
-        found = { style: (sectNA.indexOf('kich') >= 0 || sectNA.indexOf('chien') >= 0 ? 'melee' : 'ranged'), skill: '', sect: sectRaw, source: 'auto_sect' };
+        found = { style: (sectNA.indexOf('kich') >= 0 || sectNA.indexOf('chien') >= 0 ? 'melee' : 'ranged'), skill: det.skill || '', sect: sectRaw, source: 'auto_sect' };
       } else if (sectNA.indexOf('thieu lam') >= 0) {
-        found = { style: (sectNA.indexOf('dao') >= 0 ? 'ranged' : 'melee'), skill: '', sect: sectRaw, source: 'auto_sect' };
+        found = { style: (sectNA.indexOf('dao') >= 0 ? 'ranged' : 'melee'), skill: det.skill || '', sect: sectRaw, source: 'auto_sect' };
       }
     }
 
-    var res = found || { style: '', skill: '', sect: sectRaw, source: 'none' };
+    var res = found || { style: '', skill: det.skill || '', sect: sectRaw, source: 'none' };
     res.at = now;
     A._autoTowerProfile = res;
     return res;
@@ -11339,6 +11465,10 @@
     onSweep7Min: onSweep7Min,
     tick: tick,
     syncKnbNow: syncKnbNow,
+    detectSectMeta: function (inf) {
+      A._sectMeta = null;
+      return detectSectAndMainSkill(inf);
+    },
     orbitTick: orbitTick,
     orbitState: function () {
       return {

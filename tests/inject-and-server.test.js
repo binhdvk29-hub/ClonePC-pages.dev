@@ -1546,3 +1546,70 @@ test('PC optimizations: smartScale8to16, daily stats, LBST Boss HK, miss reasons
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('Sect-skill abbreviation (TN-VLK), Coordinator persistence, and resizable UI hooks', () => {
+  const autoJs = buildAutoPilotInjectScript({ tabIndex: 0, autoConfig: defaultAutoConfig('CLONE') });
+  assert.ok(autoJs.includes('formatSectSkillAbbr'));
+  assert.ok(autoJs.includes('detectSectAndMainSkill'));
+
+  const evalSandbox = {
+    window: { H5: { st: { char: { phai: 'Thiên Nhẫn', mainSkill: 'Vân Long Kích' } } }, addEventListener() {}, removeEventListener() {}, document: null },
+    document: { getElementById: () => null, querySelectorAll: () => [], addEventListener() {}, removeEventListener() {}, documentElement: null, head: null, body: null },
+    localStorage: { getItem: () => null, setItem() {}, removeItem() {}, key: () => null, length: 0 },
+    Date,
+    Math,
+    JSON,
+    console,
+    setTimeout: () => 0,
+    clearTimeout() {},
+    setInterval: () => 0,
+    clearInterval() {}
+  };
+  evalSandbox.window.document = evalSandbox.document;
+  evalSandbox.window.window = evalSandbox.window;
+  const ctx = vm.createContext(evalSandbox);
+  vm.runInContext(autoJs, ctx);
+  const res1 = vm.runInContext("window.__vlmAuto.detectSectMeta({})", ctx);
+  assert.equal(res1.short, 'TN-VLK');
+
+  const res2 = vm.runInContext(
+    "window.H5.st.char = { phai: 'Đường Môn', activeSkill: 'Bạo Vũ Lê Hoa' }; window.__vlmAuto.detectSectMeta({})",
+    ctx
+  );
+  assert.equal(res2.short, 'ĐM-BVLH');
+
+  const res3 = vm.runInContext(
+    "window.H5.st.char = { skill: 'Phi Long Tại Thiên' }; window.__vlmAuto.detectSectMeta({})",
+    ctx
+  );
+  assert.equal(res3.short, 'CB-PLTT');
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vlm-sect-test-'));
+  try {
+    const store = new ConfigStore(tmpDir);
+    store.load();
+    const acc = store.upsertAccount({ username: 'tn_acc', password: '123', role: 'CLONE' });
+    const coord = new Coordinator(store);
+    coord._handlePageBridge(acc.id, JSON.stringify({
+      type: 'telemetry',
+      data: { sectShort: 'TN-VLK', sectName: 'Thiên Nhẫn', mainSkill: 'Vân Long Kích' }
+    }));
+    assert.equal(store.getAccount(acc.id).sectShort, 'TN-VLK');
+    const snap = coord.getDashboardSnapshot();
+    const snapAcc = snap.accounts.find((x) => x.id === acc.id);
+    assert.equal(snapAcc.sectShort, 'TN-VLK');
+    assert.equal(snapAcc.runtime.sectShort, 'TN-VLK');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+
+  const html = fs.readFileSync(new URL('../src/ui/index.html', import.meta.url), 'utf8');
+  const appJs = fs.readFileSync(new URL('../src/ui/app.js', import.meta.url), 'utf8');
+  assert.ok(html.includes('class="col-resizer"'));
+  assert.ok(html.includes('id="splitBar"'));
+  assert.ok(html.includes('.tag-sect'));
+  assert.ok(appJs.includes('vlm_col_widths_v1'));
+  assert.ok(appJs.includes('vlm_split_top_ratio_v1'));
+  assert.ok(appJs.includes('initRowPointerReorder'));
+  assert.doesNotThrow(() => new vm.Script(appJs), 'src/ui/app.js should parse cleanly');
+});
