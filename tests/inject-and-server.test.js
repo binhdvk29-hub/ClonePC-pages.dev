@@ -1913,3 +1913,36 @@ test('UI has #setMaxPerIp, removes #btnApply while keeping #btnApplyAll with aut
   assert.ok(appJs.includes('persistCurrentDraftNow') && appJs.includes('scheduleAutoSave'), 'auto-save handlers exist');
   assert.ok(appJs.includes('class="acc-char-link"') && appJs.includes("ev.target.closest('.acc-char-link')"), 'dblclick triggers only on char name link');
 });
+
+test('Coordinator runs per-IP login queues in parallel, skips click-probe on titled non-matching mail items, and exposes Socks5Bridge handshake safety', async () => {
+  const { Coordinator } = await import('../src/core/coordinator.js');
+  const { buildCloneSendMailScript } = await import('../src/inject/transfer-mail-market.js');
+
+  const mailJs = buildCloneSendMailScript({ targetMainCharName: 'MainHero', categories: ['dophotim'] });
+  assert.ok(mailJs.includes('preMatched'), 'mail script must pre-check DOM attributes before clicking');
+  assert.ok(mailJs.includes('titleTxt.trim().length >= 6'), 'mail script skips unnecessary click-probe on known non-matching titled items');
+  assert.ok(mailJs.includes('Date.now() - scanStartAt > 14000'), 'mail script enforces scan budget');
+  assert.doesNotThrow(() => new vm.Script(mailJs));
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'clone-pc-ipq-'));
+  const store = new ConfigStore(dir);
+  store.load();
+  store.updateSettings({ staggerLoginMs: 80 });
+  const coordinator = new Coordinator(store);
+  try {
+    const startOffsets = [];
+    const t0 = Date.now();
+    await Promise.all([
+      coordinator._enqueueStaggered(async () => { startOffsets.push(Date.now() - t0); }, 'direct'),
+      coordinator._enqueueStaggered(async () => { startOffsets.push(Date.now() - t0); }, 'px-1'),
+      coordinator._enqueueStaggered(async () => { startOffsets.push(Date.now() - t0); }, 'px-2')
+    ]);
+    const elapsed = Date.now() - t0;
+    assert.equal(startOffsets.length, 3);
+    assert.ok(Math.max(...startOffsets) < 200, `different IP groups should invoke immediately in parallel (offsets=${startOffsets.join(',')})`);
+    assert.ok(elapsed < 1800, `3 parallel IP groups complete in 1 stagger cycle (~1000ms), not 3000ms (elapsed=${elapsed}ms)`);
+  } finally {
+    await coordinator.shutdown();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

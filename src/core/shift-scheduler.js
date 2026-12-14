@@ -552,6 +552,7 @@ export function selectNextAccountsForDynamicQueue({
   vnDate = '',
   pendingMainMailSweep = false,
   towerSlowCooldownUntil = new Map(),
+  ipCooldownUntil = new Map(),
   ignoreGroupCap = false,
   nowMs = Date.now()
 }) {
@@ -577,6 +578,7 @@ export function selectNextAccountsForDynamicQueue({
   const vnClock = getVnClock(nowMs);
   const eligibleIdle = accounts.filter((a) => {
     if (!a.enabled || activeIds.has(a.id) || manualPausedIds.has(a.id)) return false;
+    if ((ipCooldownUntil.get(a.id) || 0) > nowMs) return false;
     const defUntil = Number(a.dailyProgress?.tgdDeferredUntilMs || 0);
     if (!a.keepRunningAfterDaily && defUntil > nowMs) return false;
     return true;

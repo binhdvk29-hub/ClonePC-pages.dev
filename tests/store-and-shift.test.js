@@ -996,3 +996,35 @@ test('manualPausedIds blocks auto-login across dynamic queue, boss HK wave & que
   });
   assert.deepEqual(preview.dailyQueue.map((x) => x.id), ['a2']);
 });
+
+test('ipCooldownUntil pauses ip_du accounts cleanly and re-enables them after cooldown expires', () => {
+  const accounts = [
+    { id: 'a1', username: 'c1', role: 'CLONE', enabled: true, proxyGroupId: 'direct', autoConfig: { dt: true } },
+    { id: 'a2', username: 'c2', role: 'CLONE', enabled: true, proxyGroupId: 'direct', autoConfig: { dt: true } }
+  ];
+  const now = 1_765_500_000_000;
+  const cooldown = new Map([['a1', now + 60_000]]);
+  const blocked = selectNextAccountsForDynamicQueue({
+    accounts,
+    runningIds: new Set(),
+    pausedIds: new Set(),
+    proxyGroups: [],
+    settings: { maxAccountsPerIp: 8 },
+    vnDate: '2026-12-14',
+    ipCooldownUntil: cooldown,
+    nowMs: now
+  });
+  assert.deepEqual(blocked.toStart.map((x) => x.account.id), ['a2']);
+
+  const resumed = selectNextAccountsForDynamicQueue({
+    accounts,
+    runningIds: new Set(),
+    pausedIds: new Set(),
+    proxyGroups: [],
+    settings: { maxAccountsPerIp: 8 },
+    vnDate: '2026-12-14',
+    ipCooldownUntil: cooldown,
+    nowMs: now + 61_000
+  });
+  assert.deepEqual(resumed.toStart.map((x) => x.account.id), ['a1', 'a2']);
+});

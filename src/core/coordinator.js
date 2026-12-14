@@ -83,7 +83,10 @@ export class Coordinator extends EventEmitter {
     this._tickTimer = null;
     this._snapshotTimer = null;
     this._memTimer = null;
-    this._loginQueue = Promise.resolve();
+    this._loginQueuesByGroup = new Map();
+    this._ipCooldownUntil = new Map();
+    this._sharedDirectCapHint = null;
+    this._lastKickAlertAt = new Map();
     this._launchGen = 0;
     this._visibleProcs = new Set();
     this._tabCounter = 0;
@@ -167,6 +170,20 @@ export class Coordinator extends EventEmitter {
 
   _getMergedPersistedProxyGroups() {
     return this.store.listProxyGroups().map((g) => {
+      if (g.id === 'direct') {
+        if (this._sharedDirectCapHint && Date.now() < this._sharedDirectCapHint.expiresAt) {
+          const hintCap = Math.max(1, Math.min(g.maxOnline || 8, this._sharedDirectCapHint.cap));
+          if (hintCap < (g.maxOnline || 8)) {
+            return {
+              ...g,
+              maxOnline: hintCap,
+              ipLimited: true,
+              lastError: `IP dùng chung thiết bị khác (tạm chia sẻ ${hintCap}/8)`
+            };
+          }
+        }
+        return g;
+      }
       if (g.type === 'proxy') return this.socksBridge.getEffectiveProxyGroup(g);
       if (g.type !== 'wireguard') return g;
       const info = this.autoWarp.getCustomTunnelInfo(g.id);
@@ -330,16 +347,24 @@ export class Coordinator extends EventEmitter {
     return out;
   }
 
-  _enqueueStaggered(fn) {
+  _enqueueStaggered(fn, groupKey = 'direct') {
+    const key = String(groupKey || 'direct');
     const delayMs = this.store.getSettings().staggerLoginMs || 4500;
-    const next = this._loginQueue.then(async () => {
+    const prev = this._loginQueuesByGroup.get(key) || Promise.resolve();
+    const next = prev.then(async () => {
       try {
         return await fn();
       } finally {
         await new Promise((r) => setTimeout(r, delayMs));
       }
     });
-    this._loginQueue = next.catch(() => {});
+    const tail = next.catch(() => {});
+    this._loginQueuesByGroup.set(key, tail);
+    tail.then(() => {
+      if (this._loginQueuesByGroup.get(key) === tail) {
+        this._loginQueuesByGroup.delete(key);
+      }
+    });
     return next;
   }
 
@@ -385,7 +410,11 @@ export class Coordinator extends EventEmitter {
     const rt = this._getRuntime(accountId);
     rt.manualPaused = false;
     this.manualPausedIds.delete(accountId);
+    this._ipCooldownUntil.delete(accountId);
     rt.evalFailStreak = 0;
+    rt.ipFullStreak = 0;
+    rt.kickRecoverStreak = 0;
+    rt._polling = false;
     rt.retryingSince = null;
     rt.lastTelemetryAt = 0;
     if (['STARTING', 'LOGGING_IN', 'RUNNING', 'TRANSFERRING'].includes(rt.status)) {
@@ -577,10 +606,10 @@ export class Coordinator extends EventEmitter {
     };
 
     if (bypassStagger) return launchFn();
-    return this._enqueueStaggered(launchFn);
+    return this._enqueueStaggered(launchFn, acc.proxyGroupId || 'direct');
   }
 
-  async stopAccount(accountId, { gracefulLogout = false, allowUyThac = true, manualPause = false } = {}) {
+  async stopAccount(accountId, { gracefulLogout = false, allowUyThac = true, manualPause = false, preserveVisiblePaused = false } = {}) {
     const rt = this._getRuntime(accountId);
     const acc = this.store.getAccount(accountId);
     if (manualPause) {
@@ -592,15 +621,15 @@ export class Coordinator extends EventEmitter {
     let uyThacStarted = false;
     if (rt.page) {
       try {
-        await rt.page.evaluate("window.__pcQueryGame ? window.__pcQueryGame('luu', null, 3500) : null").catch(() => null);
-        const snap = await rt.page.evaluate('window.__pcSnapshotStorage ? window.__pcSnapshotStorage() : null');
+        await rt.page.evaluate("window.__pcQueryGame ? window.__pcQueryGame('luu', null, 3500) : null", true, 8000).catch(() => null);
+        const snap = await rt.page.evaluate('window.__pcSnapshotStorage ? window.__pcSnapshotStorage() : null', true, 8000);
         if (snap) this.store.saveSessionSnapshot(accountId, snap);
       } catch {}
 
       if (gracefulLogout) {
         try {
           const enableUyThac = Boolean(allowUyThac && acc?.autoConfig?.uyThacWhenOut === true);
-          const outRes = await rt.page.evaluate(buildCleanLogoutScript({ enableUyThac }));
+          const outRes = await rt.page.evaluate(buildCleanLogoutScript({ enableUyThac }), true, 25000);
           if (outRes?.uyThac) {
             uyThacStarted = true;
             this.store.markAccountUyThac(accountId, Date.now());
@@ -612,29 +641,34 @@ export class Coordinator extends EventEmitter {
     if (rt.closePage) {
       try { await rt.closePage(); } catch {}
     }
-    if (rt.visibleHandle) {
+    if (rt.visibleHandle && !preserveVisiblePaused) {
       try { rt.visibleHandle.close(); } catch {}
       rt.visibleHandle = null;
     }
 
     rt.page = null;
     rt.closePage = null;
-    rt.status = 'STOPPED';
-    rt.phase = 'OFFLINE';
-    rt.effectiveProxyGroupId = '';
+    rt.status = preserveVisiblePaused ? 'PAUSED_VISIBLE' : 'STOPPED';
+    rt.phase = preserveVisiblePaused ? 'VISIBLE_INSPECT' : 'OFFLINE';
+    if (!preserveVisiblePaused) rt.effectiveProxyGroupId = '';
     rt.autoInstalled = false;
     rt.heapMb = 0;
     rt.retryingSince = null;
     rt.loadingSince = null;
     rt.evalFailStreak = 0;
-    this._log(
-      accountId,
-      manualPause
-        ? `⏸ [${acc?.username || accountId}] Đã dừng thủ công → giữ ngoại tuyến, không tự đăng nhập lại cho tới khi bấm Chạy / Chạy tất cả`
-        : gracefulLogout
-          ? (uyThacStarted ? '🌙 Đã bật Ủy Thác (Treo máy offline) & tắt tab nhường slot' : 'Đã đăng xuất sạch & tắt tab (đổi ca)')
-          : 'Đã dừng tài khoản'
-    );
+    rt.ipFullStreak = 0;
+    rt.kickRecoverStreak = 0;
+    rt._polling = false;
+    if (!preserveVisiblePaused) {
+      this._log(
+        accountId,
+        manualPause
+          ? `⏸ [${acc?.username || accountId}] Đã dừng thủ công → giữ ngoại tuyến, không tự đăng nhập lại cho tới khi bấm Chạy / Chạy tất cả`
+          : gracefulLogout
+            ? (uyThacStarted ? '🌙 Đã bật Ủy Thác (Treo máy offline) & tắt tab nhường slot' : 'Đã đăng xuất sạch & tắt tab (đổi ca)')
+            : 'Đã dừng tài khoản'
+      );
+    }
     this._emitState();
   }
 
@@ -648,7 +682,8 @@ export class Coordinator extends EventEmitter {
     let cookies = [];
     let sessionStorageSnapshot = null;
 
-    // Immediately pause polling/watchdog before tearing down the headless CDP page
+    // Bump launchGen & immediately pause polling/watchdog before tearing down headless CDP page
+    rt.launchGen = (rt.launchGen || 0) + 1;
     rt.status = 'PAUSED_VISIBLE';
     rt.phase = 'VISIBLE_INSPECT';
     rt.error = '';
@@ -661,10 +696,12 @@ export class Coordinator extends EventEmitter {
       } catch {}
       try {
         sessionStorageSnapshot = await rt.page.evaluate(
-          '(function(){var o={};try{for(var i=0;i<sessionStorage.length;i++){var k=sessionStorage.key(i);if(k)o[k]=sessionStorage.getItem(k);}}catch(e){}return o;})()'
+          '(function(){var o={};try{for(var i=0;i<sessionStorage.length;i++){var k=sessionStorage.key(i);if(k)o[k]=sessionStorage.getItem(k);}}catch(e){}return o;})()',
+          true,
+          8000
         ).catch(() => null);
       } catch {}
-      await this.stopAccount(accountId, { gracefulLogout: false });
+      await this.stopAccount(accountId, { gracefulLogout: false, preserveVisiblePaused: true });
     }
     rt.status = 'PAUSED_VISIBLE';
     rt.phase = 'VISIBLE_INSPECT';
@@ -1137,6 +1174,8 @@ export class Coordinator extends EventEmitter {
     const acc = this.store.getAccount(accountId);
     const rt = this._getRuntime(accountId);
     if (!acc || !rt.page || !['LOGGING_IN', 'RUNNING'].includes(rt.status)) return;
+    if (rt._polling) return;
+    rt._polling = true;
 
     try {
       const probe = await rt.page.evaluate(buildLoginAndProbeScript({
@@ -1144,8 +1183,9 @@ export class Coordinator extends EventEmitter {
         password: acc.password,
         charName: acc.charName,
         preferredServer: acc.autoConfig?.preferredServer || ''
-      }));
+      }), true, 10000);
       if (!probe || typeof probe !== 'object') return;
+      if (rt.status === 'PAUSED_VISIBLE' || rt.status === 'STOPPED') return;
 
       rt.lastSeenAt = Date.now();
       rt.evalFailStreak = 0;
@@ -1153,8 +1193,26 @@ export class Coordinator extends EventEmitter {
       if (probe.phase !== 'IN_GAME' && probe.action) {
         rt.actionStatus = probe.action;
       }
+      if (probe.phase !== 'IP_FULL') {
+        rt.ipFullStreak = 0;
+      }
+      if (probe.phase === 'KICK_RECOVERING') {
+        rt.kickRecoverStreak = (rt.kickRecoverStreak || 0) + 1;
+        if (rt.kickRecoverStreak >= 6) {
+          rt.actionStatus = 'Tranh phiên (#ssHere · thiết bị/cửa sổ khác đang mở acc này)';
+          const lastKa = this._lastKickAlertAt.get(accountId) || 0;
+          if (Date.now() - lastKa >= 60_000) {
+            this._lastKickAlertAt.set(accountId, Date.now());
+            this._log(accountId, `⚠️ [${acc.username}] Liên tục bị tranh phiên (#ssHere > 15s) — kiểm tra app điện thoại hoặc tab khác đang đăng nhập acc này!`, 'warn');
+          }
+        }
+      } else {
+        rt.kickRecoverStreak = 0;
+      }
       if (probe.loginError) {
         rt.error = probe.loginError;
+      } else if (probe.phase !== 'IP_FULL' && rt.error) {
+        rt.error = '';
       }
       if (probe.charName) {
         this._onCharNameDetected(accountId, probe.charName);
@@ -1171,7 +1229,7 @@ export class Coordinator extends EventEmitter {
         if (!probe.loginError) rt.error = '';
 
         if (acc.role === 'MAIN' && !acc.charName && !rt.charName) {
-          const scanRes = await rt.page.evaluate(buildScanCharNameScript()).catch(() => null);
+          const scanRes = await rt.page.evaluate(buildScanCharNameScript(), true, 12000).catch(() => null);
           if (scanRes?.charName) {
             this._onCharNameDetected(accountId, scanRes.charName);
           }
@@ -1186,16 +1244,16 @@ export class Coordinator extends EventEmitter {
             touchMs: 0,
             immediate: true
           });
-          await rt.page.evaluate(autoScript, false);
+          await rt.page.evaluate(autoScript, false, 15000);
           rt.autoInstalled = true;
           rt.lastAutoPushAt = Date.now();
           this._log(accountId, `Đã nạp lõi AutoPilot (${SCRIPT_VER})`);
         } else if (Date.now() - rt.lastAutoPushAt > 45000) {
-          await rt.page.evaluate(buildPushAutoConfigScript({ autoConfig: acc.autoConfig, immediate: false }), false);
+          await rt.page.evaluate(buildPushAutoConfigScript({ autoConfig: acc.autoConfig, immediate: false }), false, 10000).catch(() => {});
           rt.lastAutoPushAt = Date.now();
         }
 
-        // Check periodic Clone -> Main (or Main forwarding) resource funnel (only after tab has settled >= 30s)
+        // Non-blocking Clone -> Main mail transfer so one long mail scan never stalls watchdog polling for all other tabs
         const canSendPeriodic = acc.role === 'CLONE' || (acc.role === 'MAIN' && Boolean(this._resolveTargetMainCharName(acc)));
         if (
           canSendPeriodic &&
@@ -1207,7 +1265,7 @@ export class Coordinator extends EventEmitter {
           const intervalMs = Math.max(10, Number(acc.transferConfig.intervalMinutes) || 60) * 60_000;
           const due = !rt.lastTransferAt || (Date.now() - rt.lastTransferAt >= intervalMs);
           if (due) {
-            await this.runTransferForAccount(accountId);
+            this.runTransferForAccount(accountId).catch(() => {});
           }
         }
       } else {
@@ -1218,13 +1276,13 @@ export class Coordinator extends EventEmitter {
         if (probe.phase === 'IP_FULL') {
           const curGroupId = rt.effectiveProxyGroupId || acc.proxyGroupId || 'direct';
           const isManagedTunnel = curGroupId.startsWith('auto-warp-') || Boolean(this.autoWarp.getCustomTunnelInfo(curGroupId));
+          const confirmedInGameCount = this.getRunningAccountsList().filter((a) => {
+            if (a.id === accountId) return false;
+            const oRt = this.workers.get(a.id);
+            const oGroup = oRt?.effectiveProxyGroupId || a.proxyGroupId || 'direct';
+            return oGroup === curGroupId && oRt && ['RUNNING', 'TRANSFERRING'].includes(oRt.status);
+          }).length;
           if (isManagedTunnel) {
-            const confirmedInGameCount = this.getRunningAccountsList().filter((a) => {
-              if (a.id === accountId) return false;
-              const oRt = this.workers.get(a.id);
-              const oGroup = oRt?.effectiveProxyGroupId || a.proxyGroupId || 'direct';
-              return oGroup === curGroupId && oRt && ['RUNNING', 'TRANSFERRING'].includes(oRt.status);
-            }).length;
             this.autoWarp.reportIpFull(curGroupId, confirmedInGameCount);
             await this.stopAccount(accountId, { gracefulLogout: false }).catch(() => {});
             this._log(accountId, `🔄 [${acc.username}] Thoát khỏi ${curGroupId} bị đầy IP (ip_du) → chuyển sang IP Gốc / luân phiên an toàn`, 'warn');
@@ -1233,7 +1291,31 @@ export class Coordinator extends EventEmitter {
             }
             return;
           }
-          rt.error = probe.loginError || 'IP đã đủ 8 tài khoản đang chơi (ip_du)';
+          rt.ipFullStreak = (rt.ipFullStreak || 0) + 1;
+          rt.error = probe.loginError || `IP đã đủ 8 tài khoản đang chơi (ip_du · PC đang ${confirmedInGameCount})`;
+          if (rt.ipFullStreak >= 2 && this.schedulerRunning && !rt.finishingOut) {
+            const topoIp = this._getEffectiveTopology();
+            const curGroupObj = topoIp.proxyGroups.find((g) => g.id === curGroupId);
+            const maxCap = Math.max(1, Math.min(8, Number(curGroupObj?.maxOnline) || 8));
+            const sharedMsg = confirmedInGameCount < maxCap
+              ? `⚠️ [${acc.username}] Nhóm "${curGroupObj?.name || curGroupId}" mới có ${confirmedInGameCount}/${maxCap} acc trên PC nhưng server báo IP đủ 8 (ip_du) — có thiết bị/app khác dùng chung IP hoặc phiên cũ chưa thoát. Tạm nghỉ 90s giải phóng RAM!`
+              : `⚠️ [${acc.username}] Nhóm "${curGroupObj?.name || curGroupId}" đã đủ ${confirmedInGameCount}/${maxCap} acc online (ip_du) → tạm chờ 90s!`;
+            if (curGroupId === 'direct' && confirmedInGameCount > 0 && confirmedInGameCount < maxCap) {
+              this._sharedDirectCapHint = {
+                cap: Math.max(1, confirmedInGameCount),
+                expiresAt: Date.now() + 10 * 60_000
+              };
+            }
+            this._ipCooldownUntil.set(accountId, Date.now() + 90_000);
+            const waitErr = `Tạm chờ 90s do IP đủ 8 phiên (PC: ${confirmedInGameCount}/${maxCap})`;
+            this._log(accountId, sharedMsg, 'warn');
+            await this.stopAccount(accountId, { gracefulLogout: false }).catch(() => {});
+            rt.status = 'ERROR';
+            rt.error = waitErr;
+            this._emitState();
+            this._runSchedulerStep().catch(() => {});
+            return;
+          }
         } else if (probe.phase === 'LOADING') {
           rt.retryingSince = null;
           if (!rt.loadingSince) rt.loadingSince = Date.now();
@@ -1266,16 +1348,17 @@ export class Coordinator extends EventEmitter {
         }
       }
 
-      // Periodic memory metrics, GC & per-tab RAM guard
-      const metrics = await rt.page.send('Performance.getMetrics').catch(() => null);
+      // Periodic memory metrics, GC & per-tab RAM guard (staggered per tab to avoid simultaneous GC freeze)
+      const metrics = await rt.page.send('Performance.getMetrics', {}, 8000).catch(() => null);
       if (metrics?.metrics) {
         const heap = metrics.metrics.find((m) => m.name === 'JSHeapUsedSize');
         if (heap) rt.heapMb = Math.round((heap.value / (1024 * 1024)) * 10) / 10;
       }
 
       const settings = this.store.getSettings();
-      if (Date.now() - (rt.lastGcAt || 0) >= 300_000) {
-        await this.reclaimTabMemory(accountId, { level: 'moderate' });
+      const gcIntervalMs = 300_000 + ((Number(rt.tabIndex) || 0) % 8) * 15_000;
+      if (Date.now() - (rt.lastGcAt || 0) >= gcIntervalMs) {
+        await this.reclaimTabMemory(accountId, { level: 'moderate' }).catch(() => {});
       }
 
       const multiSessLocked = Boolean(
@@ -1356,10 +1439,13 @@ export class Coordinator extends EventEmitter {
       }
     } catch (err) {
       if (rt.status !== 'PAUSED_VISIBLE' && rt.status !== 'STOPPED') {
-        rt.error = err.message;
         rt.evalFailStreak = (rt.evalFailStreak || 0) + 1;
         const msgStr = String(err.message || '');
-        const isCdpBroken = /CDP not connected|Target closed|Session closed|WebSocket/i.test(msgStr);
+        const isCdpBroken = /CDP not connected|Target closed|Session closed|WebSocket|connection closed/i.test(msgStr);
+        // Only surface CDP timeout to UI after 2 consecutive strikes so single-tick GC jitter doesn't paint RUNNING tabs red
+        if (isCdpBroken || rt.evalFailStreak >= 2) {
+          rt.error = msgStr;
+        }
         if ((isCdpBroken || rt.evalFailStreak >= 3) && !rt.cdpRecovering && !rt.manualPaused &&
             Date.now() - (rt.lastCdpRecoverAt || 0) >= 20_000) {
           rt.cdpRecovering = true;
@@ -1385,6 +1471,8 @@ export class Coordinator extends EventEmitter {
           this._log(accountId, `🔄 [${acc?.username || accountId}] Tab lag phản hồi chậm (2 nhịp) -> tự tải lại cửa sổ acc`, 'warn');
         }
       }
+    } finally {
+      rt._polling = false;
     }
   }
 
@@ -1425,7 +1513,7 @@ export class Coordinator extends EventEmitter {
       let claimed = 0;
       if (isMain) {
         try {
-          const claimRes = await rt.page.evaluate(buildMainClaimMailScript());
+          const claimRes = await rt.page.evaluate(buildMainClaimMailScript(), true, 35000);
           claimed = Number(claimRes?.claimed || 0);
           if (claimed > 0) {
             this._log(accountId, `📬 Nick Chính đã nhận ${claimed} thư tài nguyên từ Clone!`, 'success');
@@ -1457,7 +1545,7 @@ export class Coordinator extends EventEmitter {
           sendKnbThreshold: acc.transferConfig?.sendKnbThreshold ?? 1000,
           categories: acc.transferConfig?.categories,
           note: `PC Funnel - ${acc.username}`
-        }));
+        }), true, 45000);
         lastRes = res;
         if (!res || !res.ok || res.skipped) break;
         if (typeof res.knbAfter === 'number' && res.knbAfter >= 0) {
@@ -1513,7 +1601,7 @@ export class Coordinator extends EventEmitter {
       const rt = this.workers.get(main.id);
       if (!rt || !rt.page || rt.status !== 'RUNNING') continue;
       try {
-        const res = await rt.page.evaluate(buildMainClaimMailScript());
+        const res = await rt.page.evaluate(buildMainClaimMailScript(), true, 35000);
         if (res?.claimed > 0) {
           this._log(main.id, `📬 Nick Chính đã nhận ${res.claimed} thư tài nguyên từ Clone!`, 'success');
         }
@@ -1637,7 +1725,9 @@ export class Coordinator extends EventEmitter {
   async stopAll() {
     this.schedulerRunning = false;
     this._launchGen++;
-    this._loginQueue = Promise.resolve();
+    this._loginQueuesByGroup.clear();
+    this._ipCooldownUntil.clear();
+    this._sharedDirectCapHint = null;
     const running = [...this.workers.keys()];
     await Promise.all(running.map((id) => this.stopAccount(id, { gracefulLogout: false })));
     for (const proc of [...this._visibleProcs]) {
@@ -1687,7 +1777,11 @@ export class Coordinator extends EventEmitter {
       for (const [id, rt] of this.workers.entries()) {
         if (['LOGGING_IN', 'RUNNING'].includes(rt.status)) runningIds.push(id);
       }
-      await Promise.allSettled(runningIds.map((id) => this._pollWorker(id)));
+      // Race poll batch against a 3.5s soft cap; slow tabs stay protected by per-worker rt._polling lock without stalling logins/scheduler
+      await Promise.race([
+        Promise.allSettled(runningIds.map((id) => this._pollWorker(id))),
+        new Promise((r) => setTimeout(r, 3500))
+      ]);
 
       if (this.schedulerRunning) {
         const hasManaged = this.autoWarp.getActiveProxyGroups().length > 0 || this.autoWarp.customTunnels.size > 0;
@@ -2176,7 +2270,8 @@ export class Coordinator extends EventEmitter {
       settings: this._getEffectiveSettings(rawSettings),
       vnDate: vnClock.vnDate,
       pendingMainMailSweep: this.pendingMainMailSweep,
-      towerSlowCooldownUntil: this._towerSlowCooldownUntil
+      towerSlowCooldownUntil: this._towerSlowCooldownUntil,
+      ipCooldownUntil: this._ipCooldownUntil
     });
 
     for (const item of nextPlan.toStart) {
@@ -2306,10 +2401,14 @@ export class Coordinator extends EventEmitter {
   async reclaimTabMemory(accountId, { level = 'moderate' } = {}) {
     const rt = this.workers.get(accountId);
     if (!rt || !rt.page) return false;
-    await rt.page.send('Memory.simulatePressureNotification', { level }).catch(() => {});
-    await rt.page.send('HeapProfiler.collectGarbage').catch(() => {});
+    await rt.page.send('Memory.simulatePressureNotification', { level }, 8000).catch(() => {});
+    const heapLimit = Number(this.store.getSettings().tabHeapLimitMb || 140);
+    // Avoid freezing V8 on healthy low-heap tabs with synchronous full GC unless critical or near heap limit
+    if (level === 'critical' || (rt.heapMb || 0) >= Math.max(85, heapLimit * 0.7)) {
+      await rt.page.send('HeapProfiler.collectGarbage', {}, 8000).catch(() => {});
+    }
     rt.lastGcAt = Date.now();
-    const metrics = await rt.page.send('Performance.getMetrics').catch(() => null);
+    const metrics = await rt.page.send('Performance.getMetrics', {}, 8000).catch(() => null);
     if (metrics?.metrics) {
       const heap = metrics.metrics.find((m) => m.name === 'JSHeapUsedSize');
       if (heap) rt.heapMb = Math.round((heap.value / (1024 * 1024)) * 10) / 10;
@@ -2350,7 +2449,8 @@ export class Coordinator extends EventEmitter {
       const bridged = this.socksBridge.getEffectiveProxyGroup(g);
       return {
         ...g,
-        socksBridged: Boolean(bridged?.socksBridged)
+        socksBridged: Boolean(bridged?.socksBridged),
+        lastError: bridged?.lastError || g.lastError || ''
       };
     }
     const { wgConfig, ...rest } = g;
@@ -2487,7 +2587,7 @@ export class Coordinator extends EventEmitter {
       const onlineCount = accounts.filter((a) => {
         const rt = this.workers.get(a.id);
         const curPid = rt?.effectiveProxyGroupId || a.proxyGroupId || 'direct';
-        return curPid === groupId && rt && ['STARTING', 'LOGGING_IN', 'RUNNING', 'TRANSFERRING'].includes(rt.status);
+        return curPid === groupId && rt && ['STARTING', 'LOGGING_IN', 'RUNNING', 'TRANSFERRING', 'PAUSED_VISIBLE'].includes(rt.status);
       }).length;
       shiftSummary.push({
         groupId,

@@ -30,10 +30,11 @@ function createSocksErrorReply(rep = 0x01) {
 /**
  * Proxies one local no-auth Chromium SOCKS5 connection through an authenticated upstream SOCKS5 (RFC 1929).
  */
-function handleClientSocket(clientSock, { remoteHost, remotePort, username, password }) {
+function handleClientSocket(clientSock, { remoteHost, remotePort, username, password, onStats = null }) {
   clientSock.setNoDelay(true);
   let upstreamSock = null;
   let closed = false;
+  let upStage = 'greeting';
 
   const cleanup = () => {
     if (closed) return;
@@ -52,24 +53,26 @@ function handleClientSocket(clientSock, { remoteHost, remotePort, username, pass
   const startUpstream = () => {
     upstreamSock = net.createConnection({ host: remoteHost, port: remotePort });
     upstreamSock.setNoDelay(true);
+    // Keep 15s timeout active across TCP connect, SOCKS5 greeting, RFC1929 auth, and CONNECT reply
     upstreamSock.setTimeout(15000);
 
-    let upStage = 'greeting';
     let uBuf = Buffer.alloc(0);
 
-    const failUpstream = () => {
+    const failUpstream = (why = 'SOCKS5 upstream handshake failed') => {
+      if (typeof onStats === 'function' && upStage !== 'tunnel') {
+        try { onStats('error', why); } catch {}
+      }
       if (!closed && clientSock.writable) {
         try { clientSock.end(createSocksErrorReply(0x05)); } catch {}
       }
       cleanup();
     };
 
-    upstreamSock.on('error', failUpstream);
-    upstreamSock.on('timeout', failUpstream);
+    upstreamSock.on('error', (err) => failUpstream(err?.message || 'SOCKS5 socket error'));
+    upstreamSock.on('timeout', () => failUpstream('SOCKS5 upstream handshake timeout (15s)'));
     upstreamSock.on('close', cleanup);
 
     upstreamSock.on('connect', () => {
-      upstreamSock.setTimeout(0);
       // Offer NO AUTH (0x00) and USERNAME/PASSWORD (0x02)
       upstreamSock.write(Buffer.from([0x05, 0x02, 0x00, 0x02]));
     });
@@ -84,13 +87,13 @@ function handleClientSocket(clientSock, { remoteHost, remotePort, username, pass
         const method = uBuf[1];
         uBuf = uBuf.subarray(2);
         if (ver !== 0x05 || method === 0xff) {
-          return failUpstream();
+          return failUpstream(`SOCKS5 greeting rejected (ver=${ver}, method=${method})`);
         }
         if (method === 0x02) {
           upStage = 'auth';
           const uBytes = Buffer.from(String(username || ''), 'utf8');
           const pBytes = Buffer.from(String(password || ''), 'utf8');
-          if (uBytes.length > 255 || pBytes.length > 255) return failUpstream();
+          if (uBytes.length > 255 || pBytes.length > 255) return failUpstream('SOCKS5 auth credential too long');
           upstreamSock.write(Buffer.concat([
             Buffer.from([0x01, uBytes.length]),
             uBytes,
@@ -101,7 +104,7 @@ function handleClientSocket(clientSock, { remoteHost, remotePort, username, pass
           upStage = 'connect_reply';
           upstreamSock.write(connectReqBuf);
         } else {
-          return failUpstream();
+          return failUpstream(`SOCKS5 unsupported auth method (${method})`);
         }
       }
 
@@ -109,26 +112,38 @@ function handleClientSocket(clientSock, { remoteHost, remotePort, username, pass
         if (uBuf.length < 2) return;
         const status = uBuf[1];
         uBuf = uBuf.subarray(2);
-        if (status !== 0x00) return failUpstream();
+        if (status !== 0x00) return failUpstream(`SOCKS5 auth failed (status=${status})`);
         upStage = 'connect_reply';
         upstreamSock.write(connectReqBuf);
       }
 
       if (upStage === 'connect_reply') {
         const needLen = socks5ReplyLen(uBuf);
-        if (needLen === -2) return failUpstream();
+        if (needLen === -2) return failUpstream('SOCKS5 invalid CONNECT reply');
         if (needLen === -1 || uBuf.length < needLen) return;
         const reply = uBuf.subarray(0, needLen);
         const leftover = uBuf.subarray(needLen);
         upStage = 'tunnel';
+        upstreamSock.setTimeout(0);
         clientSock.removeListener('data', onClientData);
         clientSock.write(reply);
         if (reply[1] !== 0x00) {
+          if (typeof onStats === 'function') {
+            try { onStats('error', `SOCKS5 CONNECT rejected (rep=${reply[1]})`); } catch {}
+          }
           return cleanup();
+        }
+        if (typeof onStats === 'function') {
+          try { onStats('ok', ''); } catch {}
+        }
+        if (cBuf.length > 0 && upstreamSock.writable) {
+          upstreamSock.write(cBuf);
+          cBuf = Buffer.alloc(0);
         }
         if (leftover.length > 0 && clientSock.writable) {
           clientSock.write(leftover);
         }
+        clientSock.resume();
         clientSock.pipe(upstreamSock);
         upstreamSock.pipe(clientSock);
       }
@@ -163,6 +178,7 @@ function handleClientSocket(clientSock, { remoteHost, remotePort, username, pass
       connectReqBuf = cBuf.subarray(0, needLen);
       cBuf = cBuf.subarray(needLen);
       clientStage = 'piped';
+      clientSock.pause();
       startUpstream();
     }
   }
@@ -291,10 +307,37 @@ export class Socks5BridgeManager {
     const username = String(group.username || '');
     const password = String(group.password || '');
 
+    const bridgeEntry = {
+      server: null,
+      localPort: 0,
+      sig,
+      remoteHost,
+      remotePort,
+      lastError: '',
+      lastErrorAt: 0,
+      failCount: 0,
+      connectCount: 0
+    };
     const server = net.createServer((clientSock) => {
-      handleClientSocket(clientSock, { remoteHost, remotePort, username, password });
+      handleClientSocket(clientSock, {
+        remoteHost,
+        remotePort,
+        username,
+        password,
+        onStats: (kind, msg) => {
+          if (kind === 'ok') {
+            bridgeEntry.connectCount++;
+            bridgeEntry.lastError = '';
+          } else if (kind === 'error') {
+            bridgeEntry.failCount++;
+            bridgeEntry.lastError = String(msg || 'SOCKS5 lỗi kết nối');
+            bridgeEntry.lastErrorAt = Date.now();
+          }
+        }
+      });
     });
     server.unref();
+    bridgeEntry.server = server;
 
     const localPort = await new Promise((resolve, reject) => {
       server.once('error', reject);
@@ -304,14 +347,9 @@ export class Socks5BridgeManager {
         resolve(typeof addr === 'object' && addr ? addr.port : 0);
       });
     });
+    bridgeEntry.localPort = localPort;
 
-    this.bridges.set(group.id, {
-      server,
-      localPort,
-      sig,
-      remoteHost,
-      remotePort
-    });
+    this.bridges.set(group.id, bridgeEntry);
     return `socks5://127.0.0.1:${localPort}`;
   }
 
@@ -319,13 +357,17 @@ export class Socks5BridgeManager {
     if (!group || !isAuthenticatedSocks5Group(group)) return group;
     const b = this.bridges.get(group.id);
     if (!b || !b.server?.listening) return group;
+    const recentErr = b.lastError && b.lastErrorAt && (Date.now() - b.lastErrorAt) < 120_000
+      ? b.lastError
+      : '';
     return {
       ...group,
       rawProxyUrl: group.proxyUrl,
       proxyUrl: `socks5://127.0.0.1:${b.localPort}`,
       username: '',
       password: '',
-      socksBridged: true
+      socksBridged: true,
+      lastError: recentErr || group.lastError || ''
     };
   }
 

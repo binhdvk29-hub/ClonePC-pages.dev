@@ -253,18 +253,35 @@ export function buildCloneSendMailScript({
   var invNodes = Array.prototype.slice.call(document.querySelectorAll('#nmInv [data-uid]'));
   var invCountBefore = invNodes.length;
   var selected = [];
+  var scanStartAt = Date.now();
 
   for (var i = 0; i < invNodes.length && selected.length < 10; i++) {
+    if (Date.now() - scanStartAt > 14000) break;
     var node = invNodes[i];
     if (isLockedEl(node)) continue;
     var imgEl = node.querySelector('img');
     var imgSrc = imgEl ? (imgEl.getAttribute('src') || '') : '';
-    var titleTxt = node.getAttribute('title') || '';
-    var beforeSel = getSelText();
+    var titleTxt = node.getAttribute('title') || node.getAttribute('aria-label') || node.getAttribute('data-name') || node.getAttribute('data-tip') || '';
+    var nodeTxt = String(node.textContent || '').replace(/\\s+/g, ' ').trim();
+    var knownLabel = [titleTxt, nodeTxt].join(' ').trim();
 
+    // Fast pre-check from DOM metadata/img before spending ~80-120ms clicking to probe tooltip
+    var preMatched = matchCat(knownLabel, imgSrc, node.className, cats);
+    if (preMatched) {
+      node.click();
+      await sleep(35);
+      selected.push({ uid: node.dataset.uid, label: (titleTxt || nodeTxt || imgSrc || node.dataset.uid).slice(0, 60) });
+      continue;
+    }
+    // If DOM attribute/title already reveals a specific item name (>= 6 chars), skip pointless click-probe
+    if (titleTxt && titleTxt.trim().length >= 6) {
+      continue;
+    }
+
+    var beforeSel = getSelText();
     // Click to preview selection label in selBox/tooltip
     node.click();
-    await sleep(70);
+    await sleep(45);
     var afterSel = getSelText();
     var addedLabel = titleTxt || getTipText();
     if (afterSel && afterSel !== beforeSel && afterSel.indexOf('Chưa chọn món nào') < 0) {
@@ -274,13 +291,13 @@ export function buildCloneSendMailScript({
         addedLabel = afterSel.slice(beforeSel.length).replace(/^[,·\\s]+/, '').trim();
       }
     }
-    var combinedLabel = [addedLabel, node.textContent || ''].join(' ').trim();
+    var combinedLabel = [addedLabel, nodeTxt].join(' ').trim();
     if (matchCat(combinedLabel, imgSrc, node.className, cats)) {
       selected.push({ uid: node.dataset.uid, label: (addedLabel || imgSrc || node.dataset.uid).slice(0, 60) });
     } else {
       // Deselect non-matching item
       node.click();
-      await sleep(50);
+      await sleep(30);
     }
   }
 

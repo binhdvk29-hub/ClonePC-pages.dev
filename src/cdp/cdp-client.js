@@ -130,12 +130,12 @@ export class CdpPageSession extends EventEmitter {
     return this.client.send(method, params, this.sessionId, timeoutMs);
   }
 
-  async evaluate(expression, awaitPromise = true) {
+  async evaluate(expression, awaitPromise = true, timeoutMs = 20000) {
     const res = await this.send('Runtime.evaluate', {
       expression,
       returnByValue: true,
       awaitPromise
-    });
+    }, timeoutMs);
     if (res.exceptionDetails) {
       const desc = res.exceptionDetails.exception?.description || res.exceptionDetails.text || 'JS evaluation error';
       throw new Error(desc);
