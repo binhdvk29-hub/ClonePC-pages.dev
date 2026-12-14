@@ -1861,3 +1861,44 @@ test('UI statusMeta assigns distinct colors for RUNNING, TRANSFERRING, PAUSED_VI
   assert.equal(statusMeta('STOPPED', { manualPaused: true }).cls, 'st-y');
   assert.equal(statusMeta('STOPPED', {}).cls, '');
 });
+
+test('TBK guild gating: no guild clamps TBK to 60m & blocks guild shop, in guild unlocks 120m expansion & shop', () => {
+  const autoJs = buildAutoPilotInjectScript({
+    tabIndex: 0,
+    autoConfig: { tbk: true, tbkTinVat: true, bangLbdt: true, bangPd: true },
+    immediate: false
+  });
+  assert.doesNotThrow(() => new vm.Script(autoJs));
+
+  const sbNoGuild = {
+    window: {
+      H5: {
+        st: { char: { id: 1, lvl: 100, reborn: 0 } },
+        tbkSt: { bat: true, cua: 2, cua1: true, phut: 60, dung: 60 * 60000, con: 0, dang: false, gbVao: false },
+        bangSt: { checked: true, inGuild: false, bangName: '', checkedAt: Date.now(), source: 'bh_get' }
+      },
+      addEventListener() {},
+      removeEventListener() {},
+      document: null
+    },
+    document: { getElementById: () => null, querySelectorAll: () => [], addEventListener() {}, removeEventListener() {}, documentElement: null, head: null, body: null },
+    localStorage: { getItem: () => null, setItem() {}, removeItem() {}, key: () => null, length: 0 },
+    Date, Math, JSON, console,
+    setTimeout: () => 0, clearTimeout() {}, setInterval: () => 0, clearInterval() {}
+  };
+  sbNoGuild.window.document = sbNoGuild.document;
+  sbNoGuild.window.window = sbNoGuild.window;
+  const ctxNo = vm.createContext(sbNoGuild);
+  vm.runInContext(autoJs, ctxNo);
+  const tNo = vm.runInContext('window.__vlmAuto.readServerTruth({ lvl: 100, ok: true, dt: { today: 200, max: 200, du: true } })', ctxNo);
+  assert.equal(tNo.guild.checked, true);
+  assert.equal(tNo.guild.inGuild, false);
+  assert.equal(tNo.tbk.maxMin, 60);
+  assert.equal(tNo.tbk.done, true, 'char without guild finishing 60/60p MUST mark TBK done even when tbkTinVat=true');
+
+  sbNoGuild.window.H5.bangSt = { checked: true, inGuild: true, bangName: 'ThienDia', checkedAt: Date.now(), source: 'bh_get' };
+  const tYes = vm.runInContext('window.__vlmAuto.readServerTruth({ lvl: 100, ok: true, dt: { today: 200, max: 200, du: true } })', ctxNo);
+  assert.equal(tYes.guild.inGuild, true);
+  assert.equal(tYes.guild.bangName, 'ThienDia');
+  assert.equal(tYes.tbk.done, false, 'char in guild at 60/60p with tbkTinVat=true stays pending to buy/use Tin Vat for 120p');
+});

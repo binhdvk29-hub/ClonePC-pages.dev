@@ -252,6 +252,27 @@
           }
         } catch (eTbkSync) {}
       }
+      var needGuildCheck = !!(A.cfg.tbk || A.cfg.tbkTinVat || A.cfg.bangLbdt || A.cfg.bangPd);
+      if (needGuildCheck && (!window.H5.bangSt || !window.H5.bangSt.checked || ready('sync_guild_bh', 300000))) {
+        try {
+          var xhRpcFn = h5Get('xhRpc');
+          if (typeof xhRpcFn === 'function') {
+            var bhRes = await xhRpcFn('bh_get', {});
+            if (bhRes && typeof bhRes === 'object') {
+              var hasBang = !!(bhRes.co && bhRes.bang && String(bhRes.bang.ten || '').trim());
+              var bName = hasBang ? String(bhRes.bang.ten).trim() : '';
+              window.H5.bangSt = { checked: true, inGuild: hasBang, bangName: bName, checkedAt: Date.now(), source: 'bh_get' };
+              A.guildStatus = window.H5.bangSt;
+              if (!hasBang && !A._loggedNoGuildNote) {
+                A._loggedNoGuildNote = true;
+                note('[Bang] Nhân vật chưa vào Bang -> khóa mua Shop Bang, giới hạn TBK 60p/ngày');
+              } else if (hasBang) {
+                A._loggedNoGuildNote = false;
+              }
+            }
+          }
+        } catch (eBhSync) {}
+      }
       var hasEvCfg = !!(A.cfg.doiNguyenLieu && A.cfg.doiNguyenLieu.length > 0);
       if (hasEvCfg && ready('sync_ev_info', 60000)) {
         var gsObj = h5Get('GS');
@@ -276,6 +297,38 @@
         }
       }
     } catch (eAux) {}
+  }
+
+  function readGuildMembershipStatus() {
+    try {
+      var h5 = (typeof window !== 'undefined' && window.H5) ? window.H5 : null;
+      var bst = (h5 && h5.bangSt && typeof h5.bangSt === 'object' && h5.bangSt.checked) ? h5.bangSt : null;
+      if (bst) {
+        return {
+          checked: true,
+          inGuild: !!bst.inGuild,
+          bangName: String(bst.bangName || '').trim(),
+          source: String(bst.source || 'bh_get')
+        };
+      }
+      if (A.guildStatus && A.guildStatus.checked && (Date.now() - (A.guildStatus.checkedAt || 0)) < 360000) {
+        return {
+          checked: true,
+          inGuild: !!A.guildStatus.inGuild,
+          bangName: String(A.guildStatus.bangName || '').trim(),
+          source: String(A.guildStatus.source || 'dom')
+        };
+      }
+      var h5st = (h5 && h5.st && typeof h5.st === 'object') ? h5.st : null;
+      var ch = (h5st && h5st.char && typeof h5st.char === 'object') ? h5st.char : null;
+      var rawGuild = (h5st && h5st.bang && typeof h5st.bang === 'object') ? h5st.bang : (ch && ch.bang && typeof ch.bang === 'object' ? ch.bang : null);
+      var rawName = String((rawGuild && (rawGuild.ten || rawGuild.name)) || (ch && (ch.bangTen || ch.tenBang || ch.guildName)) || '').trim();
+      var rawId = (ch && (ch.bangId || ch.guildId)) | 0;
+      if (rawName || rawId > 0) {
+        return { checked: true, inGuild: true, bangName: rawName, source: 'char' };
+      }
+    } catch (eGuild) {}
+    return { checked: false, inGuild: null, bangName: '', source: '' };
   }
 
   function readServerTruth(I) {
@@ -388,18 +441,24 @@
     var dhbDone = evActive ? Math.max(0, (evObj && evObj.hbd && evObj.hbd.dhb) | 0) : dayGet('evDhb');
     var hbDone = evActive ? Math.max(0, (evObj && evObj.hbd && evObj.hbd.hb) | 0) : dayGet('evHb');
 
-    // 7. Thien Bao Kho (H5.tbkSt)
+    // 7. Thien Bao Kho (H5.tbkSt) + Trang thai Bang hoi (chua vao Bang -> toi da 60p, khong dung Tin vat 120p)
+    var guildInfo = readGuildMembershipStatus();
     var tbkObj = (h5 && h5.tbkSt && typeof h5.tbkSt === 'object') ? h5.tbkSt : null;
     var tbkServerConfirmed = !!(tbkObj && typeof tbkObj.con === 'number');
-    var tbkMaxMin = (tbkObj && (tbkObj.phut | 0) > 0) ? (tbkObj.phut | 0) : 60;
+    var rawTbkMaxMin = (tbkObj && (tbkObj.phut | 0) > 0) ? (tbkObj.phut | 0) : 60;
+    var notInGuild = (guildInfo.checked && guildInfo.inGuild === false && rawTbkMaxMin < 120);
+    var tbkMaxMin = notInGuild ? Math.min(60, rawTbkMaxMin) : rawTbkMaxMin;
     var tbkUsedMin = (tbkObj && typeof tbkObj.dung === 'number') ? Math.min(tbkMaxMin, Math.max(0, Math.round(tbkObj.dung / 60000))) : 0;
-    var tbkRemMin = tbkServerConfirmed ? Math.max(0, Math.ceil(tbkObj.con / 60000)) : -1;
+    var effectiveTbkConMs = notInGuild
+      ? Math.max(0, Math.min(Number(tbkObj.con) || 0, Math.max(0, 60 * 60000 - (Number(tbkObj.dung) || 0))))
+      : (Number(tbkObj && tbkObj.con) || 0);
+    var tbkRemMin = tbkServerConfirmed ? Math.max(0, Math.ceil(effectiveTbkConMs / 60000)) : -1;
     var tbkIn = !!(tbkObj && tbkObj.dang);
     var tbkHasBoss = !!(tbkObj && tbkObj.gbVao);
     var tbkIneligible = !!(tbkObj && (!tbkObj.bat || (tbkObj.cua | 0) < 1 || ((tbkObj.cua | 0) === 1 && !tbkObj.cua1)));
-    var tbkCanExpandTv = !!(A.cfg.tbkTinVat && tbkServerConfirmed && tbkMaxMin <= 60 && dayGet('tbkTvUse') < 1 && dayGet('tbkTv2') < 1 && !tbkIneligible);
+    var tbkCanExpandTv = !!(!notInGuild && A.cfg.tbkTinVat && tbkServerConfirmed && tbkMaxMin <= 60 && dayGet('tbkTvUse') < 1 && dayGet('tbkTv2') < 1 && !tbkIneligible);
     var tbkDone = !A.cfg.tbk || (lvl > 0 && lvl < 20 && reborn === 0) || (tbkServerConfirmed
-      ? (tbkIneligible || (!tbkIn && tbkObj.con <= 0 && !tbkHasBoss && !tbkCanExpandTv))
+      ? (tbkIneligible || (!tbkIn && effectiveTbkConMs <= 0 && !tbkHasBoss && !tbkCanExpandTv))
       : !!tbkXong());
 
     // 8. Boss Sat Thu
@@ -451,6 +510,7 @@
       dhbBag: { serverConfirmed: dhbBagServerConfirmed, count: dhbInBag },
       event: { serverConfirmed: evServerConfirmed, active: evActive, key: evKey, evObj: evObj, evSt: evSt, doiArr: evDoiArr, qArr: evQArr, dhbDone: dhbDone, dhbMax: 1, hbDone: hbDone, hbMax: 3 },
       tbk: { serverConfirmed: tbkServerConfirmed, usedMin: tbkUsedMin, maxMin: tbkMaxMin, remMin: tbkRemMin, inTbk: tbkIn, hasBoss: tbkHasBoss, ineligible: tbkIneligible, raw: tbkObj, done: tbkDone },
+      guild: guildInfo,
       st: { done: stDone, lb: lbHave, quotaHit: stQuotaHit, canBuyMoreLb: canBuyMoreLb, inSat: !!inf.sat },
       quaDone: quaDone,
       khanDone: khanDone,
@@ -680,6 +740,8 @@
         tbkRemMin: truth.tbk.remMin,
         tbkServerConfirmed: truth.tbk.serverConfirmed,
         tbkSummary: tbkSummary,
+        inGuild: truth.guild && truth.guild.checked ? truth.guild.inGuild : null,
+        guildName: (truth.guild && truth.guild.bangName) || '',
         stDone: truth.st.done,
         stLb: truth.st.lb,
         stSummary: stSummary,
@@ -7609,6 +7671,34 @@
     var needLb = !!(A.cfg.bangLbdt && dayGet('bangLbdt') < 1);
     var needPd = !!(A.cfg.bangPd && dayGet('bangPd') < 1);
     if (!A.cfg.on || (!needTv && !needLb && !needPd)) return false;
+    var gPre = readGuildMembershipStatus();
+    if (!gPre.checked) {
+      try {
+        var xhRpcPre = h5Get('xhRpc');
+        if (typeof xhRpcPre === 'function') {
+          var bhPre = await xhRpcPre('bh_get', {});
+          if (bhPre && typeof bhPre === 'object') {
+            var hasBangPre = !!(bhPre.co && bhPre.bang && String(bhPre.bang.ten || '').trim());
+            window.H5.bangSt = {
+              checked: true,
+              inGuild: hasBangPre,
+              bangName: hasBangPre ? String(bhPre.bang.ten).trim() : '',
+              checkedAt: Date.now(),
+              source: 'bh_get'
+            };
+            A.guildStatus = window.H5.bangSt;
+            gPre = readGuildMembershipStatus();
+          }
+        }
+      } catch (eBhPre) {}
+    }
+    if (gPre.checked && gPre.inGuild === false) {
+      if (!A._loggedNoGuildShopSkip) {
+        A._loggedNoGuildShopSkip = true;
+        note('[Bang] Chưa vào Bang -> bỏ qua Shop Bang (Tín vật TBK / LBDT / Phúc Duyên)');
+      }
+      return false;
+    }
     if (I && (I.dead || I.dg || I.sat)) return false;
     if (!canRunHiddenConsumable()) return false;
     if (!ready('tbk_tinvat', 45000)) return false;
@@ -7708,9 +7798,28 @@
       // Bang hoi -> Cua hang -> Vat pham
       var clickedShop = await waitAndClickSubTab(['cua hang', 'shop bang', 'tiem bang'], 1600);
       if (!clickedShop) {
-        note('[Bang] Da mo Bang Hoi nhung khong thay muc Cua hang');
+        var rootNoShop = getGuildRoot();
+        var rootNoShopTxt = cleanUiLabel(rootNoShop ? rootNoShop.textContent : '');
+        var looksNoGuild = rootNoShopTxt.indexOf('chua co bang') >= 0 ||
+          rootNoShopTxt.indexOf('chua gia nhap bang') >= 0 ||
+          rootNoShopTxt.indexOf('tao bang') >= 0 ||
+          rootNoShopTxt.indexOf('xin vao bang') >= 0 ||
+          rootNoShopTxt.indexOf('danh sach bang') >= 0;
+        if (looksNoGuild) {
+          A.guildStatus = { checked: true, inGuild: false, bangName: '', checkedAt: Date.now(), source: 'dom' };
+          if (window.H5) window.H5.bangSt = A.guildStatus;
+          if (!A._loggedNoGuildShopSkip) {
+            A._loggedNoGuildShopSkip = true;
+            note('[Bang] Nhân vật chưa vào Bang -> bỏ qua Shop Bang, giới hạn TBK 60p');
+          }
+        } else {
+          note('[Bang] Da mo Bang Hoi nhung khong thay muc Cua hang');
+        }
         return false;
       }
+      A.guildStatus = { checked: true, inGuild: true, bangName: (A.guildStatus && A.guildStatus.bangName) || '', checkedAt: Date.now(), source: 'dom_shop' };
+      if (window.H5 && (!window.H5.bangSt || !window.H5.bangSt.inGuild)) window.H5.bangSt = A.guildStatus;
+      A._loggedNoGuildShopSkip = false;
       await waitAndClickSubTab(['vat pham', 'dao cu', 'tieu hao'], 1400);
 
       var findGuildItemCard = function (matchFn, defaultMax) {
@@ -7965,6 +8074,8 @@
   }
   async function dungTinVatThienBaoKho(I, forceAfterBuy) {
     if (!A.cfg.on || !A.cfg.tbkTinVat) return false;
+    var gUseChk = readGuildMembershipStatus();
+    if (gUseChk.checked && gUseChk.inGuild === false) return false;
     if (dayGet('tbkTvUse') >= 1) return false;
     if (I && (I.dead || I.dg || I.sat)) return false;
     if (isModalLocked()) await waitModalLockFree(5000);
@@ -8344,6 +8455,8 @@
   }
 
   async function muaVaDungTinVatThienBaoKho(I) {
+    var gWrapChk = readGuildMembershipStatus();
+    if (gWrapChk.checked && gWrapChk.inGuild === false) return false;
     var boughtTv = await muaTinVatThienBaoKho(I);
     if (A.cfg.on && A.cfg.tbkTinVat && dayGet('tbkTvUse') < 1) {
       if (boughtTv) {
@@ -9005,8 +9118,9 @@
       return;
     }
 
+    var inGuildTbk = readGuildMembershipStatus().inGuild;
     if (tbkEnabled && !tbkXong() && isTbkTimeExhaustedInDom(I)) {
-      if (A.cfg.tbkTinVat && (dayGet('tbkTv2') < 1 || dayGet('tbkTvUse') < 1)) {
+      if (inGuildTbk !== false && A.cfg.tbkTinVat && (dayGet('tbkTv2') < 1 || dayGet('tbkTvUse') < 1)) {
         await muaVaDungTinVatThienBaoKho(I);
       } else {
         var truthTbkCheck = readServerTruth(I).tbk;
@@ -9114,7 +9228,8 @@
     }
 
     async function enterThienBaoKho() {
-      if (A.cfg.tbkTinVat && (dayGet('tbkTv2') < 1 || dayGet('tbkTvUse') < 1)) {
+      var canUseGuildTv = (readGuildMembershipStatus().inGuild !== false);
+      if (canUseGuildTv && A.cfg.tbkTinVat && (dayGet('tbkTv2') < 1 || dayGet('tbkTvUse') < 1)) {
         await muaVaDungTinVatThienBaoKho(I);
       }
       var qRes = await probeThienBaoKhoInQuestTab(true);
@@ -9215,7 +9330,7 @@
         A.cool.tbk_enter = Date.now() + 8000;
         var entRes = await enterThienBaoKho();
         if (entRes && entRes.checked && entRes.exhausted) {
-          var canExpand = !!(A.cfg.tbkTinVat && !entRes.tvUsedToday && (entRes.maxMin <= 60 || dayGet('tbkTvUse') < 1));
+          var canExpand = !!(readGuildMembershipStatus().inGuild !== false && A.cfg.tbkTinVat && !entRes.tvUsedToday && (entRes.maxMin <= 60 || dayGet('tbkTvUse') < 1));
           if (canExpand) {
             delete A.cool.tbk_tinvat;
             delete A.cool.tbk_use_tinvat;
@@ -9561,12 +9676,17 @@
       else if (!A.cfg.dt || need(I) > 0) todo.push('LBDT-KTC');
     }
     if (A.cfg.tbkTinVat || A.cfg.bangLbdt || A.cfg.bangPd) {
-      var bangPend = [];
-      if (A.cfg.tbkTinVat && (dayGet('tbkTv2') < 1 || dayGet('tbkTvUse') < 1)) bangPend.push('TV');
-      if (A.cfg.bangLbdt && dayGet('bangLbdt') < 1) bangPend.push('LB');
-      if (A.cfg.bangPd && dayGet('bangPd') < 1) bangPend.push('PD');
-      if (bangPend.length > 0) todo.push('Bang(' + bangPend.join('+') + ')');
-      else done.push('BangHoi');
+      var gRep = readGuildMembershipStatus();
+      if (gRep.checked && gRep.inGuild === false) {
+        done.push('ShopBang(ChuaBang)');
+      } else {
+        var bangPend = [];
+        if (A.cfg.tbkTinVat && (dayGet('tbkTv2') < 1 || dayGet('tbkTvUse') < 1)) bangPend.push('TV');
+        if (A.cfg.bangLbdt && dayGet('bangLbdt') < 1) bangPend.push('LB');
+        if (A.cfg.bangPd && dayGet('bangPd') < 1) bangPend.push('PD');
+        if (bangPend.length > 0) todo.push('Bang(' + bangPend.join('+') + ')');
+        else done.push('BangHoi');
+      }
     }
     if (A.cfg.theGiaoDich) {
       if (dayGet('theGd') >= 1) done.push('TheGD');
@@ -12011,6 +12131,8 @@
     onSweep7Min: onSweep7Min,
     tick: tick,
     syncKnbNow: syncKnbNow,
+    readGuildMembershipStatus: readGuildMembershipStatus,
+    readServerTruth: readServerTruth,
     detectSectMeta: function (inf) {
       A._sectMeta = null;
       return detectSectAndMainSkill(inf);
