@@ -7,7 +7,7 @@ import { buildPreloadScript } from '../inject/stealth-loop.js';
 import { buildLoginAndProbeScript, buildCleanLogoutScript, buildScanCharNameScript } from '../inject/login-step.js';
 import { buildAutoPilotInjectScript, buildPushAutoConfigScript, SCRIPT_VER } from '../inject/autopilot-core.js';
 import { buildCloneSendMailScript, buildMainClaimMailScript } from '../inject/transfer-mail-market.js';
-import { compactFarmPreset } from '../config/store.js';
+import { compactFarmPreset, normalizeSectInfo } from '../config/store.js';
 import {
   AutoWarpManager,
   buildEffectiveTopology,
@@ -916,15 +916,16 @@ export class Coordinator extends EventEmitter {
           this._log(accountId, `🔧 [${accTel.username}] Đồng bộ lại HĐ ngày từ server: còn [${inc.reasons.join(', ')}] (gỡ Xong ngày ảo)!`, 'warn');
         }
       }
-      if (msg.data.sectShort) rt.sectShort = String(msg.data.sectShort).trim();
-      if (msg.data.sectName) rt.sectName = String(msg.data.sectName).trim();
-      if (msg.data.mainSkill) rt.mainSkill = String(msg.data.mainSkill).trim();
       if (msg.data.sectShort || msg.data.sectName || msg.data.mainSkill) {
-        this.store.updateAccountSect(accountId, {
+        const normSect = normalizeSectInfo({
           sectShort: msg.data.sectShort || '',
           sectName: msg.data.sectName || '',
           mainSkill: msg.data.mainSkill || ''
         });
+        if (normSect.sectShort) rt.sectShort = normSect.sectShort;
+        if (normSect.sectName) rt.sectName = normSect.sectName;
+        if (normSect.mainSkill) rt.mainSkill = normSect.mainSkill;
+        this.store.updateAccountSect(accountId, normSect);
       }
       if (typeof msg.data.smartTgdState === 'string' && msg.data.smartTgdState) {
         const stTgd = String(msg.data.smartTgdState);

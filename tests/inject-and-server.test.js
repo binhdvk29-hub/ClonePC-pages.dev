@@ -270,7 +270,7 @@ test('Dashboard HTTP server serves UI, state API, proxy CRUD, account CRUD, and 
     const favRes = await fetch(`${base}/favicon.ico`);
     assert.ok(favRes.status === 200 || favRes.status === 204);
 
-    // Apply auto to ALL accounts (MAIN + CLONE) with doiNguyenLieu priority
+    // Apply auto to ALL accounts (MAIN + CLONE) with checked event exchange list
     const allAutoRes = await fetch(`${base}/api/accounts/apply-auto-all`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -289,7 +289,7 @@ test('Dashboard HTTP server serves UI, state API, proxy CRUD, account CRUD, and 
     for (const acc of store.listAccounts()) {
       assert.equal(acc.autoConfig.farmMap, 'Vi sơn đảo');
       assert.equal(acc.autoConfig.stUseMax, 15);
-      assert.deepEqual(acc.autoConfig.doiNguyenLieu, ['Đại Hồng Bao', 'Tiểu Hồng Bao', '__ALL_OTHERS__']);
+      assert.deepEqual(acc.autoConfig.doiNguyenLieu, ['Hồng Bao', 'Đại Hồng Bao']);
     }
 
     // Free RAM endpoint
@@ -1584,6 +1584,20 @@ test('Sect-skill abbreviation (TN-VLK), Coordinator persistence, and resizable U
   );
   assert.equal(res3.short, 'CB-PLTT');
 
+  const resPinyin = vm.runInContext(
+    "window.H5.st.char = { phai: 'tianren', mainSkill: 'van_long_kich' }; window.__vlmAuto.detectSectMeta({})",
+    ctx
+  );
+  assert.equal(resPinyin.sect, 'Thiên Nhẫn');
+  assert.equal(resPinyin.short, 'TN-VLK');
+
+  const resShaolin = vm.runInContext(
+    "window.H5.st.char = { phai: 'shaolin', mainSkill: 'Đạt Ma Độ Giang' }; window.__vlmAuto.detectSectMeta({})",
+    ctx
+  );
+  assert.equal(resShaolin.sect, 'Thiếu Lâm');
+  assert.equal(resShaolin.short, 'TL-ĐMĐG');
+
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vlm-sect-test-'));
   try {
     const store = new ConfigStore(tmpDir);
@@ -1802,4 +1816,29 @@ test('Tower fast recovery, lag reload, Tower logs & Coordinator manualPause isol
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('Tower AUTO mode (melee->NORMAL, ranged->ORBIT), CORNER (Om goc), hidden dead-stuck reload & event checklist', () => {
+  const autoJs = buildAutoPilotInjectScript({ tabIndex: 0, autoConfig: { thapAfterMode: 'CORNER', thapNeDon: true }, immediate: true });
+  assert.ok(autoJs.includes('resolveTowerCombatMode'));
+  assert.ok(autoJs.includes("effTowerMode === 'CORNER'"));
+  assert.ok(autoJs.includes('Ôm góc an toàn'));
+  assert.ok(autoJs.includes('koDeadElapsed >= 35000'));
+  assert.ok(autoJs.includes('wantSaver'));
+  assert.ok(!autoJs.includes('rpcBlockedByDhb'));
+  assert.doesNotThrow(() => new vm.Script(autoJs));
+
+  const meleeJs = buildAutoPilotInjectScript({ tabIndex: 0, autoConfig: { thapAfterMode: 'AUTO', thapNeDon: true }, immediate: true });
+  const sbMelee = {
+    window: { H5: { st: { char: { phai: 'tianren', mainSkill: 'Vân Long Kích' } } }, addEventListener() {}, removeEventListener() {}, document: null },
+    document: { getElementById: () => null, querySelectorAll: () => [], addEventListener() {}, removeEventListener() {}, documentElement: null, head: null, body: null },
+    localStorage: { getItem: () => null, setItem() {}, removeItem() {}, key: () => null, length: 0 },
+    Date, Math, JSON, console,
+    setTimeout: () => 0, clearTimeout() {}, setInterval: () => 0, clearInterval() {}
+  };
+  sbMelee.window.document = sbMelee.document;
+  sbMelee.window.window = sbMelee.window;
+  const ctxMelee = vm.createContext(sbMelee);
+  vm.runInContext(meleeJs, ctxMelee);
+  assert.equal(vm.runInContext("window.__vlmAuto.detectSectMeta({}).short", ctxMelee), 'TN-VLK');
 });

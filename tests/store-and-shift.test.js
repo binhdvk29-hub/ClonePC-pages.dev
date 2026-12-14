@@ -105,14 +105,14 @@ test('ConfigStore persists accounts, bulk import, presets, and transfer stats', 
   }
 });
 
-test('normalizeDoiNguyenLieu prioritizes Dai Hong Bao first and __ALL_OTHERS__ last', () => {
+test('normalizeDoiNguyenLieu preserves checked event order and strips __ALL_OTHERS__ without forcing DHB first', () => {
   assert.deepEqual(
-    normalizeDoiNguyenLieu(['__ALL_OTHERS__', 'Tiểu Hồng Bao', 'Đại Hồng Bao', 'Rương Quà', 'tiểu hồng bao']),
-    ['Đại Hồng Bao', 'Tiểu Hồng Bao', 'Rương Quà', '__ALL_OTHERS__']
+    normalizeDoiNguyenLieu(['__ALL_OTHERS__', 'Hồng Bao', 'Đại Hồng Bao', 'Tiên Thảo Lộ', 'tiểu hồng bao']),
+    ['Hồng Bao', 'Đại Hồng Bao', 'Tiên Thảo Lộ']
   );
   assert.deepEqual(
-    normalizeDoiNguyenLieu(['*', 'Tiên Thảo Lộ', 'Đại hồng bao']),
-    ['Đại hồng bao', 'Tiên Thảo Lộ', '__ALL_OTHERS__']
+    normalizeDoiNguyenLieu(['*', 'Tiên Thảo Lộ', 'Quế Hoa Tửu']),
+    ['Tiên Thảo Lộ', 'Quế Hoa Tửu']
   );
 });
 

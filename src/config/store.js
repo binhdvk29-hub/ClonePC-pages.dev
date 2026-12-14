@@ -6,6 +6,66 @@ import { parseWireGuardConf } from '../core/auto-warp.js';
 export const DEFAULT_GAME_URL = 'https://volamidle.pages.dev';
 export const MAX_ACCOUNTS_PER_IP = 8;
 
+export const EVENT_EXCHANGE_ITEMS = [
+  { key: 'dhb', label: 'Đại Hồng Bao', desc: 'Mở ra KNB không khóa' },
+  { key: 'hb', label: 'Hồng Bao', desc: 'Tiểu Hồng Bao (Bạc / KNB)' },
+  { key: 'tt', label: 'Tiên Thảo Lộ', desc: 'x2 kinh nghiệm luyện công' },
+  { key: 'ttsp', label: 'Tiên Thảo Lộ Đặc Biệt', desc: 'x2.5 kinh nghiệm cao cấp' },
+  { key: 'qht', label: 'Quế Hoa Tửu', desc: 'Tăng may mắn / thuộc tính' }
+];
+
+const SECT_ALIAS_LIST = [
+  { abbr: 'TL', label: 'Thiếu Lâm', keys: ['thieu lam', 'shaolin', 'sl'] },
+  { abbr: 'TV', label: 'Thiên Vương', keys: ['thien vuong', 'tianwang', 'tw'] },
+  { abbr: 'ĐM', label: 'Đường Môn', keys: ['duong mon', 'tangmen', 'tm', 'dm'] },
+  { abbr: 'NĐ', label: 'Ngũ Độc', keys: ['ngu doc', 'wudu', 'nd'] },
+  { abbr: 'NM', label: 'Nga Mi', keys: ['nga mi', 'nga my', 'emei', 'em', 'nm'] },
+  { abbr: 'TY', label: 'Thúy Yên', keys: ['thuy yen', 'cuiyan', 'cy', 'ty'] },
+  { abbr: 'CB', label: 'Cái Bang', keys: ['cai bang', 'gaibang', 'gb', 'cb'] },
+  { abbr: 'TN', label: 'Thiên Nhẫn', keys: ['thien nhan', 'tianren', 'tr', 'tn'] },
+  { abbr: 'VĐ', label: 'Võ Đang', keys: ['vo dang', 'wudang', 'wd', 'vd'] },
+  { abbr: 'CL', label: 'Côn Lôn', keys: ['con lon', 'con luan', 'kunlun', 'kl', 'cl'] },
+  { abbr: 'HS', label: 'Hoa Sơn', keys: ['hoa son', 'huashan', 'hs'] }
+];
+
+export function normalizeSectInfo({ sectShort = '', sectName = '', mainSkill = '' } = {}) {
+  const fold = (s) => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[đĐ]/g, 'd').toLowerCase().replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim();
+  const cleanShort = String(sectShort || '').trim();
+  const cleanSect = String(sectName || '').trim();
+  const cleanSkill = String(mainSkill || '').trim();
+  let matchedSect = null;
+  const fName = fold(cleanSect);
+  for (const s of SECT_ALIAS_LIST) {
+    if (fName && s.keys.some((k) => fName === k || (k.length >= 4 && fName.includes(k)))) {
+      matchedSect = s;
+      break;
+    }
+  }
+  const fShortLeft = fold(cleanShort.split('-')[0] || '');
+  if (!matchedSect && fShortLeft) {
+    for (const s of SECT_ALIAS_LIST) {
+      if (s.keys.some((k) => fShortLeft === k)) {
+        matchedSect = s;
+        break;
+      }
+    }
+  }
+  const finalSectName = matchedSect ? matchedSect.label : cleanSect;
+  let finalShort = cleanShort;
+  if (matchedSect) {
+    const parts = cleanShort.split('-');
+    const skillPart = parts.length > 1 ? parts.slice(1).join('-').trim() : '';
+    finalShort = skillPart ? `${matchedSect.abbr}-${skillPart}` : matchedSect.abbr;
+  }
+  return { sectShort: finalShort, sectName: finalSectName, mainSkill: cleanSkill };
+}
+
+export function normalizeTowerMode(rawMode, fallback = 'AUTO') {
+  const m = String(rawMode ?? '').toUpperCase().trim();
+  if (m === 'AUTO' || m === 'NORMAL' || m === 'ORBIT' || m === 'CORNER') return m;
+  return fallback;
+}
+
 export function defaultAutoConfig(role = 'CLONE') {
   const isMain = String(role).toUpperCase() === 'MAIN';
   return {
@@ -32,7 +92,7 @@ export function defaultAutoConfig(role = 'CLONE') {
     afterDailyFarm: !isMain,
     farmMap: 'Mạc Bắc Thảo Nguyên',
     thap: false,
-    thapAfterMode: 'NORMAL',
+    thapAfterMode: 'AUTO',
     thapNeDon: false,
     thapNeDonStyle: 'AUTO',
     thapOrbitSpeed: 'FAST',
@@ -248,29 +308,17 @@ export function normalizeDoiNguyenLieu(list) {
     .replace(/\s+/g, ' ');
 
   const seen = new Set();
-  const priorityFirst = [];
-  const middle = [];
-  let hasAllOthers = false;
+  const out = [];
 
   for (const entry of rawArr) {
     const label = String(entry || '').trim();
-    if (!label) continue;
-    if (label === '*' || label === '__ALL_OTHERS__') {
-      hasAllOthers = true;
-      continue;
-    }
-    const key = normKey(label);
+    if (!label || label === '*' || label === '__ALL_OTHERS__') continue;
+    const rawKey = normKey(label);
+    const key = rawKey === 'tieu hong bao' ? 'hong bao' : rawKey;
     if (!key || seen.has(key)) continue;
     seen.add(key);
-    if (key === 'dai hong bao' || key.includes('dai hong bao')) {
-      priorityFirst.push(label);
-    } else {
-      middle.push(label);
-    }
+    out.push(rawKey === 'tieu hong bao' ? 'Hồng Bao' : label);
   }
-
-  const out = [...priorityFirst, ...middle];
-  if (hasAllOthers) out.push('__ALL_OTHERS__');
   return out;
 }
 
@@ -283,6 +331,7 @@ export function normalizeAccount(raw = {}, existing = null) {
   delete mergedAuto._forcePushTgd;
   mergedAuto.theGiaoDich = Boolean(mergedAuto.theGiaoDich);
   mergedAuto.theGiaoDichPendingPush = Boolean(mergedAuto.theGiaoDichPendingPush);
+  mergedAuto.thapAfterMode = normalizeTowerMode(mergedAuto.thapAfterMode, 'AUTO');
   mergedAuto.doiNguyenLieu = normalizeDoiNguyenLieu(mergedAuto.doiNguyenLieu);
   mergedAuto.lienDau = Boolean(mergedAuto.lienDau);
   mergedAuto.lienDauMua = Math.max(0, Math.min(20, Math.floor(Number(mergedAuto.lienDauMua) || 0)));
@@ -291,14 +340,19 @@ export function normalizeAccount(raw = {}, existing = null) {
   mergedAuto.autoApplyGamePrefs = mergedAuto.autoApplyGamePrefs !== false;
   mergedAuto.autoSellJunk = mergedAuto.autoSellJunk !== false;
   mergedAuto.preferredServer = String(mergedAuto.preferredServer || '').trim();
+  const normSect = normalizeSectInfo({
+    sectShort: raw.sectShort ?? existing?.sectShort ?? '',
+    sectName: raw.sectName ?? existing?.sectName ?? '',
+    mainSkill: raw.mainSkill ?? existing?.mainSkill ?? ''
+  });
   return {
     id: String(raw.id || existing?.id || crypto.randomUUID()),
     username: String(raw.username ?? existing?.username ?? '').trim(),
     password: String(raw.password ?? existing?.password ?? ''),
     charName: String(raw.charName ?? existing?.charName ?? '').trim(),
-    sectShort: String(raw.sectShort ?? existing?.sectShort ?? '').trim(),
-    sectName: String(raw.sectName ?? existing?.sectName ?? '').trim(),
-    mainSkill: String(raw.mainSkill ?? existing?.mainSkill ?? '').trim(),
+    sectShort: normSect.sectShort,
+    sectName: normSect.sectName,
+    mainSkill: normSect.mainSkill,
     role,
     mainAccountId: String(raw.mainAccountId ?? existing?.mainAccountId ?? '').trim(),
     proxyGroupId: String(raw.proxyGroupId ?? existing?.proxyGroupId ?? 'direct').trim() || 'direct',
@@ -667,9 +721,9 @@ export class ConfigStore {
       if (!prevAc[key] && Boolean(nextAc[key])) return true;
     }
     if ((Number(nextAc.knbMua) || 0) > (Number(prevAc.knbMua) || 0)) return true;
-    const hadDhb = Array.isArray(prevAc.doiNguyenLieu) && prevAc.doiNguyenLieu.some((x) => fold(x).includes('dai hong bao'));
-    const hasDhb = Array.isArray(nextAc.doiNguyenLieu) && nextAc.doiNguyenLieu.some((x) => fold(x).includes('dai hong bao'));
-    if (!hadDhb && hasDhb) return true;
+    const prevEv = new Set(Array.isArray(prevAc.doiNguyenLieu) ? prevAc.doiNguyenLieu.map((x) => fold(x)) : []);
+    const nextEv = Array.isArray(nextAc.doiNguyenLieu) ? nextAc.doiNguyenLieu.map((x) => fold(x)) : [];
+    if (nextEv.some((k) => k && !prevEv.has(k))) return true;
     return false;
   }
 
@@ -706,14 +760,12 @@ export class ConfigStore {
   updateAccountSect(accountId, { sectShort = '', sectName = '', mainSkill = '' } = {}) {
     const acc = this.getAccount(accountId);
     if (!acc) return false;
-    const nextShort = String(sectShort || '').trim();
-    const nextSect = String(sectName || '').trim();
-    const nextSkill = String(mainSkill || '').trim();
-    if (!nextShort && !nextSect && !nextSkill) return false;
+    const norm = normalizeSectInfo({ sectShort, sectName, mainSkill });
+    if (!norm.sectShort && !norm.sectName && !norm.mainSkill) return false;
     let changed = false;
-    if (nextShort && acc.sectShort !== nextShort) { acc.sectShort = nextShort; changed = true; }
-    if (nextSect && acc.sectName !== nextSect) { acc.sectName = nextSect; changed = true; }
-    if (nextSkill && acc.mainSkill !== nextSkill) { acc.mainSkill = nextSkill; changed = true; }
+    if (norm.sectShort && acc.sectShort !== norm.sectShort) { acc.sectShort = norm.sectShort; changed = true; }
+    if (norm.sectName && acc.sectName !== norm.sectName) { acc.sectName = norm.sectName; changed = true; }
+    if (norm.mainSkill && acc.mainSkill !== norm.mainSkill) { acc.mainSkill = norm.mainSkill; changed = true; }
     if (changed) this.save();
     return changed;
   }

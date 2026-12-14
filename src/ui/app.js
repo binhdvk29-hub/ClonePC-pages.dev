@@ -150,6 +150,82 @@ function ensureDrafts() {
   }
 }
 
+const EVENT_EXCHANGE_OPTIONS = [
+  { label: 'Đại Hồng Bao', title: 'Mở ra KNB không khóa' },
+  { label: 'Hồng Bao', title: 'Tiểu Hồng Bao (Bạc / KNB)' },
+  { label: 'Tiên Thảo Lộ', title: 'Bùa x2 kinh nghiệm luyện công' },
+  { label: 'Tiên Thảo Lộ Đặc Biệt', title: 'Bùa x2.5 kinh nghiệm cao cấp' },
+  { label: 'Quế Hoa Tửu', title: 'Rượu tăng may mắn / thuộc tính' }
+];
+
+function collectCheckedDnlList() {
+  const checked = Array.from(document.querySelectorAll('.dnlCat:checked')).map((el) => String(el.value || '').trim()).filter(Boolean);
+  const seen = new Set();
+  const out = [];
+  for (const label of checked) {
+    const rawKey = normDnl(label);
+    const key = rawKey === 'tieu hong bao' ? 'hong bao' : rawKey;
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    out.push(rawKey === 'tieu hong bao' ? 'Hồng Bao' : label);
+  }
+  return out;
+}
+
+const SECT_ABBR_VN = {
+  shaolin: { abbr: 'TL', label: 'Thiếu Lâm', style: 'melee' },
+  'thieu lam': { abbr: 'TL', label: 'Thiếu Lâm', style: 'melee' },
+  tianwang: { abbr: 'TV', label: 'Thiên Vương', style: 'melee' },
+  'thien vuong': { abbr: 'TV', label: 'Thiên Vương', style: 'melee' },
+  tangmen: { abbr: 'ĐM', label: 'Đường Môn', style: 'ranged' },
+  'duong mon': { abbr: 'ĐM', label: 'Đường Môn', style: 'ranged' },
+  wudu: { abbr: 'NĐ', label: 'Ngũ Độc', style: 'ranged' },
+  'ngu doc': { abbr: 'NĐ', label: 'Ngũ Độc', style: 'ranged' },
+  emei: { abbr: 'NM', label: 'Nga Mi', style: 'ranged' },
+  'nga mi': { abbr: 'NM', label: 'Nga Mi', style: 'ranged' },
+  'nga my': { abbr: 'NM', label: 'Nga Mi', style: 'ranged' },
+  cuiyan: { abbr: 'TY', label: 'Thúy Yên', style: 'ranged' },
+  'thuy yen': { abbr: 'TY', label: 'Thúy Yên', style: 'ranged' },
+  gaibang: { abbr: 'CB', label: 'Cái Bang', style: 'ranged' },
+  'cai bang': { abbr: 'CB', label: 'Cái Bang', style: 'ranged' },
+  tianren: { abbr: 'TN', label: 'Thiên Nhẫn', style: 'melee' },
+  'thien nhan': { abbr: 'TN', label: 'Thiên Nhẫn', style: 'melee' },
+  wudang: { abbr: 'VĐ', label: 'Võ Đang', style: 'ranged' },
+  'vo dang': { abbr: 'VĐ', label: 'Võ Đang', style: 'ranged' },
+  kunlun: { abbr: 'CL', label: 'Côn Lôn', style: 'ranged' },
+  'con lon': { abbr: 'CL', label: 'Côn Lôn', style: 'ranged' },
+  'con luan': { abbr: 'CL', label: 'Côn Lôn', style: 'ranged' },
+  huashan: { abbr: 'HS', label: 'Hoa Sơn', style: 'melee' },
+  'hoa son': { abbr: 'HS', label: 'Hoa Sơn', style: 'melee' }
+};
+
+function formatVnSectBadge(acc, rt = {}) {
+  const tel = rt.telemetry || {};
+  const rawShort = String(rt.sectShort || acc?.sectShort || tel.sectShort || '').trim();
+  const rawName = String(rt.sectName || acc?.sectName || tel.sectName || '').trim();
+  const rawSkill = String(rt.mainSkill || acc?.mainSkill || tel.mainSkill || '').trim();
+  const foldS = (x) => normDnl(x).replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim();
+  const meta = SECT_ABBR_VN[foldS(rawName)] || SECT_ABBR_VN[foldS(rawShort.split('-')[0] || '')] || null;
+  let badge = rawShort;
+  if (meta) {
+    const skPart = rawShort.includes('-') ? rawShort.split('-').slice(1).join('-').trim() : '';
+    badge = skPart ? `${meta.abbr}-${skPart}` : meta.abbr;
+  }
+  const fullSect = meta ? meta.label : rawName;
+  let style = String(tel.towerCombatStyle || '').trim();
+  if (!style) {
+    const fSk = foldS(rawSkill);
+    if (fSk.includes('dat ma') || fSk.includes('hoanh tao') || fSk.includes('van long') || fSk.includes('nhan kiem') || fSk.includes('truy ') || fSk.includes('pha thien')) {
+      style = 'melee';
+    } else if (fSk.includes('vo tuong') || fSk.includes('thien ngoai') || fSk.includes('thien dia') || (meta && meta.style === 'ranged')) {
+      style = 'ranged';
+    } else if (meta) {
+      style = meta.style;
+    }
+  }
+  return { badge, sectName: fullSect, mainSkill: rawSkill, style };
+}
+
 function statusMeta(st, rt = null) {
   if (st === 'RUNNING') return { dot: 'g', cls: 'st-g', label: 'ẩn · đang chạy' };
   if (st === 'PAUSED_VISIBLE') return { dot: 'y', cls: 'st-y', label: 'đang mở game' };
@@ -245,11 +321,9 @@ function renderTableAndSummary() {
       ].filter(Boolean).join(' ');
       const displayName = acc.charName || acc.username;
       const subUser = acc.charName ? ` <span style="color:#666">(${esc(acc.username)})</span>` : '';
-      const sectShort = String(rt.sectShort || acc.sectShort || rt.telemetry?.sectShort || '').trim();
-      const sectFullTitle = [
-        rt.sectName || acc.sectName || rt.telemetry?.sectName || '',
-        rt.mainSkill || acc.mainSkill || rt.telemetry?.mainSkill || ''
-      ].filter(Boolean).join(' · ');
+      const sectMetaVn = formatVnSectBadge(acc, rt);
+      const sectShort = sectMetaVn.badge;
+      const sectFullTitle = [sectMetaVn.sectName, sectMetaVn.mainSkill].filter(Boolean).join(' · ');
       const sectBadge = sectShort
         ? `<span class="tag-sect" title="${esc(sectFullTitle || sectShort)}">${esc(sectShort)}</span>`
         : '';
@@ -371,26 +445,8 @@ function captureActiveTabIntoDraft() {
       const fmEl = document.getElementById('aFarmMap');
       if (fmEl) ac.farmMap = fmEl.value;
 
-      const dhlEl = document.getElementById('aDnlDaiHongBao');
-      const allEl = document.getElementById('aDnlAllOthers');
-      const cusEl = document.getElementById('aDnlCustom');
-      if (dhlEl || allEl || cusEl) {
-        const list = [];
-        const seen = new Set();
-        if (dhlEl?.checked) {
-          list.push('Đại Hồng Bao');
-          seen.add('dai hong bao');
-        }
-        for (const part of String(cusEl?.value || '').split(/[,;\n]+/)) {
-          const t = part.trim();
-          const k = normDnl(t);
-          if (!t || !k || seen.has(k)) continue;
-          seen.add(k);
-          if (k.includes('dai hong bao')) list.unshift(t);
-          else list.push(t);
-        }
-        if (allEl?.checked) list.push('__ALL_OTHERS__');
-        ac.doiNguyenLieu = list;
+      if (document.querySelectorAll('.dnlCat').length > 0) {
+        ac.doiNguyenLieu = collectCheckedDnlList();
       }
     } else if (activeTab === 'mail') {
       const tEn = document.getElementById('tEnabled');
@@ -416,7 +472,7 @@ function captureActiveTabIntoDraft() {
       const speedEl = document.getElementById('aThapSpeed');
       const hetEl = document.getElementById('aThapHet');
       if (onlyEl) ac.thapNeDon = Boolean(onlyEl.checked);
-      if (modeEl) ac.thapAfterMode = modeEl.value === 'ORBIT' ? 'ORBIT' : 'NORMAL';
+      if (modeEl) ac.thapAfterMode = ['AUTO', 'NORMAL', 'ORBIT', 'CORNER'].includes(modeEl.value) ? modeEl.value : 'AUTO';
       if (styleEl) ac.thapNeDonStyle = styleEl.value || 'AUTO';
       if (speedEl) ac.thapOrbitSpeed = speedEl.value || 'FAST';
       if (hetEl) {
@@ -596,9 +652,26 @@ function renderAutoTab(body, acc) {
   }
   const ac = draftAcc.autoConfig || {};
   const dnlArr = Array.isArray(ac.doiNguyenLieu) ? ac.doiNguyenLieu : [];
-  const hasDaiHongBao = dnlArr.some((x) => normDnl(x).includes('dai hong bao'));
-  const hasAllOthers = dnlArr.some((x) => x === '*' || x === '__ALL_OTHERS__');
-  const customDnlItems = dnlArr.filter((x) => x !== '*' && x !== '__ALL_OTHERS__' && !normDnl(x).includes('dai hong bao'));
+  const dnlKeys = new Set(dnlArr.map((x) => {
+    const k = normDnl(x);
+    return k === 'tieu hong bao' ? 'hong bao' : k;
+  }).filter((k) => k && k !== '*' && k !== '__all_others__'));
+  const liveRecipes = Array.isArray(acc.runtime?.telemetry?.eventRecipes) ? acc.runtime.telemetry.eventRecipes : [];
+  const evOptions = [...EVENT_EXCHANGE_OPTIONS];
+  const evSeenOpt = new Set(evOptions.map((o) => normDnl(o.label)));
+  for (const lr of liveRecipes) {
+    const lbl = String(lr?.label || lr?.key || '').trim();
+    const fk = normDnl(lbl);
+    if (!lbl || !fk || evSeenOpt.has(fk)) continue;
+    evSeenOpt.add(fk);
+    evOptions.push({ label: lbl, title: `Mục sự kiện (${lr.cur || 0}/${lr.max || '?'})` });
+  }
+  const evCheckboxesHtml = evOptions.map((opt) => {
+    const k = normDnl(opt.label);
+    const liveInfo = liveRecipes.find((lr) => normDnl(lr.label) === k);
+    const quotaTag = liveInfo ? ` <span style="color:#666">(${liveInfo.cur}/${liveInfo.max})</span>` : '';
+    return `<label class="ck" title="${esc(opt.title)}"><input type="checkbox" class="dnlCat" value="${esc(opt.label)}" ${dnlKeys.has(k) ? 'checked' : ''} /> ${esc(opt.label)}${quotaTag}</label>`;
+  }).join('');
   const afterActionVal = !ac.afterDailyEnabled ? 'OFF' : (ac.thap && !ac.afterDailyFarm ? 'TOWER' : 'FARM');
 
   body.innerHTML = `
@@ -636,10 +709,13 @@ function renderAutoTab(body, acc) {
         <label class="ck"><input type="checkbox" id="aTtl" ${ac.ttl ? 'checked' : ''} /> Dùng Tiên Thảo Lộ (trong túi)</label>
         <label class="ck"><input type="checkbox" id="aTt2" ${ac.tt2 ? 'checked' : ''} /> Dùng Tiên Thảo Lộ Đặc Biệt</label>
         <div class="form-row"><span class="lbl">Mua KNB mỗi ngày:</span><input type="number" id="aKnbMua" min="0" max="1000" value="${ac.knbMua || 0}" style="width:85px" /></div>
-        <label class="ck"><input type="checkbox" id="aDnlDaiHongBao" ${hasDaiHongBao ? 'checked' : ''} /> Đổi nguyên liệu thừa: 1. Đại Hồng Bao (ưu tiên #1)</label>
-        <label class="ck"><input type="checkbox" id="aDnlAllOthers" ${hasAllOthers ? 'checked' : ''} /> Đổi thêm tất cả các loại nguyên liệu còn lại</label>
-        <div class="form-row"><span class="lbl">Mục đổi phụ:</span><input type="text" id="aDnlCustom" value="${esc(customDnlItems.join(', '))}" placeholder="Tiểu Hồng Bao, Tiên Thảo Lộ" style="flex:1;min-width:140px" /></div>
-        <div class="note" id="aDnlOrderHint"></div>
+        <div style="border-top:1px dashed #ddd;margin:6px 0 4px;padding-top:5px;">
+          <div style="font-weight:600;margin-bottom:3px;">Đổi nguyên liệu thừa (Sự kiện — tích chọn các món muốn đổi):</div>
+          <div class="grid-2" style="gap:2px 10px;">
+            ${evCheckboxesHtml}
+          </div>
+          <div class="note" id="aDnlOrderHint"></div>
+        </div>
         <label class="ck"><input type="checkbox" id="aDungDhb" ${ac.dungDaiHongBao !== false ? 'checked' : ''} /> 🧧 Tự động mở sạch Đại Hồng Bao trong rương lấy KNB</label>
         <label class="ck"><input type="checkbox" id="aTreoMayBlack" ${ac.treoMayToiManHinh !== false ? 'checked' : ''} /> 🌑 Treo máy tối màn hình + giảm lowFx khi chạy ẩn</label>
         <label class="ck"><input type="checkbox" id="aAutoGamePrefs" ${ac.autoApplyGamePrefs !== false ? 'checked' : ''} /> ⚙️ Tự áp dụng thiết lập nhẹ chuẩn (ẩn skill, đồng đội, lowFx)</label>
@@ -662,24 +738,11 @@ function renderAutoTab(body, acc) {
   `;
 
   const updateDnlHint = () => {
-    const order = [];
-    if (document.getElementById('aDnlDaiHongBao')?.checked) order.push('Đại Hồng Bao');
-    for (const part of String(document.getElementById('aDnlCustom')?.value || '').split(/[,;\n]+/)) {
-      const t = part.trim();
-      if (!t) continue;
-      if (normDnl(t).includes('dai hong bao')) {
-        if (!order.some((x) => normDnl(x).includes('dai hong bao'))) order.unshift(t);
-      } else if (!order.some((x) => normDnl(x) === normDnl(t))) {
-        order.push(t);
-      }
-    }
-    if (document.getElementById('aDnlAllOthers')?.checked) order.push('Tất cả loại còn lại');
+    const order = collectCheckedDnlList();
     const hEl = document.getElementById('aDnlOrderHint');
-    if (hEl) hEl.textContent = order.length ? `Thứ tự đổi: ${order.join(' → ')}` : 'Đang tắt đổi nguyên liệu thừa';
+    if (hEl) hEl.textContent = order.length ? `Đã chọn đổi (${order.length} món): ${order.join(' · ')}` : 'Đang tắt đổi nguyên liệu thừa';
   };
-  document.getElementById('aDnlDaiHongBao')?.addEventListener('change', updateDnlHint);
-  document.getElementById('aDnlAllOthers')?.addEventListener('change', updateDnlHint);
-  document.getElementById('aDnlCustom')?.addEventListener('input', updateDnlHint);
+  document.querySelectorAll('.dnlCat').forEach((el) => el.addEventListener('change', updateDnlHint));
   updateDnlHint();
 }
 
@@ -727,18 +790,29 @@ function renderTowerTab(body, acc) {
   const ac = draftAcc?.autoConfig || {};
   const s = draftSettings || state.settings || {};
   const onlyOn = Boolean(ac.thapNeDon);
-  const modeVal = ac.thapAfterMode === 'ORBIT' ? 'ORBIT' : 'NORMAL';
+  const rawMode = String(ac.thapAfterMode || 'AUTO').toUpperCase().trim();
+  const modeVal = ['AUTO', 'NORMAL', 'ORBIT', 'CORNER'].includes(rawMode) ? rawMode : 'AUTO';
   const styleVal = ac.thapNeDonStyle || 'AUTO';
   const speedVal = ac.thapOrbitSpeed || 'FAST';
+  const sectMeta = acc ? formatVnSectBadge(acc, acc.runtime || {}) : { badge: '', sectName: '', mainSkill: '', style: '' };
+  const recModeText = sectMeta.style === 'ranged'
+    ? '🌀 Né quái (phái/chiêu đánh xa)'
+    : (sectMeta.style === 'melee' ? '⚔️ Đánh bình thường (phái/chiêu đánh gần)' : '🤖 Tự động theo chiêu/phái khi vào game');
+  const sectInfoText = sectMeta.sectName
+    ? `${sectMeta.sectName}${sectMeta.mainSkill ? ` · ${sectMeta.mainSkill}` : ''}${sectMeta.badge ? ` (${sectMeta.badge})` : ''}`
+    : (sectMeta.badge || 'Chưa quét phái');
 
   body.innerHTML = `
     <div class="grid-2">
       <fieldset><legend>Leo Tháp 1000 tầng · ${esc(acc ? (acc.charName || acc.username) : 'Chưa chọn')}</legend>
         <label class="ck"><input type="checkbox" id="aThapOnly" ${onlyOn ? 'checked' : ''} /> 🗼 Chỉ Leo Tháp (bỏ qua mọi hoạt động ngày khác)</label>
+        <div class="note" style="margin:2px 0 6px;color:#0b5cad;">💡 <b>${esc(sectInfoText)}</b> → Khuyên dùng: <b>${recModeText}</b></div>
         <div class="form-row"><span class="lbl">Kiểu đánh Leo Tháp:</span>
           <select id="aThapMode">
-            <option value="NORMAL" ${modeVal === 'NORMAL' ? 'selected' : ''}>⚔️ Đánh bình thường</option>
-            <option value="ORBIT" ${modeVal === 'ORBIT' ? 'selected' : ''}>🌀 Né quái (Chạy vòng tròn)</option>
+            <option value="AUTO" ${modeVal === 'AUTO' ? 'selected' : ''}>🤖 Tự chọn theo phái (Khuyên dùng${sectMeta.style === 'ranged' ? ': Né quái' : (sectMeta.style === 'melee' ? ': Đánh thường' : '')})</option>
+            <option value="NORMAL" ${modeVal === 'NORMAL' ? 'selected' : ''}>⚔️ Đánh bình thường${sectMeta.style === 'melee' ? ' (Khuyên dùng)' : ''}</option>
+            <option value="ORBIT" ${modeVal === 'ORBIT' ? 'selected' : ''}>🌀 Né quái (Chạy vòng tròn)${sectMeta.style === 'ranged' ? ' (Khuyên dùng)' : ''}</option>
+            <option value="CORNER" ${modeVal === 'CORNER' ? 'selected' : ''}>📐 Ôm góc (Chạy sát góc đánh ra)</option>
           </select>
         </div>
         <div class="form-row"><span class="lbl">Tầm đánh né vòng:</span>
@@ -783,17 +857,21 @@ function renderTowerTab(body, acc) {
 
   const syncHint = () => {
     const onlyCk = document.getElementById('aThapOnly')?.checked;
-    const isOrb = document.getElementById('aThapMode')?.value === 'ORBIT';
+    const mVal = document.getElementById('aThapMode')?.value || 'AUTO';
     const spd = document.getElementById('aThapSpeed')?.value || 'FAST';
+    const usesOrbitControl = mVal === 'ORBIT' || mVal === 'CORNER' || mVal === 'AUTO';
     const styleEl = document.getElementById('aThapStyle');
     const speedEl = document.getElementById('aThapSpeed');
-    if (styleEl) styleEl.disabled = !isOrb;
-    if (speedEl) speedEl.disabled = !isOrb;
+    if (styleEl) styleEl.disabled = !usesOrbitControl;
+    if (speedEl) speedEl.disabled = !usesOrbitControl;
+    const mLabel = mVal === 'AUTO'
+      ? `Tự động theo phái (${recModeText})`
+      : (mVal === 'CORNER' ? `Ôm góc · ${spd}` : (mVal === 'ORBIT' ? `Né vòng tròn · ${spd}` : 'Đánh bình thường'));
     const hint = document.getElementById('aTowerHint');
     if (hint) {
       hint.textContent = onlyCk
-        ? `Đang bật Chỉ Leo Tháp (${isOrb ? `Né vòng tròn · ${spd}` : 'Đánh thường'}).`
-        : `Khi bật "Sau xong HĐ → Leo Tháp" hoặc "Chỉ Leo Tháp", sẽ dùng chế độ ${isOrb ? `Né vòng tròn · ${spd}` : 'Đánh thường'}.`;
+        ? `Đang bật Chỉ Leo Tháp (${mLabel}).`
+        : `Khi bật "Sau xong HĐ → Leo Tháp" hoặc "Chỉ Leo Tháp", sẽ dùng chế độ ${mLabel}.`;
     }
   };
   document.getElementById('aThapOnly')?.addEventListener('change', syncHint);

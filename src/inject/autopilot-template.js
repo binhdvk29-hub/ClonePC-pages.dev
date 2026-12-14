@@ -46,7 +46,7 @@
 
   var DEF = { on: false, theGiaoDich: false, dt: true, ldtMua: true, k2k: 0, pd: true, st: true, stUseMax: 0, lbMua: 0,
     knbMua: 0, knbGiu: 0, qua: true, evHb: false, evDhb: false, khan: true, ttl: true,
-    ttlMua: false, tt2: true, tt2Mua: false, pb: true, wb: false, afterDailyEnabled: false, afterDailyFarm: false, farmMap: '', tbk: false, thap: false, thapAfterMode: 'NORMAL', thapNeDon: false, thapNeDonStyle: 'AUTO', thapOrbitSpeed: 'FAST', thapMainSkill: '', qht: false, qhtMua: false,
+    ttlMua: false, tt2: true, tt2Mua: false, pb: true, wb: false, afterDailyEnabled: false, afterDailyFarm: false, farmMap: '', tbk: false, thap: false, thapAfterMode: 'AUTO', thapNeDon: false, thapNeDonStyle: 'AUTO', thapOrbitSpeed: 'FAST', thapMainSkill: '', qht: false, qhtMua: false,
     onlyTowerHetAction: 'FARM', onlyTowerStMax: 0, afterTowerHetAction: 'FARM', afterTowerStMax: 0,
     lienDau: false, lienDauMua: 0, uyThacWhenOut: false, treoMayToiManHinh: true,
     autoApplyGamePrefs: true, autoSellJunk: true };
@@ -599,6 +599,22 @@
 
       var sectMeta = (typeof detectSectAndMainSkill === 'function') ? detectSectAndMainSkill(I) : { sect: '', skill: '', short: '' };
       var smartTgd = (typeof evaluateSmartTgdPolicy === 'function') ? evaluateSmartTgdPolicy(I) : { state: 'DISABLED', tgdUntilMs: 0, note: '' };
+      var evRecipesOut = [];
+      try {
+        if (truth.event && Array.isArray(truth.event.doiArr)) {
+          var evLblMap = { dhb: 'Đại Hồng Bao', hb: 'Hồng Bao', ttsp: 'Tiên Thảo Lộ Đặc Biệt', tt: 'Tiên Thảo Lộ', qht: 'Quế Hoa Tửu' };
+          for (var eri = 0; eri < truth.event.doiArr.length; eri++) {
+            var er = truth.event.doiArr[eri];
+            if (!er || !er[0]) continue;
+            var ek = String(er[0]);
+            var eLbl = evLblMap[ek] || ek;
+            var eCur = er[4] ? ((truth.event.evObj && truth.event.evObj.hbd && truth.event.evObj.hbd[ek]) | 0) : ((truth.event.evSt && truth.event.evSt.doi && truth.event.evSt.doi[ek]) | 0);
+            evRecipesOut.push({ key: ek, label: eLbl, cur: eCur, max: er[3] | 0 });
+          }
+        }
+      } catch (eEvRec) {}
+      var towerEffModeNow = (typeof resolveTowerCombatMode === 'function') ? resolveTowerCombatMode(I) : String(A.cfg.thapAfterMode || 'NORMAL');
+      var towerStyleNow = (typeof resolveOrbitStyle === 'function') ? (resolveOrbitStyle().style || '') : '';
 
       var wbSummary = !A.cfg.wb ? '' : (truth.wb.done
         ? ('Xong' + (truth.wb.rank ? (' (' + truth.wb.rank + ')') : ''))
@@ -678,6 +694,9 @@
         dtUnreach: !!A.dtUnreach,
         expectedMode: String(A._expectedMode || ''),
         actualMode: String(A._actualMode || ''),
+        towerEffectiveMode: towerEffModeNow,
+        towerCombatStyle: towerStyleNow,
+        eventRecipes: evRecipesOut,
         inGameAutoTgd: (typeof readInGameAutoTgd === 'function') ? readInGameAutoTgd() : null
       };
       window.AndroidBridge.onLiveTelemetry(TAB, JSON.stringify(payload));
@@ -1043,7 +1062,10 @@
       delete A.cool.pb_probe;
       if (A.cfg.st && !prevSt) dayClear('stx');
       if (A.cfg.dt && !prevDt) delete A.cool.dt_stall_skip;
-      A.cfg.thapAfterMode = (String(A.cfg.thapAfterMode || '').toUpperCase().trim() === 'ORBIT') ? 'ORBIT' : 'NORMAL';
+      A.cfg.thapAfterMode = (function (m) {
+        var up = String(m || '').toUpperCase().trim();
+        return (up === 'AUTO' || up === 'NORMAL' || up === 'ORBIT' || up === 'CORNER') ? up : 'AUTO';
+      })(A.cfg.thapAfterMode);
       A.cfg.thapNeDon = !!A.cfg.thapNeDon;
       A.cfg.thapNeDonStyle = normalizeOrbitStyleJs(A.cfg.thapNeDonStyle);
       A.cfg.thapOrbitSpeed = normalizeOrbitSpeedJs(A.cfg.thapOrbitSpeed);
@@ -1060,7 +1082,7 @@
       delete A.cool.tower_probe;
     } catch (e) {}
     if (!imm && typeof t === 'number' && t > A.touchK) A.touchK = t;
-    if (!A.cfg.on || A.cfg.thapAfterMode !== 'ORBIT' || isTowerDailyDoneForRun(A.info) || (!A.cfg.thapNeDon && !(A.cfg.afterDailyEnabled && A.cfg.thap && !A.cfg.afterDailyFarm))) {
+    if (!A.cfg.on || !isTowerOrbitEnabled() || isTowerDailyDoneForRun(A.info) || (!A.cfg.thapNeDon && !(A.cfg.afterDailyEnabled && A.cfg.thap && !A.cfg.afterDailyFarm))) {
       try { if (typeof releaseOrbitKeys === 'function') releaseOrbitKeys(); } catch (eRel) {}
       try { if (typeof towerLockSet === 'function') towerLockSet(false); } catch (eTl) {}
     }
@@ -3964,11 +3986,15 @@
       if (window.__pcVisibleInspect === true) return;
       var inTw = (typeof isInTowerNow === 'function') ? !!isInTowerNow() : !!(I && I.tower);
       var twDone = (typeof isTowerDailyDoneForRun === 'function') ? !!isTowerDailyDoneForRun(I) : false;
-      var needOrbitCanvas = !!(inTw && A.cfg.thapAfterMode === 'ORBIT' && !twDone);
+      var wantTowerFlow = !!(A.cfg.on && !twDone && (A._expectedMode === 'tower' || inTw || A.cfg.thapNeDon));
+      var effTwMode = (typeof resolveTowerCombatMode === 'function') ? resolveTowerCombatMode(I) : 'NORMAL';
+      var needOrbitCanvas = !!(wantTowerFlow && (effTwMode === 'ORBIT' || effTwMode === 'CORNER'));
       var wantBlack = !!(A.cfg.treoMayToiManHinh !== false && !needOrbitCanvas);
-      var stateChanged = (A._lastBlackWant !== wantBlack);
+      var wantSaver = !!(wantBlack && !wantTowerFlow);
+      var stateChanged = (A._lastBlackWant !== wantBlack || A._lastSaverWant !== wantSaver);
       if (!stateChanged && !ready('black_pref_sync', 10000)) return;
       A._lastBlackWant = wantBlack;
+      A._lastSaverWant = wantSaver;
 
       var h5 = window.H5;
       var setUiPrefFn = (h5 && typeof h5.G === 'function') ? h5.G('setUiPref') : null;
@@ -3976,8 +4002,8 @@
       if (typeof setUiPrefFn === 'function') {
         var cur = (typeof uiPrefsFn === 'function') ? uiPrefsFn() : null;
         if (wantBlack) {
-          if (!cur || !cur.black || !cur.saver || !cur.noSk || !cur.noAlly) {
-            setUiPrefFn({ black: true, saver: true, noSk: true, noAlly: true });
+          if (!cur || !cur.black || Boolean(cur.saver) !== wantSaver || !cur.noSk || !cur.noAlly) {
+            setUiPrefFn({ black: true, saver: wantSaver, noSk: true, noAlly: true });
             try { var ub1 = document.getElementById('uBlack'); if (ub1) ub1.checked = true; } catch (eUb1) {}
           }
           try {
@@ -3991,8 +4017,8 @@
               cLow.dispatchEvent(new Event('change', { bubbles: true }));
             }
           } catch (eFx) {}
-        } else if (cur && cur.black) {
-          setUiPrefFn({ black: false });
+        } else if (cur && (cur.black || (wantTowerFlow && cur.saver))) {
+          setUiPrefFn({ black: false, saver: false });
           try { var ub0 = document.getElementById('uBlack'); if (ub0) ub0.checked = false; } catch (eUb0) {}
         }
       } else {
@@ -4479,27 +4505,24 @@
   }
 
   async function doiNguyenLieuThua(I) {
+    var rawItems = Array.isArray(A.cfg.doiNguyenLieu) ? A.cfg.doiNguyenLieu : [];
+    var items = [];
+    var seenEv = {};
+    for (var ri = 0; ri < rawItems.length; ri++) {
+      var rawName = String(rawItems[ri] || '').trim();
+      if (!rawName || rawName === '__ALL_OTHERS__' || rawName === '*') continue;
+      var rawKey = cleanUiLabel(rawName);
+      if (rawKey === 'tieu hong bao') rawKey = 'hong bao';
+      if (!rawKey || seenEv[rawKey]) continue;
+      seenEv[rawKey] = true;
+      items.push(rawName);
+    }
+    if (items.length === 0 || dayGet('evAllDone') > 0) return;
+
     var isDaiHongBao = function (name) {
       var lbl = cleanUiLabel(name || '');
       return lbl === 'dai hong bao' || lbl.indexOf('dai hong bao') >= 0;
     };
-    var rawItems = Array.isArray(A.cfg.doiNguyenLieu) ? A.cfg.doiNguyenLieu : [];
-    var items = [];
-    var seenEv = {};
-    var hasAllOthers = false;
-    for (var ri = 0; ri < rawItems.length; ri++) {
-      var rawName = String(rawItems[ri] || '').trim();
-      if (rawName === '__ALL_OTHERS__' || rawName === '*') {
-        hasAllOthers = true;
-        continue;
-      }
-      var rawKey = cleanUiLabel(rawName);
-      if (!rawName || seenEv[rawKey]) continue;
-      seenEv[rawKey] = true;
-      if (isDaiHongBao(rawName)) items.unshift(rawName);
-      else items.push(rawName);
-    }
-    if ((items.length === 0 && !hasAllOthers) || dayGet('evAllDone') > 0) return;
 
     var canChay = function () {
       if (!A.cfg.on || !ranh()) return false;
@@ -4514,7 +4537,7 @@
     if (truthEv.serverConfirmed && !truthEv.active) {
       A.dhbMissingDay = vnDay();
       A.evDomSyncedDay = vnDay();
-      if (hasAllOthers || items.length > 0) {
+      if (items.length > 0) {
         A.cool.evHongBao = Date.now() + 5 * 60000;
       }
       publishLiveTelemetry();
@@ -4545,6 +4568,7 @@
         };
         var findDoiRow = function (wantName) {
           var want = cleanUiLabel(wantName);
+          if (want === 'tieu hong bao') want = 'hong bao';
           for (var idx = 0; idx < doiArr.length; idx++) {
             var r = doiArr[idx];
             if (!r) continue;
@@ -4557,22 +4581,10 @@
         };
 
         var execRpcItems = items.slice();
-        if (hasAllOthers) {
-          var seenR = {};
-          for (var xi = 0; xi < execRpcItems.length; xi++) seenR[cleanUiLabel(execRpcItems[xi])] = true;
-          for (var di = 0; di < doiArr.length; di++) {
-            var dr = doiArr[di];
-            var dl = evKeyMap[dr && dr[0]] || cleanUiLabel((dr && dr[0]) || '');
-            if (!dl || seenR[dl]) continue;
-            seenR[dl] = true;
-            if (dr[0] === 'dhb') execRpcItems.unshift('Đại Hồng Bao');
-            else execRpcItems.push(dl);
-          }
-        }
 
         A.evDomSyncedDay = vnDay();
         A.dhbMissingDay = '';
-        var rpcSeen = 0, rpcAllMax = true, rpcBlockedByDhb = false;
+        var rpcSeen = 0, rpcAllMax = true;
         for (var ei = 0; ei < execRpcItems.length; ei++) {
           var itemName = execRpcItems[ei];
           var foundRow = findDoiRow(itemName);
@@ -4617,18 +4629,11 @@
           else if (rKey === 'hb') daySet('evHb', afterC);
           if (afterC < rMax) {
             rpcAllMax = false;
-            if (rKey === 'dhb' || isDaiHongBao(itemName)) {
-              rpcBlockedByDhb = true;
-              note('[SuKien] Ưu tiên giữ nguyên liệu đổi đủ Đại Hồng Bao (' + afterC + '/' + rMax + ') trước khi đổi loại khác');
-              break;
-            }
           }
         }
         if (rpcSeen === execRpcItems.length && rpcAllMax) {
           dayAdd('evAllDone', 1);
           note('[SuKien] Đã đổi đủ 100% các mục đã chọn hôm nay (server xác nhận)');
-        } else if (rpcBlockedByDhb) {
-          A.cool.evHongBao = Date.now() + 2 * 60000;
         } else if (rpcSeen > 0) {
           A.cool.evHongBao = Date.now() + 4 * 60000;
         }
@@ -4780,7 +4785,6 @@
       for (var i = 0; i < items.length; i++) {
         if (nutTheoTen(items[i])) return true;
       }
-      if (hasAllOthers && discoverAllExchangeNames().length > 0) return true;
       return false;
     };
 
@@ -4811,21 +4815,6 @@
       }
 
       var execItems = items.slice();
-      if (hasAllOthers) {
-        var allShopNames = discoverAllExchangeNames();
-        var execSeen = {};
-        for (var ei = 0; ei < execItems.length; ei++) {
-          execSeen[cleanUiLabel(execItems[ei])] = true;
-        }
-        for (var si = 0; si < allShopNames.length; si++) {
-          var sn = allShopNames[si];
-          var sk = cleanUiLabel(sn);
-          if (!sk || execSeen[sk]) continue;
-          execSeen[sk] = true;
-          if (isDaiHongBao(sn)) execItems.unshift(sn);
-          else execItems.push(sn);
-        }
-      }
 
       var rowTheoTen = function (ten) {
         if (!giftMo()) return null;
@@ -4859,7 +4848,6 @@
       A.evDomSyncedDay = vnDay();
       var evSeen = 0;
       var evAllMax = true;
-      var blockedByDaiHongBao = false;
       for (var q = 0; q < execItems.length; q++) {
         var ten = execItems[q];
         if (!canChay()) break;
@@ -4879,11 +4867,6 @@
             evSeen++;
             if (dFb.n < dFb.mx) {
               evAllMax = false;
-              if (isDaiHongBao(ten)) {
-                blockedByDaiHongBao = true;
-                note('[SuKien] Uu tien giu nguyen lieu doi du Dai Hong Bao (' + dFb.n + '/' + dFb.mx + ') truoc khi doi loai khac');
-                break;
-              }
             }
           } else {
             evAllMax = false;
@@ -4952,12 +4935,6 @@
           if (dAfter.n < dAfter.mx) evAllMax = false;
         } else {
           evAllMax = false;
-        }
-        if (isDaiHongBao(ten) && dAfter !== null && dAfter.n < dAfter.mx) {
-          evAllMax = false;
-          blockedByDaiHongBao = true;
-          note('[SuKien] Uu tien giu nguyen lieu doi du Dai Hong Bao (' + dAfter.n + '/' + dAfter.mx + ') truoc khi doi loai khac');
-          break;
         }
       }
       if (evSeen === execItems.length && evAllMax) {
@@ -6016,7 +5993,7 @@
         var outMins = tm.leftTowerAt > 0 ? Math.max(0, Math.round((now - tm.leftTowerAt) / 60000)) : 0;
         var twSnapEnter = (typeof readExactTowerSnapshot === 'function') ? readExactTowerSnapshot() : null;
         var enterTodayTxt = (twSnapEnter && twSnapEnter.today >= 0) ? (' · ' + twSnapEnter.today + '/' + (twSnapEnter.max || 1000)) : '';
-        var enterModeLbl = (A.cfg.thapAfterMode === 'ORBIT') ? 'Xa em ra' : 'Bình thường';
+        var enterModeLbl = (typeof getTowerModeLabelJs === 'function') ? getTowerModeLabelJs(I) : 'Đánh bình thường';
         if (curFloor > 0 && tm.floor > 0 && curFloor < tm.floor) {
           // Vào lại tầng thấp hơn -> đo lại từ đầu nhưng vẫn giữ mốc tham chiếu lần trước (prevFloor / prevSecPerFloor)
           tm.prevFloor = tm.floor;
@@ -8627,9 +8604,24 @@
     if (hasHeavyInjury(I)) {
       A.koWaitingRecovery = true;
       if (!A.koDetectedAt) A.koDetectedAt = now;
-      if (A._expectedMode === 'tower' && ready('ko_dead_tower_note', 8000)) {
+      var koDeadElapsed = now - (A.koDetectedAt || now);
+      if ((A._expectedMode === 'tower' || (A.towerMetric && A.towerMetric.wasInTower)) && ready('ko_dead_tower_note', 8000)) {
         var twKoFl = (A.towerMetric && A.towerMetric.floor > 0) ? (' tầng ' + A.towerMetric.floor) : '';
         note('💀 Nhân vật gục/trọng thương khi Leo Tháp' + twKoFl + ' -> đang chờ hồi sinh để vào lại Tháp ngay!');
+      }
+      if ((A._expectedMode === 'tower' || (A.towerMetric && A.towerMetric.wasInTower))) {
+        window.__vlmOrbitTowerActive = true;
+        if (koDeadElapsed >= 35000 && A.cfg.on && !isUserControlling(8000)) {
+          A.koDetectedAt = now;
+          try {
+            var h5D = window.H5;
+            var setPrefDead = (h5D && typeof h5D.G === 'function') ? h5D.G('setUiPref') : null;
+            if (typeof setPrefDead === 'function') setPrefDead({ black: false, saver: false });
+          } catch (eDp) {}
+          note('🔄 [Leo Tháp] Kẹt chết không hồi sinh > 35s ở chế độ ẩn -> tự tải lại cửa sổ acc để hồi phục!');
+          setTimeout(function () { try { location.reload(); } catch (eRlDead) {} }, 350);
+          return;
+        }
       }
       if (A.cfg.on && !A._fastDeadTimer) {
         A._fastDeadTimer = setTimeout(function () {
@@ -9096,7 +9088,7 @@
     var afterTowerActive = afterTowerSelected && dailyDone && !towerDone;
     var postTowerFarmActive = postTowerActiveNow && !postTowerStCon;
     var afterFarmActive = (!forceOnlyTower && !!(A.cfg.afterDailyEnabled && !afterTowerSelected && (A.cfg.afterDailyFarm || A.cfg.farmMap)) && dailyDone) || postTowerFarmActive;
-    var towerModeLabel = (A.cfg.thapAfterMode === 'ORBIT') ? 'Xa em ra' : 'Binh thuong';
+    var towerModeLabel = getTowerModeLabelJs(I);
 
     if (forceOnlyTower && !towerDone && justSaved && ready('only_tower_note', 8000)) {
       var rOnly = resolveOrbitStyle();
@@ -9188,8 +9180,9 @@
       A.modeMismatchHits = 0;
     }
 
-    if (want === 'tower' && (inTowerRightNow || mode === 'tower')) {
-      towerLockSet(true);
+    if (want === 'tower') {
+      window.__vlmOrbitTowerActive = true;
+      towerLockSet(inTowerRightNow || mode === 'tower');
     } else {
       towerLockSet(false);
     }
@@ -9976,17 +9969,30 @@
   ];
 
   var KNOWN_SECTS = [
-    { key: 'thieu lam', label: 'Thiếu Lâm' },
-    { key: 'thien vuong', label: 'Thiên Vương' },
-    { key: 'duong mon', label: 'Đường Môn' },
-    { key: 'ngu doc', label: 'Ngũ Độc' },
-    { key: 'nga mi', label: 'Nga Mi' },
-    { key: 'nga my', label: 'Nga Mi' },
-    { key: 'thuy yen', label: 'Thúy Yên' },
-    { key: 'cai bang', label: 'Cái Bang' },
-    { key: 'thien nhan', label: 'Thiên Nhẫn' },
-    { key: 'vo dang', label: 'Võ Đang' },
-    { key: 'con lon', label: 'Côn Lôn' }
+    { key: 'thieu lam', label: 'Thiếu Lâm', abbr: 'TL' },
+    { key: 'shaolin', label: 'Thiếu Lâm', abbr: 'TL' },
+    { key: 'thien vuong', label: 'Thiên Vương', abbr: 'TV' },
+    { key: 'tianwang', label: 'Thiên Vương', abbr: 'TV' },
+    { key: 'duong mon', label: 'Đường Môn', abbr: 'ĐM' },
+    { key: 'tangmen', label: 'Đường Môn', abbr: 'ĐM' },
+    { key: 'ngu doc', label: 'Ngũ Độc', abbr: 'NĐ' },
+    { key: 'wudu', label: 'Ngũ Độc', abbr: 'NĐ' },
+    { key: 'nga mi', label: 'Nga Mi', abbr: 'NM' },
+    { key: 'nga my', label: 'Nga Mi', abbr: 'NM' },
+    { key: 'emei', label: 'Nga Mi', abbr: 'NM' },
+    { key: 'thuy yen', label: 'Thúy Yên', abbr: 'TY' },
+    { key: 'cuiyan', label: 'Thúy Yên', abbr: 'TY' },
+    { key: 'cai bang', label: 'Cái Bang', abbr: 'CB' },
+    { key: 'gaibang', label: 'Cái Bang', abbr: 'CB' },
+    { key: 'thien nhan', label: 'Thiên Nhẫn', abbr: 'TN' },
+    { key: 'tianren', label: 'Thiên Nhẫn', abbr: 'TN' },
+    { key: 'vo dang', label: 'Võ Đang', abbr: 'VĐ' },
+    { key: 'wudang', label: 'Võ Đang', abbr: 'VĐ' },
+    { key: 'con lon', label: 'Côn Lôn', abbr: 'CL' },
+    { key: 'con luan', label: 'Côn Lôn', abbr: 'CL' },
+    { key: 'kunlun', label: 'Côn Lôn', abbr: 'CL' },
+    { key: 'hoa son', label: 'Hoa Sơn', abbr: 'HS' },
+    { key: 'huashan', label: 'Hoa Sơn', abbr: 'HS' }
   ];
 
   function parseCssRgb(fs) {
@@ -10375,10 +10381,11 @@
   function findGameAutoButton() {
     try {
       var md = document.getElementById('modal');
+      var mdOpenCheck = !!(md && !md.classList.contains('hidden'));
       var directIds = ['ctrlBtn', 'autoBtn', 'bAuto', 'btnAuto', 'u20auto', 'autoAtk', 'atkAuto', 'tAuto', 'autoPlay', 'btnTuDanh', 'tuDanhBtn', 'u20Auto'];
       for (var i = 0; i < directIds.length; i++) {
         var el = document.getElementById(directIds[i]);
-        if (el && isVis(el) && !el.disabled && (!md || !md.contains(el))) return el;
+        if (el && (isVis(el) || el.id === 'ctrlBtn') && !el.disabled && (!md || !md.contains(el))) return el;
       }
       var attrEls = document.querySelectorAll(
         '[data-act="auto"], [data-cmd="auto"], [data-btn="auto"], [data-k="auto"], [data-auto], ' +
@@ -10505,6 +10512,12 @@
       if (afterMovePulse && now - O.lastAutoRestoreAt < 90) return false;
 
       var btn = findGameAutoButton();
+      if (!btn) {
+        var directCtrl = document.getElementById('ctrlBtn') || document.getElementById('autoBtn');
+        if (directCtrl && !directCtrl.disabled && !mdOpenCheck) {
+          btn = directCtrl;
+        }
+      }
       var state = detectGameAutoState(btn);
       if (state === 'on') {
         O.autoSawOn = true;
@@ -10585,23 +10598,33 @@
 
   function matchSkillInList(normTxt, list) {
     if (!normTxt) return null;
+    var normSpace = String(normTxt).replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim();
+    var normCompact = normSpace.replace(/\s+/g, '');
     for (var i = 0; i < list.length; i++) {
-      if (normTxt === list[i].key) return list[i];
+      var k = list[i].key;
+      if (normSpace === k || normCompact === k.replace(/\s+/g, '')) return list[i];
     }
     for (var j = 0; j < list.length; j++) {
-      if (normTxt.indexOf(list[j].key) >= 0) return list[j];
+      var k2 = list[j].key;
+      if (normSpace.indexOf(k2) >= 0 || normCompact.indexOf(k2.replace(/\s+/g, '')) >= 0) return list[j];
+    }
+    return null;
+  }
+
+  function findKnownSectEntry(rawSect) {
+    var s = String(rawSect || '').replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim();
+    if (!s) return null;
+    var na = noAccent(s);
+    for (var i = 0; i < KNOWN_SECTS.length; i++) {
+      if (na === KNOWN_SECTS[i].key || na.indexOf(KNOWN_SECTS[i].key) >= 0) return KNOWN_SECTS[i];
     }
     return null;
   }
 
   function normalizeSectLabel(rawSect) {
-    var s = String(rawSect || '').replace(/\s+/g, ' ').trim();
-    if (!s) return '';
-    var na = noAccent(s);
-    for (var i = 0; i < KNOWN_SECTS.length; i++) {
-      if (na.indexOf(KNOWN_SECTS[i].key) >= 0) return KNOWN_SECTS[i].label;
-    }
-    return s;
+    var entry = findKnownSectEntry(rawSect);
+    if (entry) return entry.label;
+    return String(rawSect || '').replace(/\s+/g, ' ').trim();
   }
 
   function toVnInitials(text) {
@@ -10624,8 +10647,12 @@
   }
 
   function formatSectSkillAbbr(sectName, skillName) {
-    var sec = toVnInitials(normalizeSectLabel(sectName));
-    var sk = toVnInitials(skillName);
+    var entry = findKnownSectEntry(sectName);
+    var sec = entry ? entry.abbr : toVnInitials(normalizeSectLabel(sectName));
+    var skNorm = noAccent(skillName || '').replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim();
+    var mSk = skNorm ? (matchSkillInList(skNorm, ORBIT_MELEE_SKILLS) || matchSkillInList(skNorm, ORBIT_RANGED_SKILLS)) : null;
+    var vnSkillLabel = mSk ? mSk.label : (String(skillName || '').indexOf(' ') >= 0 ? String(skillName || '') : '');
+    var sk = vnSkillLabel ? toVnInitials(vnSkillLabel) : '';
     if (sec && sk) return sec + '-' + sk;
     return sec || sk || '';
   }
@@ -10813,18 +10840,40 @@
     return autoDetectTowerCombatProfile();
   }
 
+  function resolveTowerCombatMode(I) {
+    var raw = String((A.cfg && A.cfg.thapAfterMode) || 'AUTO').toUpperCase().trim();
+    if (raw === 'NORMAL' || raw === 'ORBIT' || raw === 'CORNER') return raw;
+    var prof = resolveOrbitStyle();
+    if (prof && prof.style === 'ranged') return 'ORBIT';
+    return 'NORMAL';
+  }
+
+  function getTowerModeLabelJs(I) {
+    var raw = String((A.cfg && A.cfg.thapAfterMode) || 'AUTO').toUpperCase().trim();
+    var eff = resolveTowerCombatMode(I);
+    if (raw === 'CORNER') return 'Ôm góc';
+    if (raw === 'ORBIT') return 'Né quái';
+    if (raw === 'NORMAL') return 'Đánh bình thường';
+    return eff === 'ORBIT' ? 'Tự động (Né quái)' : 'Tự động (Đánh thường)';
+  }
+
   function logTowerCombatProfileOnce() {
     try {
-      if (A.cfg.thapAfterMode !== 'ORBIT') return;
+      var raw = String((A.cfg && A.cfg.thapAfterMode) || 'AUTO').toUpperCase().trim();
+      var effMode = resolveTowerCombatMode(A.info);
       var r = resolveOrbitStyle();
-      var effStyle = r.style || 'ranged';
-      var sig = (r.source || '') + '|' + (r.skill || '') + '|' + (r.sect || '') + '|' + effStyle;
+      var effStyle = r.style || (effMode === 'ORBIT' ? 'ranged' : 'melee');
+      var sig = raw + '|' + effMode + '|' + (r.skill || '') + '|' + (r.sect || '') + '|' + effStyle;
       if (A._lastOrbitStyleLogSig === sig) return;
       A._lastOrbitStyleLogSig = sig;
-      var modeStr = (effStyle === 'melee') ? 'Danh gan (90)' : 'Danh xa (400)';
-      var whoStr = r.skill ? ('Chieu: ' + r.skill) : (r.sect ? ('Phai: ' + r.sect) : 'Mac dinh');
-      var srcStr = (r.source && r.source.indexOf('manual') === 0) ? 'Chon tay' : 'Tu nhan dien';
-      note('[LeoThap] ' + srcStr + ' (' + whoStr + ') -> ' + modeStr);
+      var whoStr = r.skill ? (r.skill + (r.sect ? (' · ' + r.sect) : '')) : (r.sect ? r.sect : 'Chưa rõ chiêu');
+      if (raw === 'AUTO') {
+        note('[LeoThap] Tự nhận diện (' + whoStr + ' · ' + (effStyle === 'ranged' ? 'Đánh xa' : 'Đánh gần') + ') -> Khuyên dùng & chọn: ' + (effMode === 'ORBIT' ? 'Né quái' : 'Đánh bình thường'));
+      } else if (effMode === 'CORNER') {
+        note('[LeoThap] Chế độ Ôm góc (' + whoStr + ')');
+      } else if (effMode === 'ORBIT') {
+        note('[LeoThap] Né quái (' + whoStr + ' -> ' + (effStyle === 'melee' ? 'Đánh gần R90' : 'Đánh xa R400') + ')');
+      }
     } catch (eLogOrb) {}
   }
 
@@ -11029,6 +11078,14 @@
       }
     }
     var failOut = { checked: false, entered: false, exhausted: false, summary: '' };
+    if (enterNow && !isAuthOrProtectedModalOpen() && !isUserControlling(2500)) {
+      try {
+        var mdPre = document.getElementById('modal');
+        if (mdPre && !mdPre.classList.contains('hidden')) {
+          await closeModalCleanly(mdPre);
+        }
+      } catch (eMdCl) {}
+    }
     if (!await ensureHiddenModalReady()) return failOut;
 
     var isShown = function (el) { return isDomUsable(el); };
@@ -11145,18 +11202,20 @@
   function isInTowerNow() {
     try {
       if (isInTbkNow()) return false;
+      var freshApiDead = !!(A.info && !A.info._fallback && (Date.now() - (A.infoFetchedAt || 0)) < 5000);
+      if (A.info && !A.info._fallback) {
+        if (A.info.dead) return false;
+        if (A.info.tower === true) return true;
+      }
       if (A.st && Date.now() - A.stT < 15000) {
         if (A.st.o && A.st.o !== 'game') return false;
-        if (A.st.dead || (typeof A.st.hp === 'number' && A.st.hp <= 0)) return false;
+        if (!freshApiDead && (A.st.dead || (typeof A.st.hp === 'number' && A.st.hp <= 0))) return false;
         if (A.st.noi) {
           var noiS = noAccent(String(A.st.noi)).toLowerCase();
           if (noiS === 'thap' || (noiS.indexOf('thap') >= 0 && noiS.indexOf('baokho') < 0)) return true;
         }
       }
-      if (A.info) {
-        if (A.info.dead) return false;
-        if (A.info.tower === true) return true;
-      }
+      if (A.info && A.info.dead) return false;
       if (readDomModeFallback() === 'tower') {
         var stg = document.getElementById('stageLbl');
         var stTxt = stg ? noAccent(stg.textContent || '') : '';
@@ -11174,7 +11233,8 @@
 
   function isTowerOrbitEnabled() {
     if (!A.cfg.on) return false;
-    if (A.cfg.thapAfterMode !== 'ORBIT') return false;
+    var effMode = (typeof resolveTowerCombatMode === 'function') ? resolveTowerCombatMode(A.info) : 'NORMAL';
+    if (effMode !== 'ORBIT' && effMode !== 'CORNER') return false;
     if (isTowerDailyDoneForRun(A.info)) return false;
     if (A.cfg.thapNeDon) return true;
     return !!(A.cfg.afterDailyEnabled && A.cfg.thap && !A.cfg.afterDailyFarm);
@@ -11734,6 +11794,7 @@
     // Tự hiệu chuẩn hình thoi & quét chấm nhân vật trên Minimap mỗi 85ms
     scanMinimapPixels(now);
 
+    var effTowerMode = resolveTowerCombatMode(A.info);
     var resolved = resolveOrbitStyle();
     var style = resolved.style || 'ranged';
     var params = computeOrbitParams(style, stage.rect);
@@ -11758,6 +11819,62 @@
     var ent = resolveScreenEntities(now, stage);
     var danger = mapPos.hasMapPos ? arenaDangerScore(mapPos.ndx, mapPos.ndy) : 0;
     var centerDist = mapPos.hasMapPos ? (Math.abs(mapPos.ndx) + Math.abs(mapPos.ndy)) : 0;
+
+    // KIỂU 3: ÔM GÓC (CORNER) — chạy về góc an toàn hình thoi để tránh bị quái đánh hội đồng, giữ Auto in-game bật
+    if (effTowerMode === 'CORNER') {
+      if (floorChanged) {
+        O.stuckBeats = 0;
+        O.lastClickAt = 0;
+      }
+      var cornerTargets = [
+        { x: 0, y: 0.72, name: 'Góc Dưới' },
+        { x: 0.72, y: 0, name: 'Góc Phải' },
+        { x: -0.72, y: 0, name: 'Góc Trái' },
+        { x: 0, y: -0.72, name: 'Góc Trên' }
+      ];
+      if (typeof O.cornerIdx !== 'number') O.cornerIdx = 0;
+      var cPt = cornerTargets[O.cornerIdx % cornerTargets.length];
+      if (mapPos.hasMapPos) {
+        var cDist = Math.hypot(mapPos.ndx - cPt.x, mapPos.ndy - cPt.y);
+        if (cDist > 0.16 && (now - (O.lastClickAt || 0)) >= Math.max(150, params.retClickMs || 170)) {
+          var movedC = Math.hypot(mapPos.ndx - O.prevMapX, mapPos.ndy - O.prevMapY);
+          O.prevMapX = mapPos.ndx;
+          O.prevMapY = mapPos.ndy;
+          if (movedC < 0.02) {
+            O.stuckBeats = (O.stuckBeats | 0) + 1;
+            if (O.stuckBeats >= 3) {
+              O.stuckBeats = 0;
+              O.cornerIdx = (O.cornerIdx + 1) % cornerTargets.length;
+              cPt = cornerTargets[O.cornerIdx];
+            }
+          } else {
+            O.stuckBeats = 0;
+          }
+          O.lastClickAt = now;
+          O.lastAt = now;
+          var toCxC = (cPt.x - mapPos.ndx) * 1.45;
+          var toCyC = (cPt.y - mapPos.ndy);
+          var lenCorner = Math.hypot(toCxC, toCyC) || 1;
+          var strideCorner = Math.min(stage.rect.width, stage.rect.height) * 0.34;
+          clickScreenPoint(stage, ent.px + (toCxC / lenCorner) * strideCorner, ent.py + (toCyC / lenCorner) * strideCorner);
+          setTimeout(function () {
+            try { if (A.cfg.on) ensureGameAutoOn(true); } catch (eAc) {}
+          }, params.autoRestoreDelayMs || 55);
+        } else {
+          ensureGameAutoOn(false);
+        }
+      } else {
+        ensureGameAutoOn(false);
+      }
+      if (!O.active) {
+        O.active = true;
+        if (now - O.lastNoteAt > 20000) {
+          O.lastNoteAt = now;
+          note('📐 Leo Tháp: Ôm góc an toàn (' + cPt.name + ' · Tốc độ: ' + params.speedLabel + (O.skillName ? (' · ' + O.skillName) : '') + ')');
+        }
+      }
+      return true;
+    }
 
     if (floorChanged) {
       O.hadTargetInFloor = false;
