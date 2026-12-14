@@ -82,6 +82,7 @@
     koWaitingRecovery: false,
     koDetectedAt: 0,
     lastDeadRecovAt: 0,
+    towerOutsideFailStreak: 0,
     lastSellJunkAt: 0,
     gamePrefsAppliedSession: false,
     activeLbstBossKey: '',
@@ -6013,18 +6014,25 @@
       if (!tm.wasInTower) {
         tm.wasInTower = true;
         var outMins = tm.leftTowerAt > 0 ? Math.max(0, Math.round((now - tm.leftTowerAt) / 60000)) : 0;
+        var twSnapEnter = (typeof readExactTowerSnapshot === 'function') ? readExactTowerSnapshot() : null;
+        var enterTodayTxt = (twSnapEnter && twSnapEnter.today >= 0) ? (' · ' + twSnapEnter.today + '/' + (twSnapEnter.max || 1000)) : '';
+        var enterModeLbl = (A.cfg.thapAfterMode === 'ORBIT') ? 'Xa em ra' : 'Bình thường';
         if (curFloor > 0 && tm.floor > 0 && curFloor < tm.floor) {
           // Vào lại tầng thấp hơn -> đo lại từ đầu nhưng vẫn giữ mốc tham chiếu lần trước (prevFloor / prevSecPerFloor)
           tm.prevFloor = tm.floor;
           tm.prevSecPerFloor = tm.secPerFloor;
           tm.floor = curFloor;
           tm.floorEnteredAt = now;
-          note('đo lại Tháp từ tầng ' + curFloor + ' (lần trước: tầng ' + tm.prevFloor + ', ngoài Tháp ' + outMins + ' phút)');
+          note('🏔️ Vào lại Tháp tầng ' + curFloor + enterTodayTxt + ' (lần trước: tầng ' + tm.prevFloor + ', ngoài Tháp ' + outMins + 'p · ' + enterModeLbl + ')');
         } else {
           tm.floorEnteredAt = now;
           if (curFloor > 0) tm.floor = curFloor;
+          if (ready('tw_enter_note', 6000)) {
+            note('🏔️ Vào Leo Tháp' + (tm.floor > 0 ? (' tầng ' + tm.floor) : '') + enterTodayTxt + ' (' + enterModeLbl + ')');
+          }
         }
         tm.leftTowerAt = 0;
+        A.towerOutsideFailStreak = 0;
       } else if (curFloor > 0) {
         if (tm.floor > 0 && curFloor > tm.floor) {
           var elapsedSec = Math.max(1, Math.round((now - (tm.floorEnteredAt || now)) / 1000));
@@ -6034,11 +6042,23 @@
           tm.floorEnteredAt = now;
         }
         tm.floor = curFloor;
+        if (ready('tw_progress_note', 60000)) {
+          var twSnapProg = (typeof readExactTowerSnapshot === 'function') ? readExactTowerSnapshot() : null;
+          var progTxt = (twSnapProg && twSnapProg.today >= 0) ? (' (' + twSnapProg.today + '/' + (twSnapProg.max || 1000) + ')') : '';
+          var fpmVal = tm.secPerFloor > 0 ? (Math.round((60 / tm.secPerFloor) * 10) / 10) : 0;
+          note('📊 Đang Leo Tháp: tầng ' + curFloor + progTxt + (fpmVal > 0 ? (' · ~' + fpmVal + ' tầng/phút') : ''));
+        }
       }
     } else {
       if (tm.wasInTower) {
         tm.wasInTower = false;
         tm.leftTowerAt = now;
+        if (A._expectedMode === 'tower' && A.cfg.on && ready('tw_left_warn', 6000)) {
+          var deadNow = hasHeavyInjury(I);
+          note(deadNow
+            ? ('💀 Nhân vật gục/trọng thương khi Leo Tháp' + (tm.floor > 0 ? (' tầng ' + tm.floor) : '') + ' -> hồi phục nhanh & quay lại Tháp ngay!')
+            : ('⚠️ Nhân vật vừa rời map Tháp' + (tm.floor > 0 ? (' tầng ' + tm.floor) : '') + ' -> kiểm tra & ép quay lại Tháp ngay!'));
+        }
       }
       if (tm.floor > 0 && tm.leftTowerAt > 0) {
         var outsideMin = Math.max(0, Math.floor((now - tm.leftTowerAt) / 60000));
@@ -8603,24 +8623,50 @@
 
     var forceOnlyTower = !!A.cfg.thapNeDon;
 
-    // 2. Chờ hồi phục sau khi gục (hết trọng thương & HP/MP >= 95%) trước khi vào lại Tháp
+    // 2. Hồi phục nhanh sau khi gục/trọng thương -> quay lại Tháp ngay, không chờ lâu bên ngoài
     if (hasHeavyInjury(I)) {
       A.koWaitingRecovery = true;
       if (!A.koDetectedAt) A.koDetectedAt = now;
+      if (A._expectedMode === 'tower' && ready('ko_dead_tower_note', 8000)) {
+        var twKoFl = (A.towerMetric && A.towerMetric.floor > 0) ? (' tầng ' + A.towerMetric.floor) : '';
+        note('💀 Nhân vật gục/trọng thương khi Leo Tháp' + twKoFl + ' -> đang chờ hồi sinh để vào lại Tháp ngay!');
+      }
+      if (A.cfg.on && !A._fastDeadTimer) {
+        A._fastDeadTimer = setTimeout(function () {
+          A._fastDeadTimer = 0;
+          if (!A.busy && A.cfg.on) tick().catch(function () {});
+        }, 1200);
+      }
       return;
     }
     if (A.koWaitingRecovery) {
       var ratios = getHpMpRatio(I);
-      var recoveredEnough = (ratios.hp >= 0.95 && ratios.mp >= 0.95) || (now - (A.koDetectedAt || now) > 25000);
+      // Không đợi cứng 25s tới 95% HP/MP ở ngoài Luyện Công: chỉ cần hồi xong trọng thương + tối đa 2.5s (hoặc HP >= 35% & MP >= 25%) là vào thẳng Tháp
+      var recoveredEnough = (ratios.hp >= 0.35 && ratios.mp >= 0.25) || (now - (A.koDetectedAt || now) >= 2500);
       if (!recoveredEnough) {
-        if (ready('ko_wait_note', 10000)) {
-          note('đang hồi phục sau gục (HP ' + Math.round(ratios.hp * 100) + '% · MP ' + Math.round(ratios.mp * 100) + '%) trước khi vào Tháp');
+        if (ready('ko_wait_note', 8000)) {
+          note('⚡ Đang hồi nhanh sau gục (HP ' + Math.round(ratios.hp * 100) + '% · MP ' + Math.round(ratios.mp * 100) + '%) -> chuẩn bị vào Tháp ngay...');
+        }
+        if (A.cfg.on && !A._fastDeadTimer) {
+          A._fastDeadTimer = setTimeout(function () {
+            A._fastDeadTimer = 0;
+            if (!A.busy && A.cfg.on) tick().catch(function () {});
+          }, 900);
         }
         return;
       }
       A.koWaitingRecovery = false;
       A.koDetectedAt = 0;
+      A.lastDeadRecovAt = now;
       delete A.cool.mode_tower;
+      delete A.cool.tower_soft_limit;
+      delete A.cool.tower_reenter;
+      A.towerRejectCount = 0;
+      A.towerStuckDomSince = 0;
+      A.pendingTick = true;
+      if (A._expectedMode === 'tower' && ready('ko_reenter_note', 4000)) {
+        note('⚡ Đã hồi sinh (HP ' + Math.round(ratios.hp * 100) + '%) -> quay lại Leo Tháp ngay!');
+      }
     }
 
     if (forceOnlyTower) {
@@ -9207,18 +9253,27 @@
         }
       }
     } else if (want === 'tower') {
-      if (I.dead || I.sat || I.dg) return;
-      if (!justSaved && isUserControlling(3500)) return;
+      if (I.dead || I.sat || I.dg) {
+        if (I.dead && A.cfg.on && !A._fastDeadTimer) {
+          A._fastDeadTimer = setTimeout(function () {
+            A._fastDeadTimer = 0;
+            if (!A.busy && A.cfg.on) tick().catch(function () {});
+          }, 1200);
+        }
+        return;
+      }
+      if (!justSaved && isUserControlling(2200)) return;
       var domModeTower = readDomModeFallback();
       if (inTowerRightNow) {
         A.towerStuckDomSince = 0;
         A.towerRejectCount = 0;
         A.towerTryAt = 0;
+        A.towerOutsideFailStreak = 0;
         delete A.cool.tower_soft_limit;
         var towerSig = 'tower:' + towerModeLabel;
         if (!forceOnlyTower && afterTowerActive && A._lastAfterDailyLogSig !== towerSig) {
           A._lastAfterDailyLogSig = towerSig;
-          note('Xong hoat dong -> Leo Thap (' + towerModeLabel + ')');
+          note('🏔️ Xong hoạt động -> Leo Tháp (' + towerModeLabel + ')');
         }
         ensureGameAutoOn(false);
         logTowerCombatProfileOnce();
@@ -9228,59 +9283,103 @@
           dayAdd('thap1000Done', 1);
           A.towerRejectCount = 0;
           A.towerTryAt = 0;
+          A.towerOutsideFailStreak = 0;
           towerLockSet(false);
           try { if (typeof releaseOrbitKeys === 'function') releaseOrbitKeys(); } catch (eRelLim) {}
-          note('Da du 1000 tang thap hom nay -> chuyen che do sau Thap');
+          note('🏆 Đạt mốc 1000 tầng Tháp hôm nay -> chuyển chế độ sau Tháp');
           A.pendingTick = true;
           return;
         }
-        if (A.towerTryAt && (now - A.towerTryAt >= 4500)) {
+        if (A.towerTryAt && (now - A.towerTryAt >= 3200)) {
           A.towerRejectCount = (A.towerRejectCount | 0) + 1;
           A.towerTryAt = 0;
-          if (A.towerRejectCount >= 2 && ready('tower_probe', 30000)) {
-            var twProbe = await probeTowerInQuestTab();
+          if (A.towerRejectCount >= 1) {
+            // Thu vao truc tiep qua nut #gThapVao trong bang Thap + kiem tra moc 1000 tang
+            var twProbe = await probeTowerInQuestTab(true);
             if (twProbe && twProbe.checked && twProbe.exhausted) {
               dayAdd('thap1000Done', 1);
               A.towerRejectCount = 0;
+              A.towerOutsideFailStreak = 0;
               towerLockSet(false);
               try { if (typeof releaseOrbitKeys === 'function') releaseOrbitKeys(); } catch (eRelPrb) {}
-              note('Xac minh Thap da het 1000 tang hom nay (' + (twProbe.summary || '1000/1000') + ') -> chuyen che do sau Thap');
+              note('🏆 Xác minh Tháp đã hết 1000 tầng hôm nay (' + (twProbe.summary || '1000/1000') + ') -> chuyển chế độ sau Tháp');
               A.pendingTick = true;
+              return;
+            }
+            if ((twProbe && twProbe.entered) || isInTowerNow()) {
+              A.towerRejectCount = 0;
+              A.towerOutsideFailStreak = 0;
+              A.towerStuckDomSince = 0;
+              note('🏔️ Đã bấm nút Vào Tháp (#gThapVao) -> quay lại Leo Tháp ngay (' + towerModeLabel + ')');
               return;
             }
           }
           if (A.towerRejectCount >= 3) {
             A.towerRejectCount = 0;
-            A.cool.tower_soft_limit = now + 10 * 60000;
+            A.towerOutsideFailStreak = (A.towerOutsideFailStreak | 0) + 1;
+            if (A.towerOutsideFailStreak >= 2 && A.cfg.on && !isUserControlling(8000)) {
+              A.towerOutsideFailStreak = 0;
+              note('🔄 [Leo Tháp] Bị đẩy ngoài Tháp không vào lại được (nghi lag) -> tự tải lại cửa sổ acc để khôi phục!');
+              setTimeout(function () { try { location.reload(); } catch (eRlTw) {} }, 350);
+              return;
+            }
+            // Khong khoa 10 phut: chi tam nghi ngan 20s roi ep vao lai
+            A.cool.tower_soft_limit = now + 20000;
             towerLockSet(false);
             try { if (typeof releaseOrbitKeys === 'function') releaseOrbitKeys(); } catch (eRelSoft) {}
-            note('Khong vao lai duoc Thap sau 3 lan (co the du 1000 tang) -> tam chuyen hoat dong sau Thap 10p');
+            note('⚠️ Chưa vào lại được Tháp sau 3 lần thử (có thể lag) -> thử lại sau 20s');
             A.pendingTick = true;
             return;
           }
         }
-        if (!justSaved && (!ranh() || !ready('mode_tower', 4500))) return;
-        A.cool.mode_tower = Date.now() + 4500;
+        if (!justSaved && (isUserControlling(2200) || !ready('mode_tower', 1800))) return;
+        A.cool.mode_tower = Date.now() + 1800;
         if (domModeTower === 'tower') {
           if (!A.towerStuckDomSince) A.towerStuckDomSince = now;
-          if (now - A.towerStuckDomSince >= 8000 && ready('tower_reenter', 15000)) {
+          if (now - A.towerStuckDomSince >= 2800 && ready('tower_reenter', 5000)) {
             A.towerStuckDomSince = now;
+            if (ready('tw_stuck_warn', 10000)) {
+              note('⚠️ Đang lệch ngoài map Tháp (Chế độ: Leo Tháp nhưng chưa ở trong Tháp) -> ép vào lại Tháp ngay!');
+            }
+            var twFallbackRes = await probeTowerInQuestTab(true);
+            if ((twFallbackRes && twFallbackRes.entered) || isInTowerNow()) {
+              A.towerTryAt = 0;
+              A.towerRejectCount = 0;
+              A.towerOutsideFailStreak = 0;
+              A._lastAfterDailyLogSig = 'tower:' + towerModeLabel;
+              note((forceOnlyTower ? 'Chỉ Leo Tháp: ' : 'Xong hoạt động -> ') + 'Vào lại Tháp qua #gThapVao (' + towerModeLabel + ')');
+              logTowerCombatProfileOnce();
+              return;
+            }
             await switchMode('farm');
-            await sleep(320);
+            await sleep(280);
             if (await switchMode('tower')) {
               A.towerTryAt = Date.now();
               A._lastAfterDailyLogSig = 'tower:' + towerModeLabel;
-              note((forceOnlyTower ? 'Chi Leo Thap: ' : 'Xong hoat dong -> ') + 'Vao lai Leo Thap (' + towerModeLabel + ')');
+              note((forceOnlyTower ? 'Chỉ Leo Tháp: ' : 'Xong hoạt động -> ') + 'Ép vào lại Leo Tháp (' + towerModeLabel + ')');
               logTowerCombatProfileOnce();
             }
           }
         } else {
           A.towerStuckDomSince = 0;
+          if (ready('tw_out_warn', 15000) && A.towerMetric && A.towerMetric.floor > 0 && mode !== 'tower') {
+            note('⚠️ Đang ở ngoài Tháp (' + (MODE_VI[mode] || mode) + ') -> chuyển ngay vào Leo Tháp (' + towerModeLabel + ')');
+          }
           if (await switchMode('tower')) {
             A.towerTryAt = Date.now();
             A._lastAfterDailyLogSig = 'tower:' + towerModeLabel;
-            note((forceOnlyTower ? 'Chi Leo Thap: ' : 'Xong hoat dong -> ') + 'Chuyen Leo Thap (' + towerModeLabel + ')');
+            note((forceOnlyTower ? 'Chỉ Leo Tháp: ' : 'Xong hoạt động -> ') + 'Chuyển Leo Tháp (' + towerModeLabel + ')');
             logTowerCombatProfileOnce();
+          } else {
+            var twDirectRes = await probeTowerInQuestTab(true);
+            if ((twDirectRes && twDirectRes.entered) || isInTowerNow()) {
+              A.towerTryAt = 0;
+              A.towerRejectCount = 0;
+              note('🏔️ Vào Leo Tháp trực tiếp qua #gThapVao (' + towerModeLabel + ')');
+              logTowerCombatProfileOnce();
+            } else {
+              A.towerTryAt = Date.now();
+            }
           }
         }
       }
@@ -9644,10 +9743,19 @@
     try {
       var I0 = await info();
       if (!I0) return;
-      if (A.cfg.on && (A.infoFailStreak | 0) >= 5 && !isUserControlling(15000)) {
+      var infoFailLim = (A._expectedMode === 'tower' || (A.towerMetric && A.towerMetric.wasInTower)) ? 3 : 5;
+      var towerH5LagFreeze = !!(
+        A._expectedMode === 'tower' &&
+        I0._fallback &&
+        A.stT > 0 &&
+        (Date.now() - A.stT >= 28000)
+      );
+      if (A.cfg.on && ((A.infoFailStreak | 0) >= infoFailLim || towerH5LagFreeze) && !isUserControlling(15000)) {
         A.infoFailStreak = 0;
-        note('[Auto] Phat hien tab ngam mat phan hoi cau game 5 nhip -> tu dong tai lai tab de khoi phuc');
-        setTimeout(function () { try { location.reload(); } catch (eRl) {} }, 400);
+        note(towerH5LagFreeze
+          ? '🔄 [Leo Tháp] Phát hiện lag/treo cầu game H5 (>28s không phản hồi) -> tự tải lại cửa sổ acc để khôi phục!'
+          : '🔄 [Auto] Phát hiện mất phản hồi cầu game (' + infoFailLim + ' nhịp) -> tự tải lại cửa sổ acc để khôi phục');
+        setTimeout(function () { try { location.reload(); } catch (eRl) {} }, 350);
         return;
       }
       await syncServerTruthAux(I0);
@@ -9767,6 +9875,13 @@
       if (A.pendingTick && A.cfg.on) {
         A.pendingTick = false;
         setTimeout(function () { tick().catch(function () {}); }, 180);
+      } else if (A.cfg.on && A._expectedMode === 'tower' && !isInTowerNow() &&
+          !(A.cool && A.cool.tower_soft_limit && Date.now() < A.cool.tower_soft_limit) &&
+          !A._towerFastRetryTimer) {
+        A._towerFastRetryTimer = setTimeout(function () {
+          A._towerFastRetryTimer = 0;
+          if (!A.busy && A.cfg.on) tick().catch(function () {});
+        }, 2800);
       }
     }
   }
@@ -10901,16 +11016,19 @@
     return false;
   }
 
-  async function probeTowerInQuestTab() {
+  async function probeTowerInQuestTab(enterNow) {
     var snapSrv = readExactTowerSnapshot();
     if (snapSrv && snapSrv.fromServer) {
-      return {
-        checked: true,
-        exhausted: !!snapSrv.du,
-        summary: snapSrv.today + '/' + snapSrv.max + ' tang (server)'
-      };
+      if (snapSrv.du || !enterNow) {
+        return {
+          checked: true,
+          entered: false,
+          exhausted: !!snapSrv.du,
+          summary: snapSrv.today + '/' + snapSrv.max + ' tang (server)'
+        };
+      }
     }
-    var failOut = { checked: false, exhausted: false, summary: '' };
+    var failOut = { checked: false, entered: false, exhausted: false, summary: '' };
     if (!await ensureHiddenModalReady()) return failOut;
 
     var isShown = function (el) { return isDomUsable(el); };
@@ -10991,12 +11109,17 @@
       var rawTxt = noAccent(root.textContent || '').replace(/\s+/g, ' ').trim();
       var gThapVao = root.querySelector('#gThapVao');
       var gThapRa = root.querySelector('#gThapRa');
+      if (enterNow && gThapVao && !gThapVao.disabled) {
+        try { gThapVao.click(); } catch (eGv0) { try { dispatchRealUiClick(gThapVao); } catch (eGv1) {} }
+        await sleep(450);
+        return { checked: true, entered: true, exhausted: false, summary: 'bam #gThapVao' };
+      }
       if ((gThapVao && !gThapVao.disabled) || gThapRa) {
-        return { checked: true, exhausted: false, summary: 'con luot leo thap' };
+        return { checked: true, entered: !!gThapRa, exhausted: false, summary: 'con luot leo thap' };
       }
       var hasLimText = isTower1000LimitText(rawTxt);
       if (hasLimText) {
-        return { checked: true, exhausted: true, summary: '1000 tang/ngay' };
+        return { checked: true, entered: false, exhausted: true, summary: '1000 tang/ngay' };
       }
       return failOut;
     } finally {

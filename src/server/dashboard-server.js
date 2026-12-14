@@ -354,7 +354,7 @@ export function createDashboardServer({ store, coordinator, shutdownToken = '', 
         const id = decodeURIComponent(accActionMatch[1]);
         const action = accActionMatch[2];
         if (action === 'start') await coordinator.startAccount(id, { bypassStagger: true });
-        else if (action === 'stop') await coordinator.stopAccount(id);
+        else if (action === 'stop') await coordinator.stopAccount(id, { manualPause: true });
         else if (action === 'visible') await coordinator.openVisibleInspector(id);
         else if (action === 'transfer') {
           const resTransfer = await coordinator.runTransferForAccount(id, { manual: true });

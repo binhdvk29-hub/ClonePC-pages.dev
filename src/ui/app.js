@@ -150,12 +150,13 @@ function ensureDrafts() {
   }
 }
 
-function statusMeta(st) {
+function statusMeta(st, rt = null) {
   if (st === 'RUNNING') return { dot: 'g', cls: 'st-g', label: 'ẩn · đang chạy' };
   if (st === 'PAUSED_VISIBLE') return { dot: 'y', cls: 'st-y', label: 'đang mở game' };
   if (st === 'TRANSFERRING') return { dot: 'y', cls: 'st-y', label: 'đang dồn Thư' };
   if (st === 'STARTING' || st === 'LOGGING_IN') return { dot: 'y', cls: 'st-y', label: 'đang vào game…' };
   if (st === 'ERROR') return { dot: 'r', cls: 'st-r', label: 'lỗi' };
+  if (rt && rt.manualPaused) return { dot: 'y', cls: 'st-y', label: '⏸ dừng tay' };
   return { dot: '', cls: '', label: 'tạm dừng' };
 }
 
@@ -168,6 +169,7 @@ function buildActivitySummary(acc) {
   const wantsTower = Boolean(acc.autoConfig?.thapNeDon || (acc.autoConfig?.afterDailyEnabled && acc.autoConfig?.thap && !acc.autoConfig?.afterDailyFarm));
 
   const tags = [];
+  if (rt.status === 'STOPPED' && rt.manualPaused) tags.push(`<span class="badge-mini warn" title="Đã bấm Dừng thủ công — không tự đăng nhập lại cho tới khi bấm Chạy / Chạy tất cả">⏸ Dừng tay</span>`);
   if (isDoneToday) tags.push(`<span class="badge-mini ok">✓ Xong ngày</span>`);
   if (rt.status === 'RUNNING' && tel.blackScreenOn === true) {
     tags.push(`<span class="badge-mini info" title="Đang bật màn hình đen + giảm lowFx">🌑</span>`);
@@ -228,7 +230,7 @@ function renderTableAndSummary() {
   } else {
     tbody.innerHTML = displayAccounts.map((acc) => {
       const rt = acc.runtime || {};
-      const st = statusMeta(rt.status);
+      const st = statusMeta(rt.status, rt);
       const px = pxMap.get(acc.proxyGroupId || 'direct');
       const ipName = acc.effectiveProxyName || px?.name || acc.proxyGroupId || 'direct';
       const isVpn = String(acc.effectiveProxyGroupId || '').startsWith('auto-warp-') || px?.type === 'wireguard';
@@ -545,7 +547,7 @@ function renderBasicTab(body, acc) {
   const rt = acc.runtime || {};
   const tel = rt.telemetry || {};
   const px = (state.proxyGroups || []).find((g) => g.id === (acc.proxyGroupId || 'direct'));
-  const st = statusMeta(rt.status);
+  const st = statusMeta(rt.status, rt);
   const dnlArr = Array.isArray(draftAcc?.autoConfig?.doiNguyenLieu) ? draftAcc.autoConfig.doiNguyenLieu : [];
   const dhbOn = dnlArr.some((x) => normDnl(x).includes('dai hong bao'));
   const smartTgdAlertHtml = buildSmartTgdAlertHtml(acc);
@@ -1704,7 +1706,7 @@ document.getElementById('btnRowStop').onclick = async () => {
   if (!acc) return;
   try {
     await api(`/api/accounts/${encodeURIComponent(acc.id)}/stop`, 'POST');
-    toast(`Đã dừng [${acc.charName || acc.username}]`);
+    toast(`Đã dừng [${acc.charName || acc.username}] (sẽ không tự đăng nhập lại tới khi bấm Chạy tất cả)`);
   } catch (e) { alert(e.message); }
 };
 document.getElementById('btnRowTransfer').onclick = async () => {

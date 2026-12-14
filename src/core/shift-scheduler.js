@@ -546,6 +546,7 @@ export function selectNextAccountsForDynamicQueue({
   accounts = [],
   runningIds = new Set(),
   pausedIds = new Set(),
+  manualPausedIds = new Set(),
   proxyGroups = [],
   settings = {},
   vnDate = '',
@@ -569,13 +570,13 @@ export function selectNextAccountsForDynamicQueue({
     onlineByGroup.set(pid, (onlineByGroup.get(pid) || 0) + 1);
   }
 
-  const remainingTodayCount = accounts.filter((a) => accountNeedsPhase1Daily(a, vnDate)).length;
+  const remainingTodayCount = accounts.filter((a) => !manualPausedIds.has(a.id) && accountNeedsPhase1Daily(a, vnDate)).length;
   const evalInfo = computeTowerSpeedEvaluation(accounts, vnDate, nowMs);
   const inTowerPhase = remainingTodayCount === 0;
 
   const vnClock = getVnClock(nowMs);
   const eligibleIdle = accounts.filter((a) => {
-    if (!a.enabled || activeIds.has(a.id)) return false;
+    if (!a.enabled || activeIds.has(a.id) || manualPausedIds.has(a.id)) return false;
     const defUntil = Number(a.dailyProgress?.tgdDeferredUntilMs || 0);
     if (!a.keepRunningAfterDaily && defUntil > nowMs) return false;
     return true;
@@ -783,6 +784,7 @@ export function selectBossHkWavePlan({
   accounts = [],
   runningAccounts = [],
   pausedIds = new Set(),
+  manualPausedIds = new Set(),
   timedOutIds = new Set(),
   proxyGroups = [],
   settings = {},
@@ -790,7 +792,7 @@ export function selectBossHkWavePlan({
   vnDate = ''
 }) {
   const groupsById = new Map(proxyGroups.map((g) => [g.id, g]));
-  const enabledAccounts = accounts.filter((a) => a.enabled);
+  const enabledAccounts = accounts.filter((a) => a.enabled && !manualPausedIds.has(a.id));
   const activeGroupIds = new Set(
     enabledAccounts.map((a) => (groupsById.has(a.proxyGroupId) ? a.proxyGroupId : 'direct'))
   );
@@ -916,6 +918,7 @@ export function computeQueueOrderPreview({
   accounts = [],
   runningIds = new Set(),
   pausedIds = new Set(),
+  manualPausedIds = new Set(),
   timedOutIds = new Set(),
   proxyGroups = [],
   settings = {},
@@ -933,6 +936,7 @@ export function computeQueueOrderPreview({
     accounts,
     runningIds,
     pausedIds,
+    manualPausedIds,
     proxyGroups,
     settings: dynSettings,
     vnDate,
@@ -967,6 +971,7 @@ export function computeQueueOrderPreview({
     accounts,
     runningAccounts,
     pausedIds,
+    manualPausedIds,
     timedOutIds,
     proxyGroups,
     settings,

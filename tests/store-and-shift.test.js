@@ -955,3 +955,44 @@ test('Server-Truth First: strict daily gates (PB, KNB, DHB bag, Event, TBK, ST) 
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('manualPausedIds blocks auto-login across dynamic queue, boss HK wave & queue preview', () => {
+  const accounts = [
+    { id: 'a1', username: 'c1', role: 'CLONE', enabled: true, proxyGroupId: 'direct', autoConfig: { dt: true } },
+    { id: 'a2', username: 'c2', role: 'CLONE', enabled: true, proxyGroupId: 'direct', autoConfig: { dt: true } }
+  ];
+  const dyn = selectNextAccountsForDynamicQueue({
+    accounts,
+    runningIds: new Set(),
+    pausedIds: new Set(),
+    manualPausedIds: new Set(['a1']),
+    proxyGroups: [],
+    settings: { maxAccountsPerIp: 8 },
+    vnDate: '2026-12-14'
+  });
+  assert.deepEqual(dyn.toStart.map((x) => x.account.id), ['a2']);
+
+  const boss = selectBossHkWavePlan({
+    accounts,
+    runningAccounts: [],
+    pausedIds: new Set(),
+    manualPausedIds: new Set(['a1']),
+    proxyGroups: [],
+    settings: {},
+    bossWindow: { active: true, phase: 'FIGHT', slotId: '2026-12-14_720' },
+    vnDate: '2026-12-14'
+  });
+  assert.deepEqual(boss.toStart.map((a) => a.id), ['a2']);
+  assert.equal(boss.totalEnabled, 1);
+
+  const preview = computeQueueOrderPreview({
+    accounts,
+    runningIds: new Set(),
+    pausedIds: new Set(),
+    manualPausedIds: new Set(['a1']),
+    proxyGroups: [],
+    settings: {},
+    vnDate: '2026-12-14'
+  });
+  assert.deepEqual(preview.dailyQueue.map((x) => x.id), ['a2']);
+});

@@ -59,6 +59,8 @@ export class Coordinator extends EventEmitter {
 
     // Runtime state per accountId
     this.workers = new Map();
+    // Accounts manually stopped by user (won't auto-relogin until user clicks Chạy or Chạy tất cả)
+    this.manualPausedIds = new Set();
     // Active shift index & metadata per proxyGroupId
     this.shiftState = new Map();
     this.logs = [];
@@ -119,9 +121,15 @@ export class Coordinator extends EventEmitter {
         heapMb: 0,
         startedAt: null,
         lastSeenAt: null,
+        lastTelemetryAt: 0,
         lastTransferAt: null,
         lastAutoPushAt: 0,
         lastReloadAt: null,
+        retryingSince: null,
+        evalFailStreak: 0,
+        cdpRecovering: false,
+        lastCdpRecoverAt: 0,
+        manualPaused: false,
         lastGcAt: Date.now(),
         loadingSince: null,
         lastStuckReloadAt: 0,
@@ -366,6 +374,11 @@ export class Coordinator extends EventEmitter {
     if (!acc) throw new Error('Không tìm thấy tài khoản');
 
     const rt = this._getRuntime(accountId);
+    rt.manualPaused = false;
+    this.manualPausedIds.delete(accountId);
+    rt.evalFailStreak = 0;
+    rt.retryingSince = null;
+    rt.lastTelemetryAt = 0;
     if (['STARTING', 'LOGGING_IN', 'RUNNING', 'TRANSFERRING'].includes(rt.status)) {
       return rt;
     }
@@ -517,11 +530,22 @@ export class Coordinator extends EventEmitter {
 
         page.onCdp('Inspector.detached', () => {
           if (runtime.status !== 'STOPPED' && runtime.status !== 'PAUSED_VISIBLE') {
+            const wasActiveRun = ['LOGGING_IN', 'RUNNING', 'STARTING'].includes(runtime.status);
             runtime.status = 'ERROR';
             runtime.error = 'Tab bị đóng đột ngột';
             runtime.page = null;
             runtime.closePage = null;
             this._emitState();
+            if (wasActiveRun && !runtime.manualPaused && !runtime.finishingOut && !runtime.cdpRecovering) {
+              runtime.cdpRecovering = true;
+              this._log(accountId, `⚠️ [${freshAcc.username}] Cửa sổ tab bị đóng/treo đột ngột -> tự mở lại sau 1.5s`, 'warn');
+              setTimeout(() => {
+                runtime.cdpRecovering = false;
+                if (!this.manualPausedIds.has(accountId) && runtime.status !== 'PAUSED_VISIBLE' && runtime.status !== 'STOPPED') {
+                  this.startAccount(accountId, { bypassStagger: true }).catch(() => {});
+                }
+              }, 1500);
+            }
           }
         });
 
@@ -541,9 +565,13 @@ export class Coordinator extends EventEmitter {
     return this._enqueueStaggered(launchFn);
   }
 
-  async stopAccount(accountId, { gracefulLogout = false, allowUyThac = true } = {}) {
+  async stopAccount(accountId, { gracefulLogout = false, allowUyThac = true, manualPause = false } = {}) {
     const rt = this._getRuntime(accountId);
     const acc = this.store.getAccount(accountId);
+    if (manualPause) {
+      rt.manualPaused = true;
+      this.manualPausedIds.add(accountId);
+    }
     this._flushRunMeter(accountId, rt, getVnClock().vnDate, true);
     rt.launchGen = (rt.launchGen || 0) + 1;
     let uyThacStarted = false;
@@ -581,11 +609,16 @@ export class Coordinator extends EventEmitter {
     rt.effectiveProxyGroupId = '';
     rt.autoInstalled = false;
     rt.heapMb = 0;
+    rt.retryingSince = null;
+    rt.loadingSince = null;
+    rt.evalFailStreak = 0;
     this._log(
       accountId,
-      gracefulLogout
-        ? (uyThacStarted ? '🌙 Đã bật Ủy Thác (Treo máy offline) & tắt tab nhường slot' : 'Đã đăng xuất sạch & tắt tab (đổi ca)')
-        : 'Đã dừng tài khoản'
+      manualPause
+        ? `⏸ [${acc?.username || accountId}] Đã dừng thủ công → giữ ngoại tuyến, không tự đăng nhập lại cho tới khi bấm Chạy / Chạy tất cả`
+        : gracefulLogout
+          ? (uyThacStarted ? '🌙 Đã bật Ủy Thác (Treo máy offline) & tắt tab nhường slot' : 'Đã đăng xuất sạch & tắt tab (đổi ca)')
+          : 'Đã dừng tài khoản'
     );
     this._emitState();
   }
@@ -818,6 +851,7 @@ export class Coordinator extends EventEmitter {
     const rt = this._getRuntime(accountId);
     rt.lastSeenAt = Date.now();
     if (msg.type === 'gameLog') {
+      rt.lastTelemetryAt = Date.now();
       this._log(accountId, msg.data);
     } else if (msg.type === 'charName') {
       this._onCharNameDetected(accountId, msg.data);
@@ -854,6 +888,7 @@ export class Coordinator extends EventEmitter {
       if (typeof msg.data.knb === 'number' && msg.data.knb >= 0) rt.knb = Math.round(msg.data.knb);
       if (msg.data.ten) this._onCharNameDetected(accountId, msg.data.ten);
     } else if (msg.type === 'telemetry' && msg.data && typeof msg.data === 'object') {
+      rt.lastTelemetryAt = Date.now();
       rt.telemetry = msg.data;
       if (msg.data.actionStatus) rt.actionStatus = msg.data.actionStatus;
       if (typeof msg.data.goldNow === 'number' && Number.isFinite(msg.data.goldNow) && msg.data.goldNow >= 0) {
@@ -1091,6 +1126,7 @@ export class Coordinator extends EventEmitter {
       if (!probe || typeof probe !== 'object') return;
 
       rt.lastSeenAt = Date.now();
+      rt.evalFailStreak = 0;
       rt.phase = probe.phase || rt.phase;
       if (probe.phase !== 'IN_GAME' && probe.action) {
         rt.actionStatus = probe.action;
@@ -1108,6 +1144,8 @@ export class Coordinator extends EventEmitter {
       if (probe.phase === 'IN_GAME') {
         rt.status = 'RUNNING';
         rt.loadingSince = null;
+        rt.retryingSince = null;
+        if (!rt.lastTelemetryAt) rt.lastTelemetryAt = Date.now();
         if (!probe.loginError) rt.error = '';
 
         if (acc.role === 'MAIN' && !acc.charName && !rt.charName) {
@@ -1175,19 +1213,34 @@ export class Coordinator extends EventEmitter {
           }
           rt.error = probe.loginError || 'IP đã đủ 8 tài khoản đang chơi (ip_du)';
         } else if (probe.phase === 'LOADING') {
+          rt.retryingSince = null;
           if (!rt.loadingSince) rt.loadingSince = Date.now();
           if (
-            Date.now() - rt.loadingSince >= 45_000 &&
-            Date.now() - (rt.lastStuckReloadAt || 0) >= 45_000
+            Date.now() - rt.loadingSince >= 30_000 &&
+            Date.now() - (rt.lastStuckReloadAt || 0) >= 30_000
           ) {
             rt.lastStuckReloadAt = Date.now();
             rt.loadingSince = Date.now();
             rt.autoInstalled = false;
             await rt.page.send('Page.reload', { ignoreCache: false }).catch(() => {});
-            this._log(accountId, '🔄 Tab kẹt màn hình LOADING > 45s -> tự tải lại để khôi phục đăng nhập', 'warn');
+            this._log(accountId, `🔄 [${acc.username}] Tab kẹt màn hình LOADING > 30s -> tự tải lại để khôi phục`, 'warn');
+          }
+        } else if (probe.phase === 'RETRYING') {
+          rt.loadingSince = null;
+          if (!rt.retryingSince) rt.retryingSince = Date.now();
+          if (
+            Date.now() - rt.retryingSince >= 20_000 &&
+            Date.now() - (rt.lastStuckReloadAt || 0) >= 30_000
+          ) {
+            rt.lastStuckReloadAt = Date.now();
+            rt.retryingSince = Date.now();
+            rt.autoInstalled = false;
+            await rt.page.send('Page.reload', { ignoreCache: false }).catch(() => {});
+            this._log(accountId, `🔌 [${acc.username}] Mất kết nối máy chủ (#h5lost / #sfRe > 20s) -> tự tải lại cửa sổ acc`, 'warn');
           }
         } else {
           rt.loadingSince = null;
+          rt.retryingSince = null;
         }
       }
 
@@ -1239,6 +1292,29 @@ export class Coordinator extends EventEmitter {
       }
 
       const reloadIntervalMs = (settings.softReloadMinutes || 120) * 60_000;
+      const wantsTower = accountWantsTower(acc);
+      if (
+        !didReload &&
+        !multiSessLocked &&
+        wantsTower &&
+        probe.phase === 'IN_GAME' &&
+        rt.startedAt &&
+        Date.now() - rt.startedAt >= 30_000 &&
+        rt.lastTelemetryAt > 0 &&
+        Date.now() - rt.lastTelemetryAt >= 40_000 &&
+        Date.now() - (rt.lastStuckReloadAt || 0) >= 40_000
+      ) {
+        rt.lastStuckReloadAt = Date.now();
+        rt.lastTelemetryAt = Date.now();
+        rt.lastReloadAt = Date.now();
+        await rt.page.evaluate("window.__pcQueryGame ? window.__pcQueryGame('luu', null, 3000) : null").catch(() => null);
+        const snapLag = await rt.page.evaluate('window.__pcSnapshotStorage ? window.__pcSnapshotStorage() : null').catch(() => null);
+        if (snapLag) this.store.saveSessionSnapshot(accountId, snapLag);
+        rt.autoInstalled = false;
+        await rt.page.send('Page.reload', { ignoreCache: false }).catch(() => {});
+        didReload = true;
+        this._log(accountId, `🔄 [${acc.username}] Phát hiện lag/treo khi Leo Tháp (>40s không phản hồi) -> tự tải lại cửa sổ acc để vào lại Tháp!`, 'warn');
+      }
       if (!didReload && !multiSessLocked && rt.lastReloadAt && Date.now() - rt.lastReloadAt >= reloadIntervalMs) {
         const f5Check = await rt.page.evaluate("window.__pcQueryGame ? window.__pcQueryGame('f5', null, 3500) : null").catch(() => null);
         if (f5Check && f5Check.ok === false) {
@@ -1259,6 +1335,33 @@ export class Coordinator extends EventEmitter {
     } catch (err) {
       if (rt.status !== 'PAUSED_VISIBLE' && rt.status !== 'STOPPED') {
         rt.error = err.message;
+        rt.evalFailStreak = (rt.evalFailStreak || 0) + 1;
+        const msgStr = String(err.message || '');
+        const isCdpBroken = /CDP not connected|Target closed|Session closed|WebSocket/i.test(msgStr);
+        if ((isCdpBroken || rt.evalFailStreak >= 3) && !rt.cdpRecovering && !rt.manualPaused &&
+            Date.now() - (rt.lastCdpRecoverAt || 0) >= 20_000) {
+          rt.cdpRecovering = true;
+          rt.lastCdpRecoverAt = Date.now();
+          this._log(accountId, `⚠️ [${acc?.username || accountId}] Lỗi kết nối/treo tab (${msgStr}) -> tự khởi động lại cửa sổ acc để vào lại game!`, 'warn');
+          setTimeout(async () => {
+            try {
+              if (rt.status !== 'PAUSED_VISIBLE' && !rt.manualPaused && !this.manualPausedIds.has(accountId)) {
+                await this.stopAccount(accountId, { gracefulLogout: false }).catch(() => {});
+                await new Promise((r) => setTimeout(r, 900));
+                if (!rt.manualPaused && !this.manualPausedIds.has(accountId)) {
+                  await this.startAccount(accountId, { bypassStagger: true }).catch(() => {});
+                }
+              }
+            } finally {
+              rt.cdpRecovering = false;
+            }
+          }, 250);
+        } else if (rt.evalFailStreak === 2 && rt.page && Date.now() - (rt.lastStuckReloadAt || 0) >= 25_000) {
+          rt.lastStuckReloadAt = Date.now();
+          rt.autoInstalled = false;
+          await rt.page.send('Page.reload', { ignoreCache: false }).catch(() => {});
+          this._log(accountId, `🔄 [${acc?.username || accountId}] Tab lag phản hồi chậm (2 nhịp) -> tự tải lại cửa sổ acc`, 'warn');
+        }
       }
     }
   }
@@ -1423,6 +1526,10 @@ export class Coordinator extends EventEmitter {
    * Starts Shift Scheduler across all Proxy Groups (enforcing <= 8 acc/IP automatically).
    */
   async startAllWithShiftPlan() {
+    this.manualPausedIds.clear();
+    for (const rt of this.workers.values()) {
+      rt.manualPaused = false;
+    }
     this.schedulerRunning = true;
     this._ensureLoops();
     this._ensureAutoWarpAsync();
@@ -1495,6 +1602,7 @@ export class Coordinator extends EventEmitter {
     this._log(null, `🔄 Nhóm "${gp.groupName}" chuyển sang Ca ${nextIdx + 1}/${gp.shifts.length}`);
 
     for (const acc of nextShift) {
+      if (this.manualPausedIds.has(acc.id)) continue;
       const rt = this.workers.get(acc.id);
       if (!rt || rt.status === 'STOPPED' || rt.status === 'ERROR') {
         this.startAccount(acc.id).catch(() => {});
@@ -1585,6 +1693,14 @@ export class Coordinator extends EventEmitter {
     return paused;
   }
 
+  _getManualPausedIdsSet() {
+    const res = new Set(this.manualPausedIds);
+    for (const [id, rt] of this.workers.entries()) {
+      if (rt?.manualPaused) res.add(id);
+    }
+    return res;
+  }
+
   _hasClearedBossSlot(acc, rt, bossWin, vnDate) {
     const targetSlotId = normalizeSlotId(bossWin?.slotId || '');
     if (!targetSlotId) return false;
@@ -1620,11 +1736,13 @@ export class Coordinator extends EventEmitter {
         this._bossTimedOutIds.clear();
       }
       let pausedIds = this._getPausedIdsSet();
+      const manualPausedIds = this._getManualPausedIdsSet();
       let activeNonPaused = this.getRunningAccountsList().filter((a) => !pausedIds.has(a.id));
       let wavePlan = selectBossHkWavePlan({
         accounts,
         runningAccounts: activeNonPaused,
         pausedIds,
+        manualPausedIds,
         timedOutIds: this._bossTimedOutIds,
         proxyGroups,
         settings,
@@ -1703,6 +1821,7 @@ export class Coordinator extends EventEmitter {
           accounts: topoAfterStop.accounts,
           runningAccounts: activeNonPaused,
           pausedIds,
+          manualPausedIds: this._getManualPausedIdsSet(),
           timedOutIds: this._bossTimedOutIds,
           proxyGroups: topoAfterStop.proxyGroups,
           settings: this._getEffectiveSettings(rawSettings),
@@ -2028,6 +2147,7 @@ export class Coordinator extends EventEmitter {
       accounts: topoNext.accounts,
       runningIds: runningIdsNow,
       pausedIds: pausedIdsNow,
+      manualPausedIds: this._getManualPausedIdsSet(),
       proxyGroups: topoNext.proxyGroups,
       settings: this._getEffectiveSettings(rawSettings),
       vnDate: vnClock.vnDate,
@@ -2256,6 +2376,7 @@ export class Coordinator extends EventEmitter {
       const tgdState = String(tel.smartTgdState || acc.dailyProgress?.tgdSmartState || '');
       let bottleneck = '';
       if (acc.keepRunningAfterDaily) bottleneck = '📌 Ghim giữ chạy (không phân tốp)';
+      else if (rt.manualPaused && rt.status === 'STOPPED') bottleneck = '⏸ Đã dừng thủ công (chờ Chạy tất cả)';
       else if (tgdState === 'WAIT_NOON') bottleneck = '⏳ Chờ mốc 12:00 mua Thẻ GD';
       else if (tgdState === 'HOLD_NEXT_CYCLE') bottleneck = '🛡️ Giữ KNB sau 12h sang lượt mới';
       else if (tgdState === 'WAIT_KNBK') bottleneck = '⚠️ Thiếu 200 KNB khóa mua Thẻ GD';
@@ -2280,6 +2401,7 @@ export class Coordinator extends EventEmitter {
           status: rt.status,
           phase: rt.phase,
           error: rt.error,
+          manualPaused: Boolean(rt.manualPaused),
           charName: rt.charName || acc.charName,
           sectShort: rt.sectShort || acc.sectShort || '',
           sectName: rt.sectName || acc.sectName || '',
@@ -2409,6 +2531,7 @@ export class Coordinator extends EventEmitter {
       accounts,
       runningIds: activeRunIds,
       pausedIds: this._getPausedIdsSet(),
+      manualPausedIds: this._getManualPausedIdsSet(),
       timedOutIds: this._bossTimedOutIds,
       proxyGroups: effProxyGroups,
       settings,

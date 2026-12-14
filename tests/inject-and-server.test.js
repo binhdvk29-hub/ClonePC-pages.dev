@@ -1766,3 +1766,40 @@ test('Boss Tuần (wb): config default/merge, UI toggle, and S-rank / 3-try clai
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('Tower fast recovery, lag reload, Tower logs & Coordinator manualPause isolation', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'clone-pc-twrecov-'));
+  try {
+    const store = new ConfigStore(dir);
+    store.load();
+    const acc = store.upsertAccount({ username: 'tw1', password: '123', role: 'CLONE', autoConfig: { thapNeDon: true } });
+
+    const js = buildAutoPilotInjectScript({ tabIndex: 0, autoConfig: acc.autoConfig, immediate: true });
+    assert.ok(js.includes('ratios.hp >= 0.35 && ratios.mp >= 0.25'), 'fast KO recovery threshold');
+    assert.ok(js.includes('probeTowerInQuestTab(true)'), 'direct #gThapVao fallback');
+    assert.ok(js.includes('A.cool.tower_soft_limit = now + 20000'), 'no 10-minute tower lock');
+    assert.ok(js.includes('towerH5LagFreeze'), 'H5 freeze detection & reload');
+    assert.ok(js.includes('Vào Leo Tháp'), 'Tower entry log');
+    assert.doesNotThrow(() => new vm.Script(js), 'autopilot with tower fast recovery should parse cleanly');
+
+    const coord = new Coordinator(store);
+    await coord.stopAccount(acc.id, { manualPause: false });
+    assert.equal(coord._getManualPausedIdsSet().has(acc.id), false, 'non-manual stop (e.g. openVisibleInspector) must NOT set manualPause');
+
+    await coord.stopAccount(acc.id, { manualPause: true });
+    assert.equal(coord._getManualPausedIdsSet().has(acc.id), true, 'manual stop MUST persist manualPaused');
+
+    coord.manualPausedIds.delete(acc.id);
+    const rt = coord._getRuntime(acc.id);
+    rt.manualPaused = true;
+    assert.equal(coord._getManualPausedIdsSet().has(acc.id), true);
+
+    await coord.stopAccount(acc.id, { manualPause: true });
+    coord.manualPausedIds.clear();
+    for (const w of coord.workers.values()) w.manualPaused = false;
+    assert.equal(coord._getManualPausedIdsSet().size, 0, 'startAll equivalent clears all manualPaused');
+    await coord.stopAll();
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
