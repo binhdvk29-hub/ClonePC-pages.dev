@@ -43,6 +43,7 @@ export const WIREPROXY_TARGETS = {
 
 const WARP_FALLBACK_PORTS = [4500, 2408, 500];
 const MAX_ACCOUNTS_PER_IP_SAFE = 8;
+export const MAX_WARP_TUNNELS = 16;
 
 export function getWireproxyTargetSpec(platform = process.platform, arch = process.arch) {
   return WIREPROXY_TARGETS[`${platform}-${arch}`] || null;
@@ -370,12 +371,16 @@ export function socks5HttpsRequest({
 }
 
 /**
- * Filters verified tunnels so every kept tunnel has a unique valid exit IPv4 distinct from hostDirectIp.
+ * Filters verified tunnels so every kept tunnel has a unique valid exit IPv4 distinct from hostDirectIp and reservedIps.
  */
-export function dedupeVerifiedTunnels(tunnels = [], hostDirectIp = '') {
+export function dedupeVerifiedTunnels(tunnels = [], hostDirectIp = '', reservedIps = []) {
   const seenIps = new Set();
   const hostIp = String(hostDirectIp || '').trim();
   if (hostIp) seenIps.add(hostIp);
+  for (const r of (reservedIps || [])) {
+    const ip = String(r || '').trim();
+    if (ip) seenIps.add(ip);
+  }
   const kept = [];
   for (const t of tunnels) {
     const ip = String(t?.exitIp || '').trim();
@@ -496,6 +501,40 @@ export function buildEffectiveTopology({
 }
 
 /**
+ * Estimates safe concurrent tab & WireGuard tunnel capacity from host RAM, CPU threads, and browser engine.
+ */
+export function computeHardwareSpecRecommendation({
+  totalRamGb = os.totalmem() / 1073741824,
+  freeRamGb = os.freemem() / 1073741824,
+  cpuThreads = (os.cpus()?.length || 4),
+  preferHeadlessShell = true,
+  lowRamMode = true,
+  disableCanvasRender = true
+} = {}) {
+  const ramGb = Number.isFinite(Number(totalRamGb)) && Number(totalRamGb) > 0 ? Number(totalRamGb) : 8;
+  const freeGb = Number.isFinite(Number(freeRamGb)) && Number(freeRamGb) >= 0 ? Number(freeRamGb) : 2;
+  const threads = Math.max(2, Math.floor(Number(cpuThreads) || 4));
+  const ultraLight = preferHeadlessShell !== false && lowRamMode !== false && disableCanvasRender !== false;
+  const perTabGb = ultraLight ? 0.25 : (preferHeadlessShell !== false ? 0.34 : 0.48);
+  const osReserveGb = Math.min(4.0, Math.max(2.0, ramGb * 0.25));
+  const usableRamGb = Math.max(1.5, ramGb - osReserveGb);
+  const ramTabCap = Math.max(MAX_ACCOUNTS_PER_IP_SAFE, Math.floor(usableRamGb / perTabGb));
+  const cpuTabCap = Math.max(MAX_ACCOUNTS_PER_IP_SAFE, threads * 4);
+  const recommendedMaxTabs = Math.max(MAX_ACCOUNTS_PER_IP_SAFE, Math.min(128, ramTabCap, cpuTabCap));
+  const recommendedMaxWg = Math.max(0, Math.floor((recommendedMaxTabs - MAX_ACCOUNTS_PER_IP_SAFE) / MAX_ACCOUNTS_PER_IP_SAFE));
+  return {
+    totalRamGb: Math.round(ramGb * 10) / 10,
+    freeRamGb: Math.round(freeGb * 10) / 10,
+    cpuThreads: threads,
+    perTabMb: Math.round(perTabGb * 1024),
+    ramTabCap,
+    cpuTabCap,
+    recommendedMaxTabs,
+    recommendedMaxWg
+  };
+}
+
+/**
  * Expands the legacy default 8-tab cap safely when Auto-WARP or custom WireGuard adds free IP slots on >=12GB RAM hosts.
  */
 export function computeEffectiveMaxTabs({
@@ -503,7 +542,8 @@ export function computeEffectiveMaxTabs({
   activeWarpCount = 0,
   extraSlots = null,
   totalRamGb = os.totalmem() / 1073741824,
-  freeRamGb = os.freemem() / 1073741824
+  freeRamGb = os.freemem() / 1073741824,
+  cpuThreads = (os.cpus()?.length || 4)
 }) {
   const configured = Number(settings.maxConcurrentTabs ?? MAX_ACCOUNTS_PER_IP_SAFE);
   if (!Number.isFinite(configured) || configured <= 0) return 0;
@@ -511,9 +551,25 @@ export function computeEffectiveMaxTabs({
     ? Math.max(0, Number(extraSlots) || 0)
     : (settings.autoWarpEnabled === true ? Math.max(0, Number(activeWarpCount) || 0) * MAX_ACCOUNTS_PER_IP_SAFE : 0);
   if (resolvedExtraSlots <= 0) return configured;
-  if (configured !== MAX_ACCOUNTS_PER_IP_SAFE) return configured;
-  if (totalRamGb < 12 || freeRamGb < 1.2) return configured;
+
+  const autoScale = settings.autoScaleTabsWithWg === true;
+  if (configured < MAX_ACCOUNTS_PER_IP_SAFE) return configured;
+  if (configured !== MAX_ACCOUNTS_PER_IP_SAFE && !autoScale) return configured;
+  if (!autoScale && (totalRamGb < 12 || freeRamGb < 1.2)) return configured;
+
   const target = MAX_ACCOUNTS_PER_IP_SAFE + resolvedExtraSlots;
+  if (settings.preferHeadlessShell === true || autoScale) {
+    const rec = computeHardwareSpecRecommendation({
+      totalRamGb,
+      freeRamGb,
+      cpuThreads,
+      preferHeadlessShell: settings.preferHeadlessShell !== false,
+      lowRamMode: settings.lowRamMode !== false,
+      disableCanvasRender: settings.disableCanvasRender !== false
+    });
+    const safeCap = Math.max(configured, rec.recommendedMaxTabs);
+    return Math.max(configured, Math.min(target, safeCap));
+  }
   const ramSafeCap = Math.max(MAX_ACCOUNTS_PER_IP_SAFE, Math.floor((totalRamGb - 4) / 0.5));
   return Math.max(configured, Math.min(target, ramSafeCap));
 }
@@ -915,7 +971,7 @@ export class AutoWarpManager {
     const run = async () => {
       if (this._stopping) return this.getActiveProxyGroups();
       this.gameUrl = gameUrl || this.gameUrl;
-      const target = Math.max(0, Math.min(3, Number(neededCount) || 0));
+      const target = Math.max(0, Math.min(MAX_WARP_TUNNELS, Number(neededCount) || 0));
 
       if (target === 0) {
         if (this.tunnels.length > 0) {
@@ -971,8 +1027,9 @@ export class AutoWarpManager {
             tunnel = await this._spawnAndVerifyProfile({ binPath, profile: freshProf, tunnelIndex: nextIdx, gameUrl: this.gameUrl });
           }
 
+          const reservedCustomIps = [...this.customTunnels.values()].map((t) => t.exitIp).filter(Boolean);
           const candidateList = [...this.tunnels, tunnel];
-          const deduped = dedupeVerifiedTunnels(candidateList, hostIp);
+          const deduped = dedupeVerifiedTunnels(candidateList, hostIp, reservedCustomIps);
           if (deduped.length < candidateList.length) {
             await this._killTunnelProc(tunnel);
             this._log(
@@ -1077,6 +1134,15 @@ export class AutoWarpManager {
       try {
         const binPath = await this.ensureBinary();
         const hostIp = await this.fetchHostDirectIp();
+        const usedExitIps = new Set();
+        if (hostIp) usedExitIps.add(hostIp);
+        for (const t of this.tunnels) {
+          if (t?.exitIp) usedExitIps.add(String(t.exitIp).trim());
+        }
+        for (const existing of this.customTunnels.values()) {
+          if (existing?.exitIp) usedExitIps.add(String(existing.exitIp).trim());
+        }
+
         let idxCounter = 0;
         for (const [gid, g] of desiredMap.entries()) {
           idxCounter++;
@@ -1104,6 +1170,11 @@ export class AutoWarpManager {
               await this._killTunnelProc(tunnel);
               throw new Error(`Exit IP trùng IP Gốc (${hostIp})`);
             }
+            if (tunnel.exitIp && usedExitIps.has(tunnel.exitIp)) {
+              await this._killTunnelProc(tunnel);
+              throw new Error(`Exit IP ${tunnel.exitIp} bị trùng với WG/WARP khác (game sẽ tính chung 1 IP)`);
+            }
+            if (tunnel.exitIp) usedExitIps.add(tunnel.exitIp);
             tunnel.configSig = JSON.stringify(g.wgConfig);
             tunnel.isCustom = true;
             this.customTunnels.set(gid, tunnel);

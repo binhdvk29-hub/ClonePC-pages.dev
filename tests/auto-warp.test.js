@@ -5,9 +5,11 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   AutoWarpManager,
+  MAX_WARP_TUNNELS,
   buildEffectiveTopology,
   buildWireproxyConfig,
   computeEffectiveMaxTabs,
+  computeHardwareSpecRecommendation,
   dedupeVerifiedTunnels,
   generateWireGuardKeyPair,
   parseCloudflareTrace,
@@ -156,10 +158,11 @@ test('ConfigStore defaults autoWarpEnabled=false, migrates legacy v1.2.3 opt-out
     assert.equal(migratedStore.getSettings().autoWarpEnabled, false);
     assert.equal(migratedStore.getSettings().autoWarpOptInMigrated, true);
 
-    // Explicit opt-in persists across reloads
-    const updated = migratedStore.updateSettings({ autoWarpEnabled: true, autoWarpMaxTunnels: 99 });
+    // Explicit opt-in persists across reloads and honors expanded MAX_WARP_TUNNELS
+    const updated = migratedStore.updateSettings({ autoWarpEnabled: true, autoWarpMaxTunnels: 99, maxConcurrentTabs: 120 });
     assert.equal(updated.autoWarpEnabled, true);
-    assert.equal(updated.autoWarpMaxTunnels, 3);
+    assert.equal(updated.autoWarpMaxTunnels, MAX_WARP_TUNNELS);
+    assert.equal(updated.maxConcurrentTabs, 120);
 
     const store3 = new ConfigStore(dir);
     store3.load();
@@ -351,4 +354,82 @@ test('buildLoginAndProbeScript detects active h5_ipdu and returns IP_FULL withou
   const probe = await fn(win, doc, win.localStorage, {}, win.getComputedStyle, win.Event);
   assert.equal(probe.phase, 'IP_FULL');
   assert.equal(csGoClicked, false);
+});
+
+test('Multi-WG support: allows N distinct WireGuard configs, rejects duplicate config/ExitIP, and scales tabs by hardware', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'clonepc-multiwg-'));
+  try {
+    const store = new ConfigStore(dir);
+    store.load();
+    const { publicKey: peerPub } = generateWireGuardKeyPair();
+    const addedIds = [];
+    let firstConf = '';
+    for (let i = 1; i <= 4; i++) {
+      const { privateKey } = generateWireGuardKeyPair();
+      const conf = `[Interface]\nPrivateKey = ${privateKey}\nAddress = 10.2.0.${i + 1}/32\n[Peer]\nPublicKey = ${peerPub}\nEndpoint = 185.159.157.${10 + i}:51820\n`;
+      if (i === 1) firstConf = conf;
+      const rec = store.upsertProxyGroup({ type: 'wireguard', wgConfText: conf, autoPool: true, maxOnline: 8 });
+      addedIds.push(rec.id);
+    }
+    assert.equal(addedIds.length, 4);
+    assert.equal(store.listProxyGroups().filter((g) => g.type === 'wireguard').length, 4);
+    assert.throws(() => store.upsertProxyGroup({ type: 'wireguard', wgConfText: firstConf }), /đã được nạp/);
+
+    const deduped = dedupeVerifiedTunnels(
+      [
+        { groupId: 'wg-2', exitIp: '149.1.1.2' },
+        { groupId: 'wg-3', exitIp: '149.1.1.1' },
+        { groupId: 'wg-4', exitIp: '149.1.1.4' }
+      ],
+      '1.2.3.4',
+      ['149.1.1.1']
+    );
+    assert.deepEqual(deduped.map((t) => t.groupId), ['wg-2', 'wg-4']);
+
+    const hw16 = computeHardwareSpecRecommendation({
+      totalRamGb: 16,
+      freeRamGb: 10,
+      cpuThreads: 12,
+      preferHeadlessShell: true,
+      lowRamMode: true,
+      disableCanvasRender: true
+    });
+    assert.ok(hw16.recommendedMaxTabs >= 32);
+    assert.ok(hw16.recommendedMaxWg >= 3);
+
+    const effTabs32 = computeEffectiveMaxTabs({
+      settings: { maxConcurrentTabs: 16, autoScaleTabsWithWg: true, preferHeadlessShell: true, lowRamMode: true, disableCanvasRender: true },
+      extraSlots: 24,
+      totalRamGb: 16,
+      freeRamGb: 10,
+      cpuThreads: 12
+    });
+    assert.equal(effTabs32, 32);
+    assert.equal(
+      computeEffectiveMaxTabs({
+        settings: { maxConcurrentTabs: 4, autoScaleTabsWithWg: true, preferHeadlessShell: true },
+        extraSlots: 24,
+        totalRamGb: 16,
+        freeRamGb: 10,
+        cpuThreads: 12
+      }),
+      4
+    );
+
+    const accs = Array.from({ length: 32 }, (_, i) => ({ id: `a${i + 1}`, username: `u${i + 1}`, enabled: true, proxyGroupId: 'direct' }));
+    const topo = buildEffectiveTopology({
+      accounts: accs,
+      proxyGroups: [
+        defaultDirectProxyGroup(),
+        { id: 'wg-1', type: 'wireguard', autoPool: true, proxyUrl: 'socks5://127.0.0.1:41001', maxOnline: 8 },
+        { id: 'wg-2', type: 'wireguard', autoPool: true, proxyUrl: 'socks5://127.0.0.1:41002', maxOnline: 8 },
+        { id: 'wg-3', type: 'wireguard', autoPool: true, proxyUrl: 'socks5://127.0.0.1:41003', maxOnline: 8 }
+      ]
+    });
+    const counts = {};
+    for (const a of topo.accounts) counts[a.proxyGroupId] = (counts[a.proxyGroupId] || 0) + 1;
+    assert.deepEqual(counts, { direct: 8, 'wg-1': 8, 'wg-2': 8, 'wg-3': 8 });
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

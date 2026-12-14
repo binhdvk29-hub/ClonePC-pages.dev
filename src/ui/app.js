@@ -537,6 +537,7 @@ function captureActiveTabIntoDraft() {
     if (document.getElementById('setShiftEarly')) draftSettings.autoSwitchWhenDailyDone = Boolean(chk('setShiftEarly'));
     if (document.getElementById('setMainYield')) draftSettings.mainYieldSlotWhenDone = Boolean(chk('setMainYield'));
     if (document.getElementById('setSmartScale8to16')) draftSettings.smartScale8to16 = Boolean(chk('setSmartScale8to16'));
+    if (document.getElementById('setAutoScaleWg')) draftSettings.autoScaleTabsWithWg = Boolean(chk('setAutoScaleWg'));
     if (document.getElementById('setAutoWarp')) draftSettings.autoWarpEnabled = Boolean(chk('setAutoWarp'));
   }
 }
@@ -850,7 +851,7 @@ function renderTowerTab(body, acc) {
         <div class="form-row"><span class="lbl">Vào chờ trước (phút):</span><input type="number" id="setBossHkPrep" min="1" max="10" value="${s.bossHkPrepMinutes ?? 3}" style="width:62px" />
           <span class="note" style="margin:0 0 0 6px;">Giới hạn đánh (0=chờ chết):</span><input type="number" id="setBossHkMaxFight" min="0" max="30" value="${s.bossHkMaxFightMinutes ?? 0}" style="width:62px" />
         </div>
-        <div class="form-row"><span class="lbl">Số tab tối đa đa Proxy:</span><input type="number" id="setBossHkBurstTabs" min="8" max="64" value="${s.bossHkBurstMaxTabs ?? 16}" style="width:62px" /></div>
+        <div class="form-row"><span class="lbl">Số tab tối đa đa Proxy:</span><input type="number" id="setBossHkBurstTabs" min="8" max="128" value="${s.bossHkBurstMaxTabs ?? 16}" style="width:62px" /></div>
       </fieldset>
     </div>
   `;
@@ -1174,16 +1175,24 @@ function renderPcTab(body) {
             <option value="FIXED_SHIFT" ${s.schedulerMode === 'FIXED_SHIFT' ? 'selected' : ''}>Xoay ca cứng theo phút</option>
           </select>
         </div>
-        <div class="form-row"><span class="lbl">Số tab tối đa / Trễ mở:</span><input type="number" id="setMaxTabs" min="0" max="64" value="${s.maxConcurrentTabs ?? 8}" style="width:64px" /> tab · <input type="number" id="setStagger" min="1000" max="30000" value="${s.staggerLoginMs || 4500}" style="width:72px" /> ms</div>
+        <div class="form-row"><span class="lbl">Số tab tối đa / Trễ mở:</span><input type="number" id="setMaxTabs" min="0" max="128" value="${s.maxConcurrentTabs ?? 8}" style="width:64px" /> tab · <input type="number" id="setStagger" min="1000" max="30000" value="${s.staggerLoginMs || 4500}" style="width:72px" /> ms</div>
         <div class="form-row"><span class="lbl">Ca (p) / Làm mới / Giới hạn:</span><input type="number" id="setShiftMin" min="10" max="720" value="${s.shiftDurationMinutes || 90}" style="width:56px" /> / <input type="number" id="setReload" min="30" max="1440" value="${s.softReloadMinutes || 120}" style="width:58px" /> / <input type="number" id="setMaxAccMin" min="15" max="720" value="${s.maxMinutesPerAccount || 120}" style="width:58px" /> p</div>
         <label class="ck"><input type="checkbox" id="setShiftOn" ${s.shiftRotationEnabled !== false ? 'checked' : ''} /> Bật tự Xoay ca khi &gt; 8 acc / IP</label>
         <label class="ck"><input type="checkbox" id="setShiftEarly" ${s.autoSwitchWhenDailyDone !== false ? 'checked' : ''} /> Đổi ca sớm ngay khi xong hoạt động &amp; đã dồn Thư</label>
         <label class="ck"><input type="checkbox" id="setMainYield" ${s.mainYieldSlotWhenDone !== false ? 'checked' : ''} /> Tài khoản Main cũng tự out nhường slot khi xong</label>
         <label class="ck" style="color:#0b5cad;font-weight:600;"><input type="checkbox" id="setSmartScale8to16" ${s.smartScale8to16 ? 'checked' : ''} /> 🔄 Chế độ thông minh 8 &lt;-&gt; 16 (tự co tab khi xong ngày giảm RAM/CPU, mở full giờ Boss HK)</label>
+        <label class="ck"><input type="checkbox" id="setAutoScaleWg" ${s.autoScaleTabsWithWg !== false ? 'checked' : ''} /> 📈 Tự tăng số tab theo số lượng WG/WARP đang chạy (giới hạn an toàn theo RAM/CPU máy)</label>
         <div class="form-row">
           <label class="ck" style="margin:0"><input type="checkbox" id="setAutoWarp" ${s.autoWarpEnabled ? 'checked' : ''} /> Bật thêm Auto-WARP miễn phí</label>
-          <span class="note" style="margin:0">Tunnel tối đa:</span><input type="number" id="setAutoWarpMax" min="1" max="3" value="${s.autoWarpMaxTunnels ?? 1}" style="width:50px" />
+          <span class="note" style="margin:0">Tunnel tối đa:</span><input type="number" id="setAutoWarpMax" min="1" max="16" value="${s.autoWarpMaxTunnels ?? 1}" style="width:50px" />
         </div>
+        ${(() => {
+          const hw = sys.hardwareRec;
+          if (!hw) return '';
+          const curMax = Number(s.maxConcurrentTabs ?? 8);
+          const overWarn = curMax > hw.recommendedMaxTabs ? ` · <span style="color:#b45309;font-weight:700;">⚠️ Đang đặt ${curMax} tab vượt mức khuyên dùng!</span>` : '';
+          return `<div class="note" style="margin:4px 0;padding:4px 6px;background:#f4f8ff;border:1px solid #d7e4f8;border-radius:3px;">🖥️ Máy hiện tại: <b>${hw.totalRamGb} GB RAM</b> · <b>${hw.cpuThreads} luồng CPU</b> → Khuyên dùng tối đa <b>~${hw.recommendedMaxTabs} tab</b> (IP gốc + tối đa <b>${hw.recommendedMaxWg} WG</b>, ~${hw.perTabMb} MB/tab)${overWarn}</div>`;
+        })()}
         <div class="form-row" style="margin-top:6px;padding-top:6px;border-top:1px dashed #ddd;">
           <span id="engineStatusText" class="note" style="margin:0;flex:1">${esc(engineTxt)}</span>
           <button type="button" class="sm primary" id="btnInstallShell">${hs.installed ? '✅ Đã cài chrome-headless-shell (Cập nhật lại)' : '⚡ Tải & Cài chrome-headless-shell'}</button>
@@ -1251,6 +1260,7 @@ function renderAll({ forceTab = false } = {}) {
   }
   renderTableAndSummary();
   renderActiveTab(forceTab);
+  if (document.getElementById('dlgProxy')?.open) renderProxyListEdit();
 }
 
 // Track form edits inside #tabBody
@@ -1997,7 +2007,16 @@ document.getElementById('btnRunBulk').onclick = async () => {
 
 // Proxy & WireGuard Manager
 function renderProxyListEdit() {
-  document.getElementById('proxyListEdit').innerHTML = (state.proxyGroups || []).map((g) => {
+  const groups = state.proxyGroups || [];
+  const wgGroups = groups.filter((g) => g.type === 'wireguard');
+  const totalSlots = groups.reduce((sum, g) => sum + Math.max(0, Number(g.maxOnline) || 0), 0);
+  const hw = state.system?.hardwareRec;
+  const hwHint = hw ? ` · Máy khuyên dùng tối đa ~${hw.recommendedMaxTabs} tab (${hw.recommendedMaxWg} WG)` : '';
+  const summaryEl = document.getElementById('proxyListSummary');
+  if (summaryEl) {
+    summaryEl.textContent = `Tổng nhóm IP: ${groups.length} (gồm ${wgGroups.length} WireGuard .conf) · Tổng slot tối đa: ${totalSlots} acc${hwHint}`;
+  }
+  document.getElementById('proxyListEdit').innerHTML = groups.map((g) => {
     const isWg = g.type === 'wireguard';
     const live = g.liveTunnel;
     const wgLine = isWg
@@ -2015,28 +2034,62 @@ function renderProxyListEdit() {
   }).join('');
 }
 document.getElementById('btnProxyMgr').onclick = () => { renderProxyListEdit(); document.getElementById('dlgProxy').showModal(); };
-document.getElementById('wgFile')?.addEventListener('change', (ev) => {
-  const file = ev.target?.files?.[0];
-  if (!file) return;
-  const reader = new FileReader();
-  reader.onload = () => {
-    document.getElementById('wgConfText').value = String(reader.result || '');
-    const nameEl = document.getElementById('wgName');
-    if (nameEl && !nameEl.value.trim()) nameEl.value = String(file.name || '').replace(/\.(conf|txt)$/i, '');
-  };
-  reader.readAsText(file);
+document.getElementById('wgFile')?.addEventListener('change', async (ev) => {
+  const files = Array.from(ev.target?.files || []);
+  if (files.length === 0) return;
+  if (files.length === 1) {
+    const file = files[0];
+    const reader = new FileReader();
+    reader.onload = () => {
+      document.getElementById('wgConfText').value = String(reader.result || '');
+      const nameEl = document.getElementById('wgName');
+      if (nameEl) nameEl.value = String(file.name || '').replace(/\.(conf|txt)$/i, '');
+    };
+    reader.readAsText(file);
+    return;
+  }
+  const autoPool = Boolean(document.getElementById('wgAutoPool')?.checked);
+  const maxOnline = Number(document.getElementById('wgMax')?.value || 8);
+  let okCount = 0;
+  const errs = [];
+  for (const file of files) {
+    try {
+      const wgConfText = (await file.text()).trim();
+      if (!wgConfText) continue;
+      const res = await api('/api/proxies', 'POST', {
+        type: 'wireguard',
+        name: String(file.name || '').replace(/\.(conf|txt)$/i, ''),
+        wgConfText,
+        autoPool,
+        maxOnline
+      });
+      if (res?.proxyGroup && !(state.proxyGroups || []).some((x) => x.id === res.proxyGroup.id)) {
+        state.proxyGroups = [...(state.proxyGroups || []), res.proxyGroup];
+      }
+      okCount++;
+    } catch (err) {
+      errs.push(`${file.name}: ${err.message}`);
+    }
+  }
+  ev.target.value = '';
+  renderProxyListEdit();
+  toast(`Đã nạp ${okCount}/${files.length} file WireGuard .conf`);
+  if (errs.length > 0) alert(`Một số file chưa nạp được:\n- ${errs.join('\n- ')}`);
 });
 document.getElementById('btnAddWgProxy')?.addEventListener('click', async () => {
   const wgConfText = document.getElementById('wgConfText').value.trim();
   if (!wgConfText) return alert('Hãy chọn file .conf hoặc dán nội dung WireGuard trước.');
   try {
-    await api('/api/proxies', 'POST', {
+    const res = await api('/api/proxies', 'POST', {
       type: 'wireguard',
       name: document.getElementById('wgName').value.trim(),
       wgConfText,
       autoPool: Boolean(document.getElementById('wgAutoPool')?.checked),
       maxOnline: Number(document.getElementById('wgMax').value || 8)
     });
+    if (res?.proxyGroup && !(state.proxyGroups || []).some((x) => x.id === res.proxyGroup.id)) {
+      state.proxyGroups = [...(state.proxyGroups || []), res.proxyGroup];
+    }
     document.getElementById('wgName').value = '';
     document.getElementById('wgConfText').value = '';
     const fileEl = document.getElementById('wgFile');
@@ -2047,11 +2100,14 @@ document.getElementById('btnAddWgProxy')?.addEventListener('click', async () => 
 });
 document.getElementById('btnAddProxy').onclick = async () => {
   try {
-    await api('/api/proxies', 'POST', {
+    const res = await api('/api/proxies', 'POST', {
       name: document.getElementById('pxName').value.trim(),
       rawProxy: document.getElementById('pxRaw').value.trim(),
       maxOnline: Number(document.getElementById('pxMax').value || 8)
     });
+    if (res?.proxyGroup && !(state.proxyGroups || []).some((x) => x.id === res.proxyGroup.id)) {
+      state.proxyGroups = [...(state.proxyGroups || []), res.proxyGroup];
+    }
     document.getElementById('pxName').value = '';
     document.getElementById('pxRaw').value = '';
     renderProxyListEdit();
@@ -2078,6 +2134,7 @@ document.getElementById('proxyListEdit').addEventListener('click', async (ev) =>
   if (!delId) return;
   try {
     await api(`/api/proxies/${encodeURIComponent(delId)}`, 'DELETE');
+    state.proxyGroups = (state.proxyGroups || []).filter((g) => g.id !== delId);
     renderProxyListEdit();
   } catch (err) { alert(err.message); }
 });

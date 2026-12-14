@@ -10,8 +10,10 @@ import { buildCloneSendMailScript, buildMainClaimMailScript } from '../inject/tr
 import { compactFarmPreset, normalizeSectInfo } from '../config/store.js';
 import {
   AutoWarpManager,
+  MAX_WARP_TUNNELS,
   buildEffectiveTopology,
-  computeEffectiveMaxTabs
+  computeEffectiveMaxTabs,
+  computeHardwareSpecRecommendation
 } from './auto-warp.js';
 import {
   BOSS_HK_DURATION_MIN,
@@ -237,10 +239,12 @@ export class Coordinator extends EventEmitter {
       : 0;
 
     const extraSlots = persistedExtraSlots + warpExtraSlots;
+    const cpuThreads = os.cpus()?.length || 4;
     const effectiveMaxTabs = computeEffectiveMaxTabs({
       settings,
       activeWarpCount: this.autoWarp.getActiveProxyGroups().length,
-      extraSlots
+      extraSlots,
+      cpuThreads
     });
     if (effectiveMaxTabs === settings.maxConcurrentTabs) return settings;
     return { ...settings, maxConcurrentTabs: effectiveMaxTabs };
@@ -280,7 +284,7 @@ export class Coordinator extends EventEmitter {
     let neededCount = 0;
     const uncoveredDirect = Math.max(0, directEnabledCount - maxPerIp - wgAutoSlots);
     if (this.schedulerRunning && settings.autoWarpEnabled === true && uncoveredDirect > 0) {
-      const capTunnels = Math.max(1, Math.min(3, Number(settings.autoWarpMaxTunnels) || 1));
+      const capTunnels = Math.max(1, Math.min(MAX_WARP_TUNNELS, Number(settings.autoWarpMaxTunnels) || 1));
       neededCount = Math.min(capTunnels, Math.ceil(uncoveredDirect / maxPerIp));
     }
 
@@ -2246,7 +2250,15 @@ export class Coordinator extends EventEmitter {
       maxRendererPrivMb: Number(this._cachedPoolMem?.maxRendererPrivMb || 0),
       perTabRealMb,
       activeEngine,
-      headlessShell: getHeadlessShellMeta(this.store.dataDir)
+      headlessShell: getHeadlessShellMeta(this.store.dataDir),
+      hardwareRec: computeHardwareSpecRecommendation({
+        totalRamGb: totalBytes / (1024 ** 3),
+        freeRamGb: freeBytes / (1024 ** 3),
+        cpuThreads: os.cpus()?.length || 4,
+        preferHeadlessShell: settings.preferHeadlessShell !== false,
+        lowRamMode: settings.lowRamMode !== false,
+        disableCanvasRender: settings.disableCanvasRender !== false
+      })
     };
   }
 

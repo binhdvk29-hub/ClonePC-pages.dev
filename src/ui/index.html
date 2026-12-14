@@ -628,6 +628,7 @@
     <button class="sm" onclick="document.getElementById('dlgProxy').close()">✕</button>
   </div>
   <div class="dlg-body">
+    <div id="proxyListSummary" class="note" style="margin-bottom:6px;font-weight:600;color:#0b5cad;"></div>
     <div id="proxyListEdit" style="margin-bottom:10px;"></div>
     <fieldset><legend>Thêm Proxy HTTP / SOCKS5</legend>
       <div class="grid-3">
@@ -637,11 +638,11 @@
       </div>
       <button class="primary sm" id="btnAddProxy">＋ Thêm Proxy</button>
     </fieldset>
-    <fieldset><legend>🔐 Nạp file WireGuard .conf (ProtonVPN Free / VPN riêng · +8 slot)</legend>
-      <div class="note" style="margin-bottom:6px;">Chọn file <code>.conf</code> hoặc dán nội dung WireGuard — app tự chạy ngầm qua <code>wireproxy</code>, không cần bật app VPN hệ thống.</div>
+    <fieldset><legend>🔐 Nạp nhiều file WireGuard .conf (ProtonVPN / VPN riêng · +8 slot mỗi WG khác IP)</legend>
+      <div class="note" style="margin-bottom:6px;">Chọn 1 hoặc <b>nhiều file <code>.conf</code> cùng lúc</b> (hoặc dán từng file bên dưới) — app tự chạy ngầm qua <code>wireproxy</code>. Lưu ý: nếu dùng ProtonVPN Free, mỗi file cần thuộc <b>1 tài khoản Proton khác nhau</b> để không bị đá hoặc trùng Exit IP.</div>
       <div class="grid-3">
         <div class="field"><label>Tên gợi nhớ VPN</label><input type="text" id="wgName" placeholder="VD: ProtonVPN Japan #1" /></div>
-        <div class="field"><label>Chọn file .conf từ máy</label><input type="file" id="wgFile" accept=".conf,.txt" /></div>
+        <div class="field"><label>Chọn 1 hoặc nhiều file .conf</label><input type="file" id="wgFile" accept=".conf,.txt" multiple /></div>
         <div class="field"><label>Giới hạn acc/IP (1-8)</label><input type="number" id="wgMax" value="8" min="1" max="8" /></div>
       </div>
       <label class="ck"><input type="checkbox" id="wgAutoPool" checked /> Tự động dùng chung cho acc vượt ngưỡng 8/IP</label>

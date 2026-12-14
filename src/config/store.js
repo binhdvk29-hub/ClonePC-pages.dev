@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { parseWireGuardConf } from '../core/auto-warp.js';
+import { MAX_WARP_TUNNELS, parseWireGuardConf } from '../core/auto-warp.js';
 
 export const DEFAULT_GAME_URL = 'https://volamidle.pages.dev';
 export const MAX_ACCOUNTS_PER_IP = 8;
@@ -203,6 +203,7 @@ export function defaultSettings() {
     tabHeapLimitMb: 140,
     tabPrivateLimitMb: 350,
     smartScale8to16: false,
+    autoScaleTabsWithWg: true,
     deviceIdSeed: '',
     maxConcurrentTabs: 8,
     fpsHeadlessMs: 115,
@@ -608,12 +609,13 @@ export class ConfigStore {
     next.tabHeapLimitMb = Math.max(80, Math.min(1024, Number(next.tabHeapLimitMb) || 140));
     next.tabPrivateLimitMb = Math.max(180, Math.min(2048, Number(next.tabPrivateLimitMb) || 350));
     next.smartScale8to16 = Boolean(next.smartScale8to16);
+    next.autoScaleTabsWithWg = next.autoScaleTabsWithWg !== false;
     if (!next.deviceIdSeed || !/^[a-zA-Z0-9-]{8,64}$/.test(next.deviceIdSeed)) {
       next.deviceIdSeed = 'pc-' + crypto.randomBytes(12).toString('hex');
     }
     const maxTabsParsed = Number(next.maxConcurrentTabs);
     next.maxConcurrentTabs = Number.isFinite(maxTabsParsed)
-      ? Math.max(0, Math.min(64, Math.floor(maxTabsParsed)))
+      ? Math.max(0, Math.min(128, Math.floor(maxTabsParsed)))
       : 8;
     next.schedulerMode = next.schedulerMode === 'FIXED_SHIFT' ? 'FIXED_SHIFT' : 'DYNAMIC_QUEUE';
     next.mainYieldSlotWhenDone = next.mainYieldSlotWhenDone !== false;
@@ -625,10 +627,10 @@ export class ConfigStore {
     next.bossHkPrepMinutes = Math.max(1, Math.min(10, Number(next.bossHkPrepMinutes) || 3));
     const maxFightParsed = Number(patch.bossHkMaxFightMinutes !== undefined ? patch.bossHkMaxFightMinutes : next.bossHkMaxFightMinutes);
     next.bossHkMaxFightMinutes = Number.isFinite(maxFightParsed) ? Math.max(0, Math.min(30, Math.floor(maxFightParsed))) : 0;
-    next.bossHkBurstMaxTabs = Math.max(8, Math.min(64, Number(next.bossHkBurstMaxTabs) || 16));
+    next.bossHkBurstMaxTabs = Math.max(8, Math.min(128, Number(next.bossHkBurstMaxTabs) || 16));
     next.autoWarpEnabled = Boolean(next.autoWarpEnabled);
     next.autoWarpOptInMigrated = true;
-    next.autoWarpMaxTunnels = Math.max(1, Math.min(3, Math.floor(Number(next.autoWarpMaxTunnels) || 1)));
+    next.autoWarpMaxTunnels = Math.max(1, Math.min(MAX_WARP_TUNNELS, Math.floor(Number(next.autoWarpMaxTunnels) || 1)));
     next.githubRepo = String(next.githubRepo || 'binhdvk29-hub/ClonePC-pages.dev').trim() || 'binhdvk29-hub/ClonePC-pages.dev';
     next.githubBranch = String(next.githubBranch || 'main').trim() || 'main';
     this.data.settings = next;
@@ -664,10 +666,27 @@ export class ConfigStore {
       if (!wgConfig) {
         throw new Error('Thiếu nội dung cấu hình WireGuard (.conf).');
       }
+      const dupWg = this.data.proxyGroups.find((g) => (
+        g.id !== id &&
+        g.type === 'wireguard' &&
+        g.wgConfig &&
+        g.wgConfig.privateKey === wgConfig.privateKey &&
+        g.wgConfig.endpointHost === wgConfig.endpointHost &&
+        Number(g.wgConfig.endpointPort || 51820) === Number(wgConfig.endpointPort || 51820)
+      ));
+      if (dupWg) {
+        throw new Error(`File WireGuard này đã được nạp trong nhóm "${dupWg.name}". Hãy dùng file .conf của tài khoản/server VPN khác.`);
+      }
+      const baseDefaultName = `WireGuard (${wgConfig.endpointHost})`;
+      let resolvedName = String(input.name || existing?.name || '').trim();
+      if (!resolvedName) {
+        const wgSameHostCount = this.data.proxyGroups.filter((g) => g.type === 'wireguard' && g.id !== id).length;
+        resolvedName = wgSameHostCount > 0 ? `${baseDefaultName} #${wgSameHostCount + 1}` : baseDefaultName;
+      }
       record = {
         id,
         type: 'wireguard',
-        name: String(input.name || existing?.name || `WireGuard (${wgConfig.endpointHost})`).trim(),
+        name: resolvedName,
         proxyUrl: '',
         username: '',
         password: '',
