@@ -10,12 +10,14 @@ export function buildPreloadScript({
   accountId = '',
   fpsHeadlessMs = 115,
   disableCanvasRender = false,
-  sessionSnapshot = null
+  sessionSnapshot = null,
+  deviceIdSeed = ''
 }) {
   const snapJson = sessionSnapshot && typeof sessionSnapshot === 'object'
     ? JSON.stringify(sessionSnapshot)
     : 'null';
   const clampedMs = Math.max(50, Math.min(500, Number(fpsHeadlessMs) || 115));
+  const cleanDev = /^[a-zA-Z0-9-]{8,64}$/.test(String(deviceIdSeed || '')) ? String(deviceIdSeed) : '';
 
   return `(function () {
   'use strict';
@@ -48,6 +50,11 @@ export function buildPreloadScript({
       if (typeof initSnap.jxidle_slot === 'string' && /^[0-9]$/.test(initSnap.jxidle_slot) && !sessionStorage.getItem('jxidle_in')) {
         sessionStorage.setItem('jxidle_in', initSnap.jxidle_slot);
       }
+    }
+    var devSeed = ${JSON.stringify(cleanDev)};
+    if (devSeed) {
+      if (!localStorage.getItem('jxDev')) localStorage.setItem('jxDev', devSeed);
+      document.cookie = 'jxdev=' + devSeed + '; path=/; max-age=31536000; SameSite=Lax; Secure';
     }
   } catch (eSnap) {}
 
@@ -237,7 +244,9 @@ export function buildPreloadScript({
     function scheduleTick() {
       if (loopRunning) return;
       loopRunning = true;
-      var effectiveInterval = window.__vlmOrbitSpyActive ? Math.min(targetInterval, 40) : targetInterval;
+      var effectiveInterval = window.__vlmOrbitSpyActive
+        ? Math.min(targetInterval, 40)
+        : (window.__vlmOrbitTowerActive ? Math.min(targetInterval, 70) : targetInterval);
       setTimeout(flushRaf, effectiveInterval);
     }
 
@@ -258,8 +267,8 @@ export function buildPreloadScript({
     window.__pcOrigRaf = origRaf;
   } catch (eRaf) {}
 
-  // 6. Optional light canvas + DOM CSS animation optimization for ultra-low CPU & RAM
-  // Preserves fillText/strokeText (used by enemy/player observer) and minimap <= 240px (used by Tower Orbit)
+  // 6. Ultra-low CPU/RAM canvas + DOM CSS + log node pruning in headless mode
+  // Fallback Canvas Spy only enables when H5.G('R') is unavailable (__vlmOrbitSpyActive = true)
   if (${disableCanvasRender ? 'true' : 'false'}) {
     try {
       var injectNoCssFx = function () {
@@ -267,13 +276,34 @@ export function buildPreloadScript({
           if (document.getElementById('__pcNoCssFx')) return;
           var st = document.createElement('style');
           st.id = '__pcNoCssFx';
-          st.textContent = '*,*::before,*::after{animation:none!important;transition:none!important;}';
+          st.textContent = '*,*::before,*::after{animation:none!important;transition:none!important;box-shadow:none!important;text-shadow:none!important;}';
           (document.head || document.documentElement).appendChild(st);
         } catch (eStCss) {}
       };
       if (document.head || document.documentElement) injectNoCssFx();
       document.addEventListener('DOMContentLoaded', injectNoCssFx, { once: true });
 
+      var __trimT = setInterval(function () {
+        try {
+          var logIds = ['u20lines', 'chatLines', 'logBox', 'u20log'];
+          for (var li = 0; li < logIds.length; li++) {
+            var el = document.getElementById(logIds[li]);
+            if (el && el.children && el.children.length > 55) {
+              while (el.children.length > 40) el.removeChild(el.firstElementChild);
+            }
+          }
+        } catch (eTrim) {}
+      }, 30000);
+      if (__trimT && typeof __trimT.unref === 'function') __trimT.unref();
+
+      var noopDraw = function () {};
+      var wrapSkiaSkip = function (origFn) {
+        if (typeof origFn !== 'function') return noopDraw;
+        return function () {
+          if (!window.__vlmOrbitSpyActive) return;
+          return origFn.apply(this, arguments);
+        };
+      };
       var origGetCtx = HTMLCanvasElement.prototype.getContext;
       HTMLCanvasElement.prototype.getContext = function (kind) {
         var ctx = origGetCtx.apply(this, arguments);
@@ -284,8 +314,17 @@ export function buildPreloadScript({
             ctx.imageSmoothingEnabled = false;
             var cv = ctx.canvas;
             if (cv && (cv.width > 240 || cv.height > 240)) {
-              ctx.drawImage = function () {};
-              ctx.putImageData = function () {};
+              ctx.drawImage = noopDraw;
+              ctx.putImageData = noopDraw;
+              ctx.fill = wrapSkiaSkip(ctx.fill);
+              ctx.stroke = wrapSkiaSkip(ctx.stroke);
+              ctx.fillRect = wrapSkiaSkip(ctx.fillRect);
+              ctx.strokeRect = wrapSkiaSkip(ctx.strokeRect);
+              ctx.clearRect = wrapSkiaSkip(ctx.clearRect);
+              ctx.fillText = wrapSkiaSkip(ctx.fillText);
+              ctx.strokeText = wrapSkiaSkip(ctx.strokeText);
+              ctx.arc = wrapSkiaSkip(ctx.arc);
+              ctx.ellipse = wrapSkiaSkip(ctx.ellipse);
             }
           } catch (eProp) {}
         }

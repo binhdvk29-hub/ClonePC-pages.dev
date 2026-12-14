@@ -52,7 +52,10 @@ export function defaultAutoConfig(role = 'CLONE') {
     lienDau: false,
     lienDauMua: 0,
     uyThacWhenOut: false,
-    treoMayToiManHinh: true
+    treoMayToiManHinh: true,
+    autoApplyGamePrefs: true,
+    autoSellJunk: true,
+    preferredServer: ''
   };
 }
 
@@ -92,7 +95,10 @@ export function compactFarmPreset() {
     lienDau: false,
     lienDauMua: 0,
     uyThacWhenOut: false,
-    treoMayToiManHinh: true
+    treoMayToiManHinh: true,
+    autoApplyGamePrefs: true,
+    autoSellJunk: true,
+    preferredServer: ''
   };
 }
 
@@ -133,6 +139,9 @@ export function defaultSettings() {
     lowRamMode: true,
     v8MaxHeapMb: 128,
     tabHeapLimitMb: 140,
+    tabPrivateLimitMb: 350,
+    smartScale8to16: false,
+    deviceIdSeed: '',
     maxConcurrentTabs: 8,
     fpsHeadlessMs: 115,
     staggerLoginMs: 4500,
@@ -277,6 +286,9 @@ export function normalizeAccount(raw = {}, existing = null) {
   mergedAuto.lienDauMua = Math.max(0, Math.min(20, Math.floor(Number(mergedAuto.lienDauMua) || 0)));
   mergedAuto.uyThacWhenOut = Boolean(mergedAuto.uyThacWhenOut);
   mergedAuto.treoMayToiManHinh = mergedAuto.treoMayToiManHinh !== false;
+  mergedAuto.autoApplyGamePrefs = mergedAuto.autoApplyGamePrefs !== false;
+  mergedAuto.autoSellJunk = mergedAuto.autoSellJunk !== false;
+  mergedAuto.preferredServer = String(mergedAuto.preferredServer || '').trim();
   return {
     id: String(raw.id || existing?.id || crypto.randomUUID()),
     username: String(raw.username ?? existing?.username ?? '').trim(),
@@ -300,7 +312,11 @@ export function normalizeAccount(raw = {}, existing = null) {
       totalKnbSent: Number(raw.stats?.totalKnbSent ?? existing?.stats?.totalKnbSent ?? 0),
       totalItemsSent: Number(raw.stats?.totalItemsSent ?? existing?.stats?.totalItemsSent ?? 0),
       totalTransfers: Number(raw.stats?.totalTransfers ?? existing?.stats?.totalTransfers ?? 0),
-      lastTransferAt: raw.stats?.lastTransferAt ?? existing?.stats?.lastTransferAt ?? null
+      lastTransferAt: raw.stats?.lastTransferAt ?? existing?.stats?.lastTransferAt ?? null,
+      dailyDate: String(raw.stats?.dailyDate ?? existing?.stats?.dailyDate ?? ''),
+      knbSentToday: Math.max(0, Number(raw.stats?.knbSentToday ?? existing?.stats?.knbSentToday ?? 0)),
+      itemsSentToday: Math.max(0, Number(raw.stats?.itemsSentToday ?? existing?.stats?.itemsSentToday ?? 0)),
+      transfersToday: Math.max(0, Number(raw.stats?.transfersToday ?? existing?.stats?.transfersToday ?? 0))
     },
     dailyProgress: {
       farmDoneDate: String(raw.dailyProgress?.farmDoneDate ?? existing?.dailyProgress?.farmDoneDate ?? ''),
@@ -316,7 +332,14 @@ export function normalizeAccount(raw = {}, existing = null) {
         ? raw.dailyProgress.bossHkSlotsDone.map(String)
         : (Array.isArray(existing?.dailyProgress?.bossHkSlotsDone) ? [...existing.dailyProgress.bossHkSlotsDone] : []),
       bossHkKillsDate: String(raw.dailyProgress?.bossHkKillsDate ?? existing?.dailyProgress?.bossHkKillsDate ?? ''),
-      bossHkKillsToday: Math.max(0, Number(raw.dailyProgress?.bossHkKillsToday ?? existing?.dailyProgress?.bossHkKillsToday ?? 0))
+      bossHkKillsToday: Math.max(0, Number(raw.dailyProgress?.bossHkKillsToday ?? existing?.dailyProgress?.bossHkKillsToday ?? 0)),
+      lbstBossHkDate: String(raw.dailyProgress?.lbstBossHkDate ?? existing?.dailyProgress?.lbstBossHkDate ?? ''),
+      lbstBossHkKillsToday: Math.max(0, Number(raw.dailyProgress?.lbstBossHkKillsToday ?? existing?.dailyProgress?.lbstBossHkKillsToday ?? 0)),
+      bossHkMissReasons: (raw.dailyProgress?.bossHkMissReasons && typeof raw.dailyProgress.bossHkMissReasons === 'object' && !Array.isArray(raw.dailyProgress.bossHkMissReasons))
+        ? { ...raw.dailyProgress.bossHkMissReasons }
+        : ((existing?.dailyProgress?.bossHkMissReasons && typeof existing.dailyProgress.bossHkMissReasons === 'object' && !Array.isArray(existing.dailyProgress.bossHkMissReasons))
+          ? { ...existing.dailyProgress.bossHkMissReasons }
+          : {})
     }
   };
 }
@@ -464,6 +487,10 @@ export class ConfigStore {
           return norm;
         })
         : [];
+      if (!settings.deviceIdSeed || !/^[a-zA-Z0-9-]{8,64}$/.test(settings.deviceIdSeed)) {
+        settings.deviceIdSeed = 'pc-' + crypto.randomBytes(12).toString('hex');
+        migrated = true;
+      }
       this.data = {
         version: 1,
         settings,
@@ -508,6 +535,11 @@ export class ConfigStore {
     next.preferHeadlessShell = next.preferHeadlessShell !== false;
     next.v8MaxHeapMb = Math.max(64, Math.min(512, Number(next.v8MaxHeapMb) || 128));
     next.tabHeapLimitMb = Math.max(80, Math.min(1024, Number(next.tabHeapLimitMb) || 140));
+    next.tabPrivateLimitMb = Math.max(180, Math.min(2048, Number(next.tabPrivateLimitMb) || 350));
+    next.smartScale8to16 = Boolean(next.smartScale8to16);
+    if (!next.deviceIdSeed || !/^[a-zA-Z0-9-]{8,64}$/.test(next.deviceIdSeed)) {
+      next.deviceIdSeed = 'pc-' + crypto.randomBytes(12).toString('hex');
+    }
     const maxTabsParsed = Number(next.maxConcurrentTabs);
     next.maxConcurrentTabs = Number.isFinite(maxTabsParsed)
       ? Math.max(0, Math.min(64, Math.floor(maxTabsParsed)))
@@ -819,6 +851,9 @@ export class ConfigStore {
         merged.lienDauMua = Math.max(0, Math.min(20, Math.floor(Number(merged.lienDauMua) || 0)));
         merged.uyThacWhenOut = Boolean(merged.uyThacWhenOut);
         merged.treoMayToiManHinh = merged.treoMayToiManHinh !== false;
+        merged.autoApplyGamePrefs = merged.autoApplyGamePrefs !== false;
+        merged.autoSellJunk = merged.autoSellJunk !== false;
+        merged.preferredServer = String(merged.preferredServer || '').trim();
         acc.autoConfig = merged;
         if (acc.dailyProgress?.farmDoneDate && this._didEnableNewDailyActivity(prevAc, merged)) {
           acc.dailyProgress.farmDoneDate = '';
@@ -868,14 +903,43 @@ export class ConfigStore {
     return count;
   }
 
-  recordTransferStats(accId, { gold = 0, knb = 0, items = 0 }) {
+  _currentVnDate() {
+    const v = new Date(Date.now() + 7 * 3600_000);
+    return `${v.getUTCFullYear()}-${v.getUTCMonth() + 1}-${v.getUTCDate()}`;
+  }
+
+  _normalizeBossSlotId(slotId) {
+    const raw = String(slotId || '').trim();
+    const parts = raw.split('_');
+    if (parts.length === 2) {
+      const dateSegs = parts[0].split('-').map((n) => String(Number(n)));
+      if (dateSegs.length === 3 && dateSegs.every((x) => x !== 'NaN')) {
+        return `${dateSegs.join('-')}_${Number(parts[1])}`;
+      }
+    }
+    return raw;
+  }
+
+  recordTransferStats(accId, { gold = 0, knb = 0, items = 0, vnDate = '' }) {
     const acc = this.getAccount(accId);
     if (!acc) return;
+    const d = String(vnDate || this._currentVnDate());
+    const knbAdd = Math.max(0, Number(knb) || 0);
+    const itemsAdd = Math.max(0, Number(items) || 0);
     acc.stats.totalGoldSent += Math.max(0, Number(gold) || 0);
-    acc.stats.totalKnbSent += Math.max(0, Number(knb) || 0);
-    acc.stats.totalItemsSent += Math.max(0, Number(items) || 0);
+    acc.stats.totalKnbSent += knbAdd;
+    acc.stats.totalItemsSent += itemsAdd;
     acc.stats.totalTransfers += 1;
     acc.stats.lastTransferAt = new Date().toISOString();
+    if (acc.stats.dailyDate !== d) {
+      acc.stats.dailyDate = d;
+      acc.stats.knbSentToday = 0;
+      acc.stats.itemsSentToday = 0;
+      acc.stats.transfersToday = 0;
+    }
+    acc.stats.knbSentToday = (Number(acc.stats.knbSentToday) || 0) + knbAdd;
+    acc.stats.itemsSentToday = (Number(acc.stats.itemsSentToday) || 0) + itemsAdd;
+    acc.stats.transfersToday = (Number(acc.stats.transfersToday) || 0) + 1;
     this.save();
   }
 
@@ -887,7 +951,11 @@ export class ConfigStore {
         totalKnbSent: 0,
         totalItemsSent: 0,
         totalTransfers: 0,
-        lastTransferAt: null
+        lastTransferAt: null,
+        dailyDate: '',
+        knbSentToday: 0,
+        itemsSentToday: 0,
+        transfersToday: 0
       };
       count++;
     }
@@ -909,8 +977,14 @@ export class ConfigStore {
         lastUyThacAt: 0,
         bossHkSlotsDone: [],
         bossHkKillsDate: '',
-        bossHkKillsToday: 0
+        bossHkKillsToday: 0,
+        lbstBossHkDate: '',
+        lbstBossHkKillsToday: 0,
+        bossHkMissReasons: {}
       };
+    }
+    if (!acc.dailyProgress.bossHkMissReasons || typeof acc.dailyProgress.bossHkMissReasons !== 'object') {
+      acc.dailyProgress.bossHkMissReasons = {};
     }
     return acc.dailyProgress;
   }
@@ -1043,29 +1117,67 @@ export class ConfigStore {
   markAccountBossSlotDone(accId, slotId, vnDate) {
     const acc = this.getAccount(accId);
     if (!acc || !slotId) return false;
-    if (!acc.dailyProgress || typeof acc.dailyProgress !== 'object') {
-      acc.dailyProgress = { farmDoneDate: '', bossHkSlotsDone: [], bossHkKillsDate: '', bossHkKillsToday: 0 };
-    }
-    const parts = String(slotId).trim().split('_');
-    let normSlotId = String(slotId).trim();
-    if (parts.length === 2) {
-      const dateSegs = parts[0].split('-').map((n) => String(Number(n)));
-      if (dateSegs.length === 3 && dateSegs.every((x) => x !== 'NaN')) {
-        normSlotId = `${dateSegs.join('-')}_${Number(parts[1])}`;
-      }
-    }
+    const dp = this._ensureDailyProgress(acc);
+    const normSlotId = this._normalizeBossSlotId(slotId);
     const d = String(vnDate || '');
-    if (acc.dailyProgress.bossHkKillsDate !== d) {
-      acc.dailyProgress.bossHkSlotsDone = [];
-      acc.dailyProgress.bossHkKillsToday = 0;
-      acc.dailyProgress.bossHkKillsDate = d;
+    if (dp.bossHkKillsDate !== d) {
+      dp.bossHkSlotsDone = [];
+      dp.bossHkKillsToday = 0;
+      dp.bossHkKillsDate = d;
+      dp.bossHkMissReasons = {};
     }
-    if (!acc.dailyProgress.bossHkSlotsDone.includes(normSlotId)) {
-      acc.dailyProgress.bossHkSlotsDone.push(normSlotId);
-      acc.dailyProgress.bossHkKillsToday = acc.dailyProgress.bossHkSlotsDone.length;
-      this.save();
+    let changed = false;
+    if (dp.bossHkMissReasons && dp.bossHkMissReasons[normSlotId]) {
+      delete dp.bossHkMissReasons[normSlotId];
+      changed = true;
     }
+    if (!dp.bossHkSlotsDone.includes(normSlotId)) {
+      dp.bossHkSlotsDone.push(normSlotId);
+      dp.bossHkKillsToday = dp.bossHkSlotsDone.length;
+      changed = true;
+    }
+    if (changed) this.save();
     return true;
+  }
+
+  markAccountBossSlotMissed(accId, slotId, code, reason, vnDate) {
+    const acc = this.getAccount(accId);
+    if (!acc || !slotId) return false;
+    const dp = this._ensureDailyProgress(acc);
+    const normSlotId = this._normalizeBossSlotId(slotId);
+    const d = String(vnDate || '');
+    if (dp.bossHkKillsDate !== d) {
+      dp.bossHkSlotsDone = [];
+      dp.bossHkKillsToday = 0;
+      dp.bossHkKillsDate = d;
+      dp.bossHkMissReasons = {};
+    }
+    if (dp.bossHkSlotsDone.includes(normSlotId)) return false;
+    const prev = dp.bossHkMissReasons[normSlotId];
+    if (prev && prev.code === code && prev.reason === reason) return false;
+    dp.bossHkMissReasons[normSlotId] = { code: String(code || 'MISSED'), reason: String(reason || ''), at: Date.now() };
+    this.save();
+    return true;
+  }
+
+  recordAccountLbstBossKill(accId, vnDate, totalToday) {
+    const acc = this.getAccount(accId);
+    if (!acc) return false;
+    const dp = this._ensureDailyProgress(acc);
+    const d = String(vnDate || this._currentVnDate());
+    const n = Math.max(0, Math.floor(Number(totalToday) || 0));
+    if (dp.lbstBossHkDate !== d) {
+      dp.lbstBossHkDate = d;
+      dp.lbstBossHkKillsToday = n;
+      this.save();
+      return true;
+    }
+    if (n > (Number(dp.lbstBossHkKillsToday) || 0)) {
+      dp.lbstBossHkKillsToday = n;
+      this.save();
+      return true;
+    }
+    return false;
   }
 
   resetDailyProgress(accId = null) {
@@ -1090,7 +1202,10 @@ export class ConfigStore {
         lastUyThacAt: keepUyThacAt,
         bossHkSlotsDone: [],
         bossHkKillsDate: '',
-        bossHkKillsToday: 0
+        bossHkKillsToday: 0,
+        lbstBossHkDate: '',
+        lbstBossHkKillsToday: 0,
+        bossHkMissReasons: {}
       };
       count++;
     }

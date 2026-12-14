@@ -263,12 +263,15 @@ function renderTableAndSummary() {
   if (bTr) bTr.disabled = !selAcc;
 
   // Update 1-line Status Bar
-  const running = accounts.filter((a) => ['RUNNING', 'LOGGING_IN', 'STARTING', 'TRANSFERRING', 'PAUSED_VISIBLE'].includes(a.runtime?.status));
+  const playing = accounts.filter((a) => ['RUNNING', 'TRANSFERRING'].includes(a.runtime?.status));
+  const loggingIn = accounts.filter((a) => ['STARTING', 'LOGGING_IN'].includes(a.runtime?.status));
   const totalHeap = accounts.reduce((s, a) => s + (Number(a.runtime?.heapMb) || 0), 0);
   const totalKnbSent = accounts.reduce((s, a) => s + (Number(a.stats?.totalKnbSent) || 0), 0);
   const totalItemsSent = accounts.reduce((s, a) => s + (Number(a.stats?.totalItemsSent) || 0), 0);
   const sys = state.system || {};
   const qSum = state.queueSummary || {};
+  const knbToday = Number(qSum.knbSentToday || 0);
+  const itemsToday = Number(qSum.itemsSentToday || 0);
   const bossInfo = qSum.bossHk || {};
   const engLabel = sys.activeEngine === 'chrome-headless-shell'
     ? 'headless-shell'
@@ -279,17 +282,20 @@ function renderTableAndSummary() {
   const phaseTxt = qSum.phase === 'TOWER'
     ? `Pha 2 Tháp: <b>${qSum.towerDoneCount || 0}/${qSum.towerTotalCount || 0}</b>`
     : `Pha 1 Ngày: <b>${qSum.dailyDoneCount ?? qSum.farmDoneCount ?? 0}/${qSum.dailyTotalCount ?? qSum.totalEnabled ?? accounts.length}</b>`;
+  const scaleTag = qSum.smartScaleActive ? ' · <b>[8↔16]</b>' : '';
+  const bossTotalToday = Number(bossInfo.bossHkTotalKillsToday ?? bossInfo.totalKillsToday ?? 0);
   const bossTxt = (bossInfo.active && !bossInfo.completedEarly)
     ? `<b class="st-r">Boss HK ${esc(bossInfo.label)}: ${bossInfo.doneCount || 0}/${bossInfo.totalEnabled || 0} (còn ${bossInfo.minutesRemaining ?? '?'}p)</b>`
-    : (bossInfo.nextLabel ? `Boss HK kế: <b>${esc(bossInfo.nextLabel)}</b> (${bossInfo.minutesUntilNext ?? '?'}p)` : '');
+    : (bossInfo.nextLabel ? `Boss HK: <b>${bossTotalToday}</b> · Kế <b>${esc(bossInfo.nextLabel)}</b> (${bossInfo.minutesUntilNext ?? '?'}p)` : `Boss HK: <b>${bossTotalToday}</b>`);
 
   const leftEl = document.getElementById('statusBarLeft');
   const rightEl = document.getElementById('statusBarRight');
   if (leftEl) {
-    leftEl.innerHTML = `${state.schedulerRunning ? '<b class="st-g">● Đang chạy</b>' : '○ Chờ'} · Online: <b>${running.length}/${accounts.length}</b> · ${phaseTxt} · RAM: <b>${ramTxt}</b>`;
+    const loginSuffix = loggingIn.length > 0 ? ` <span class="note">(+${loggingIn.length} chờ login)</span>` : '';
+    leftEl.innerHTML = `${state.schedulerRunning ? '<b class="st-g">● Đang chạy</b>' : '○ Chờ'} · Đang cày: <b>${playing.length}/${accounts.length}</b>${loginSuffix}${scaleTag} · ${phaseTxt} · RAM: <b>${ramTxt}</b>`;
   }
   if (rightEl) {
-    rightEl.innerHTML = `Đã dồn: <b>${fmtNum(totalKnbSent)} KNB</b> (+${totalItemsSent} đồ)${bossTxt ? ` · ${bossTxt}` : ''}`;
+    rightEl.innerHTML = `Hôm nay: <b>${fmtNum(knbToday)} KNB</b> (+${itemsToday} đồ) · Tổng: ${fmtNum(totalKnbSent)} · ${bossTxt}`;
   }
 }
 
@@ -325,6 +331,8 @@ function captureActiveTabIntoDraft() {
       ck('aTtl', 'ttl');
       ck('aTt2', 'tt2');
       ck('aDungDhb', 'dungDaiHongBao');
+      ck('aAutoGamePrefs', 'autoApplyGamePrefs');
+      ck('aSellJunk', 'autoSellJunk');
       if (document.getElementById('aTreoMayBlack')) ac.treoMayToiManHinh = document.getElementById('aTreoMayBlack').checked;
       const stMaxEl = document.getElementById('aStMax');
       if (stMaxEl) ac.stUseMax = Math.max(0, Number(stMaxEl.value || 0));
@@ -414,6 +422,7 @@ function captureActiveTabIntoDraft() {
       const fSh = document.getElementById('fShift');
       const fMn = document.getElementById('fMainId');
       const fKp = document.getElementById('fKeepRunning');
+      const fSv = document.getElementById('fServer');
       if (fU) draftAcc.username = fU.value.trim();
       if (fP) draftAcc.password = fP.value;
       if (fR) draftAcc.role = fR.value;
@@ -422,6 +431,7 @@ function captureActiveTabIntoDraft() {
       if (fSh) draftAcc.shiftGroup = Number(fSh.value || 0);
       if (fMn) draftAcc.mainAccountId = fMn.value;
       if (fKp) draftAcc.keepRunningAfterDaily = Boolean(fKp.checked);
+      if (fSv) ac.preferredServer = String(fSv.value || '').trim();
     }
   }
   if (activeTab === 'pc' && draftSettings) {
@@ -435,6 +445,7 @@ function captureActiveTabIntoDraft() {
     if (document.getElementById('setShiftMin')) draftSettings.shiftDurationMinutes = Number(val('setShiftMin') || 90);
     if (document.getElementById('setV8Heap')) draftSettings.v8MaxHeapMb = Number(val('setV8Heap') || 128);
     if (document.getElementById('setTabHeapLimit')) draftSettings.tabHeapLimitMb = Number(val('setTabHeapLimit') || 140);
+    if (document.getElementById('setTabPrivLimit')) draftSettings.tabPrivateLimitMb = Number(val('setTabPrivLimit') || 350);
     if (document.getElementById('setMaxTabs')) draftSettings.maxConcurrentTabs = Number(val('setMaxTabs') || 0);
     if (document.getElementById('setSchedulerMode')) draftSettings.schedulerMode = val('setSchedulerMode');
     if (document.getElementById('setMaxAccMin')) draftSettings.maxMinutesPerAccount = Number(val('setMaxAccMin') || 120);
@@ -447,6 +458,7 @@ function captureActiveTabIntoDraft() {
     if (document.getElementById('setShiftOn')) draftSettings.shiftRotationEnabled = Boolean(chk('setShiftOn'));
     if (document.getElementById('setShiftEarly')) draftSettings.autoSwitchWhenDailyDone = Boolean(chk('setShiftEarly'));
     if (document.getElementById('setMainYield')) draftSettings.mainYieldSlotWhenDone = Boolean(chk('setMainYield'));
+    if (document.getElementById('setSmartScale8to16')) draftSettings.smartScale8to16 = Boolean(chk('setSmartScale8to16'));
     if (document.getElementById('setAutoWarp')) draftSettings.autoWarpEnabled = Boolean(chk('setAutoWarp'));
   }
 }
@@ -557,6 +569,8 @@ function renderAutoTab(body, acc) {
         <div class="note" id="aDnlOrderHint"></div>
         <label class="ck"><input type="checkbox" id="aDungDhb" ${ac.dungDaiHongBao !== false ? 'checked' : ''} /> 🧧 Tự động mở sạch Đại Hồng Bao trong rương lấy KNB</label>
         <label class="ck"><input type="checkbox" id="aTreoMayBlack" ${ac.treoMayToiManHinh !== false ? 'checked' : ''} /> 🌑 Treo máy tối màn hình + giảm lowFx khi chạy ẩn</label>
+        <label class="ck"><input type="checkbox" id="aAutoGamePrefs" ${ac.autoApplyGamePrefs !== false ? 'checked' : ''} /> ⚙️ Tự áp dụng thiết lập nhẹ chuẩn (ẩn skill, đồng đội, lowFx)</label>
+        <label class="ck"><input type="checkbox" id="aSellJunk" ${ac.autoSellJunk !== false ? 'checked' : ''} /> 🗑️ Tự động bán đồ rác (nút game mỗi 10p)</label>
         <div class="form-row"><span class="lbl">Sau xong HĐ ngày:</span>
           <select id="aAfterAction">
             <option value="FARM" ${afterActionVal === 'FARM' ? 'selected' : ''}>Luyện công (chọn map)</option>
@@ -745,6 +759,13 @@ function renderAccIpTab(body, acc) {
             <div class="form-row"><span class="lbl" style="min-width:85px">Ca cố định:</span><input type="number" id="fShift" min="0" value="${d.shiftGroup || 0}" style="flex:1" /></div>
           </div>
           <div class="form-row"><span class="lbl" style="min-width:85px">Nick Chính:</span><select id="fMainId" style="flex:1">${mainOpts}</select></div>
+          <div class="form-row"><span class="lbl" style="min-width:85px">Máy chủ:</span>
+            <select id="fServer" style="flex:1">
+              <option value="" ${!d.autoConfig?.preferredServer ? 'selected' : ''}>Tự động (theo game)</option>
+              <option value="Bạch Kim" ${d.autoConfig?.preferredServer === 'Bạch Kim' ? 'selected' : ''}>Bạch Kim</option>
+              <option value="Đồ Xanh" ${d.autoConfig?.preferredServer === 'Đồ Xanh' ? 'selected' : ''}>Đồ Xanh</option>
+            </select>
+          </div>
           <label class="ck"><input type="checkbox" id="fKeepRunning" ${d.keepRunningAfterDaily ? 'checked' : ''} /> 📌 Giữ chạy sau khi hết hoạt động ngày (không tự out)</label>
           <div class="form-row" style="margin-top:6px;">
             <button type="button" class="sm" data-acc-act="move-up">▲ Đẩy lên</button>
@@ -787,25 +808,40 @@ function renderAccIpTab(body, acc) {
 function renderSummaryTab(body) {
   const accounts = state.accounts || [];
   const mains = accounts.filter((a) => a.role === 'MAIN');
-  const running = accounts.filter((a) => ['RUNNING', 'LOGGING_IN', 'STARTING', 'TRANSFERRING', 'PAUSED_VISIBLE'].includes(a.runtime?.status));
+  const playingCount = accounts.filter((a) => ['RUNNING', 'TRANSFERRING'].includes(a.runtime?.status)).length;
+  const loginQueueCount = accounts.filter((a) => ['STARTING', 'LOGGING_IN'].includes(a.runtime?.status)).length;
   const totalHeap = accounts.reduce((s, a) => s + (Number(a.runtime?.heapMb) || 0), 0);
   const totalKnbSent = accounts.reduce((s, a) => s + (Number(a.stats?.totalKnbSent) || 0), 0);
   const totalItemsSent = accounts.reduce((s, a) => s + (Number(a.stats?.totalItemsSent) || 0), 0);
   const sys = state.system || {};
   const qSum = state.queueSummary || {};
   const bossInfo = qSum.bossHk || {};
+  const knbToday = Number(qSum.knbSentToday || 0);
+  const itemsToday = Number(qSum.itemsSentToday || 0);
+  const bossHourly = Number(bossInfo.totalKillsToday || 0);
+  const bossLbst = Number(bossInfo.lbstKillsToday || 0);
+  const bossTotal = Number(bossInfo.bossHkTotalKillsToday ?? (bossHourly + bossLbst));
+  const misses = Array.isArray(bossInfo.missesToday) ? bossInfo.missesToday : [];
+
+  const missHtml = misses.length > 0
+    ? `<div style="max-height:110px;overflow:auto;border:1px solid #e2c5c5;background:#fff8f8;padding:4px 7px;margin-top:6px;">
+        <div style="font-weight:700;color:#9b1c1c;margin-bottom:3px;">⚠️ Cảnh báo tài khoản lỡ Boss HK hôm nay (${misses.length} lượt):</div>
+        ${misses.map((m) => `<div style="font-size:11px;line-height:1.45;">• <b>${esc(m.charName || m.username)}</b> [${esc(m.slotLabel)}]: <span style="color:#b42318">${esc(m.reason)}</span></div>`).join('')}
+      </div>`
+    : `<div class="note" style="margin-top:6px;color:#15803d;">✅ Hôm nay chưa có tài khoản nào bị lỡ khung giờ Boss HK.</div>`;
 
   body.innerHTML = `
-    <fieldset><legend>Thống kê toàn bộ phiên chạy</legend>
+    <fieldset><legend>Thống kê chuẩn 1 ngày (${esc(qSum.vnDate || 'Hôm nay')}) · Toàn phiên</legend>
       <div class="grid-3">
         <div>Tổng tài khoản: <b>${accounts.length}</b> (${mains.length} Chính / ${accounts.length - mains.length} Clone)</div>
-        <div>Đang online: <b>${running.length} tab</b></div>
+        <div>Đang cày (Online thật): <b class="st-g">${playingCount} tab</b>${loginQueueCount > 0 ? ` <span class="note">(+${loginQueueCount} chờ login)</span>` : ''}</div>
         <div>RAM máy PC: <b>${sys.totalRamGb ? `${sys.usedRamGb} / ${sys.totalRamGb} GB (${sys.ramPercent}%)` : '—'}</b></div>
-        <div>Engine chạy nền: <b>${esc(sys.activeEngine || 'msedge')}</b> (${sys.browserPrivateMb || 0} MB · JS Heap: ${totalHeap.toFixed(0)} MB)</div>
-        <div>Tổng đã dồn về Main: <b>${fmtNum(totalKnbSent)} KNB</b> (+${totalItemsSent} vật phẩm)</div>
-        <div>Boss HK hôm nay: <b>${bossInfo.totalKillsToday || 0} lượt</b>${bossInfo.nextLabel ? ` · Kế: ${esc(bossInfo.nextLabel)}` : ''}</div>
+        <div>Engine chạy nền: <b>${esc(sys.activeEngine || 'msedge')}</b> (${sys.browserPrivateMb || 0} MB${sys.maxRendererPrivMb ? ` · Max tab: ${sys.maxRendererPrivMb} MB` : ''} · Heap: ${totalHeap.toFixed(0)} MB)</div>
+        <div>KNB dồn 1 ngày: <b class="st-g">${fmtNum(knbToday)} KNB</b> (+${itemsToday} đồ) <span class="note">(Tổng: ${fmtNum(totalKnbSent)})</span></div>
+        <div>Boss HK ăn được trong ngày: <b>${bossTotal} lượt</b> <span class="note">(Giờ: ${bossHourly} + LBST: ${bossLbst})</span>${bossInfo.nextLabel ? ` · Kế: ${esc(bossInfo.nextLabel)}` : ''}</div>
       </div>
-      <div class="form-row" style="margin-top:9px;">
+      ${missHtml}
+      <div class="form-row" style="margin-top:8px;">
         <button type="button" class="sm" data-sum-act="reset-daily">🔄 Reset Hàng Chờ Ngày</button>
         <button type="button" class="sm" data-sum-act="reset-stats">🗑 Reset thống kê KNB đã dồn</button>
         <button type="button" class="sm" data-sum-act="preset-clones">⚙ Lưu cấu hình đang mở vào toàn bộ Clone</button>
@@ -864,7 +900,7 @@ function renderPcTab(body) {
         <label class="ck"><input type="checkbox" id="setBlockAssets" ${s.blockHeavyAssets !== false ? 'checked' : ''} /> Chặn tải Ảnh, Âm thanh &amp; Font tầng mạng</label>
         <label class="ck"><input type="checkbox" id="setLightCanvas" ${s.disableCanvasRender !== false ? 'checked' : ''} /> Giảm hiệu ứng Canvas + Tắt GPU/CSS animation</label>
         <div class="form-row"><span class="lbl">Nhịp Render (ms):</span><input type="number" id="setFps" min="50" max="500" value="${s.fpsHeadlessMs || 115}" style="width:72px" /> <span class="note" style="margin:0">(115–145ms, tốc độ game 1.0x)</span></div>
-        <div class="form-row"><span class="lbl">V8 Heap / Reload (MB):</span><input type="number" id="setV8Heap" min="64" max="512" value="${s.v8MaxHeapMb || 128}" style="width:68px" /> / <input type="number" id="setTabHeapLimit" min="80" max="1024" value="${s.tabHeapLimitMb || 140}" style="width:68px" /></div>
+        <div class="form-row"><span class="lbl">V8 Heap / Reload Heap / Private (MB):</span><input type="number" id="setV8Heap" min="64" max="512" value="${s.v8MaxHeapMb || 128}" style="width:58px" /> / <input type="number" id="setTabHeapLimit" min="80" max="1024" value="${s.tabHeapLimitMb || 140}" style="width:58px" /> / <input type="number" id="setTabPrivLimit" min="150" max="1200" value="${s.tabPrivateLimitMb || 350}" style="width:62px" title="Tự reload tab khi renderer Private RAM vượt ngưỡng (ngoài giờ Boss HK)" /></div>
         <div class="form-row"><span class="lbl">Link Game / Path:</span><input type="text" id="setUrl" value="${esc(s.gameUrl || 'https://volamidle.pages.dev')}" style="width:170px" /> <input type="text" id="setBrowser" value="${esc(s.browserPath || '')}" placeholder="Đường dẫn trình duyệt (tùy chọn)" style="flex:1;min-width:120px" /></div>
       </fieldset>
 
@@ -880,6 +916,7 @@ function renderPcTab(body) {
         <label class="ck"><input type="checkbox" id="setShiftOn" ${s.shiftRotationEnabled !== false ? 'checked' : ''} /> Bật tự Xoay ca khi &gt; 8 acc / IP</label>
         <label class="ck"><input type="checkbox" id="setShiftEarly" ${s.autoSwitchWhenDailyDone !== false ? 'checked' : ''} /> Đổi ca sớm ngay khi xong hoạt động &amp; đã dồn Thư</label>
         <label class="ck"><input type="checkbox" id="setMainYield" ${s.mainYieldSlotWhenDone !== false ? 'checked' : ''} /> Tài khoản Main cũng tự out nhường slot khi xong</label>
+        <label class="ck" style="color:#0b5cad;font-weight:600;"><input type="checkbox" id="setSmartScale8to16" ${s.smartScale8to16 ? 'checked' : ''} /> 🔄 Chế độ thông minh 8 &lt;-&gt; 16 (tự co tab khi xong ngày giảm RAM/CPU, mở full giờ Boss HK)</label>
         <div class="form-row">
           <label class="ck" style="margin:0"><input type="checkbox" id="setAutoWarp" ${s.autoWarpEnabled ? 'checked' : ''} /> Bật thêm Auto-WARP miễn phí</label>
           <span class="note" style="margin:0">Tunnel tối đa:</span><input type="number" id="setAutoWarpMax" min="1" max="3" value="${s.autoWarpMaxTunnels ?? 1}" style="width:50px" />

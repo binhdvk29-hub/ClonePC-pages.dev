@@ -48,7 +48,8 @@
     knbMua: 0, knbGiu: 0, qua: true, evHb: false, evDhb: false, khan: true, ttl: true,
     ttlMua: false, tt2: true, tt2Mua: false, pb: true, afterDailyEnabled: false, afterDailyFarm: false, farmMap: '', tbk: false, thap: false, thapAfterMode: 'NORMAL', thapNeDon: false, thapNeDonStyle: 'AUTO', thapOrbitSpeed: 'FAST', thapMainSkill: '', qht: false, qhtMua: false,
     onlyTowerHetAction: 'FARM', onlyTowerStMax: 0, afterTowerHetAction: 'FARM', afterTowerStMax: 0,
-    lienDau: false, lienDauMua: 0, uyThacWhenOut: false, treoMayToiManHinh: true };
+    lienDau: false, lienDauMua: 0, uyThacWhenOut: false, treoMayToiManHinh: true,
+    autoApplyGamePrefs: true, autoSellJunk: true };
 
   var A = {
     cfg: Object.assign({}, DEF, CFG0 || {}),
@@ -68,8 +69,11 @@
     pbOut: 0,
     pbSeen: 0,
     pbStartedAt: 0,
+    pbSig: '',
+    pbSigAt: 0,
     dtLastProgressAt: 0,
     dtLastToday: -1,
+    dtUnreach: false,
     lastSweep10mAt: 0,
     knb0005Day: '',
     knbSyncUntil: 0,
@@ -77,6 +81,15 @@
     checkedQueue: [],
     koWaitingRecovery: false,
     koDetectedAt: 0,
+    lastDeadRecovAt: 0,
+    lastSellJunkAt: 0,
+    gamePrefsAppliedSession: false,
+    activeLbstBossKey: '',
+    activeLbstBossAt: 0,
+    lbstBossCountedKey: '',
+    modeMismatchHits: 0,
+    _expectedMode: '',
+    _actualMode: '',
     towerMetric: {
       floor: 0,
       secPerFloor: 0,
@@ -429,6 +442,98 @@
     };
   }
 
+  function checkLbstRandomBossKill() {
+    try {
+      var h5 = (typeof window !== 'undefined' && window.H5) ? window.H5 : null;
+      var h5st = (h5 && h5.st && typeof h5.st === 'object') ? h5.st : null;
+      var ve = (h5st && h5st.ve && typeof h5st.ve === 'object') ? h5st.ve : null;
+      var now = Date.now();
+      var activeSlot = (typeof getActiveBossHkSlot === 'function') ? (getActiveBossHkSlot() || '') : '';
+      if (ve && ve.kind === 'gb' && !activeSlot) {
+        var veKey = String(ve.key || ve.id || ve.ten || 'gb') + '_' + (ve.ts || ve.at || '');
+        if (A.activeLbstBossKey !== veKey) {
+          A.activeLbstBossKey = veKey;
+          A.activeLbstBossAt = now;
+        }
+      } else if (A.activeLbstBossKey) {
+        var elapsed = now - (A.activeLbstBossAt || 0);
+        if (elapsed > 15 * 60000 || activeSlot) {
+          A.activeLbstBossKey = '';
+          A.activeLbstBossAt = 0;
+        } else {
+          var runLast = (h5st && h5st.runLast && typeof h5st.runLast === 'object') ? h5st.runLast : null;
+          var wonByRunLast = !!(runLast && runLast.end === 'won' && (!runLast.kind || runLast.kind === 'gb'));
+          var wonByChat = false;
+          if (!wonByRunLast && typeof collectBossHkChatLines === 'function') {
+            var lines = collectBossHkChatLines();
+            for (var i = 0; i < lines.length; i++) {
+              var ln = lines[i];
+              if (ln.indexOf('ha boss hoang kim') >= 0 || ln.indexOf('ha trum hoang kim') >= 0) {
+                wonByChat = true;
+                break;
+              }
+            }
+          }
+          if (wonByRunLast || wonByChat) {
+            var uniqueKill = A.activeLbstBossKey + '_' + A.activeLbstBossAt;
+            if (A.lbstBossCountedKey !== uniqueKill) {
+              A.lbstBossCountedKey = uniqueKill;
+              dayAdd('lbstBossHk', 1);
+              note('🎲 Hạ Boss Hoàng Kim ngẫu nhiên từ LBST (+1 tổng Boss HK ngày)');
+            }
+            A.activeLbstBossKey = '';
+            A.activeLbstBossAt = 0;
+          }
+        }
+      }
+    } catch (eLbst) {}
+    return dayGet('lbstBossHk');
+  }
+
+  function applyStandardGamePrefsOnce(I) {
+    try {
+      if (A.gamePrefsAppliedSession || A.cfg.autoApplyGamePrefs === false) return false;
+      var h5 = (typeof window !== 'undefined' && window.H5) ? window.H5 : null;
+      var setUiPrefFn = (h5 && typeof h5.G === 'function') ? h5.G('setUiPref') : null;
+      if (typeof setUiPrefFn === 'function') {
+        setUiPrefFn({ noSk: true, noAlly: true, lowFx: true });
+      }
+      var cLow = document.getElementById('cLowFx');
+      if (cLow && !cLow.checked) {
+        cLow.checked = true;
+        cLow.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+      var cNoSk = document.getElementById('uNoSk');
+      if (cNoSk && !cNoSk.checked) {
+        cNoSk.checked = true;
+        cNoSk.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+      var cNoAlly = document.getElementById('uNoAlly');
+      if (cNoAlly && !cNoAlly.checked) {
+        cNoAlly.checked = true;
+        cNoAlly.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+      A.gamePrefsAppliedSession = true;
+      return true;
+    } catch (ePref) { return false; }
+  }
+
+  function runAutoSellJunkIfDue() {
+    try {
+      if (A.cfg.autoSellJunk === false || window.__pcVisibleInspect === true) return false;
+      var now = Date.now();
+      if (now - (A.lastSellJunkAt || 0) < 10 * 60000) return false;
+      if (isModalLocked() || isAuthOrProtectedModalOpen()) return false;
+      var sellBtn = document.getElementById('tSellNo');
+      if (sellBtn && !sellBtn.disabled) {
+        A.lastSellJunkAt = now;
+        try { sellBtn.click(); } catch (eClkSell) {}
+        return true;
+      }
+    } catch (eSell) {}
+    return false;
+  }
+
   function publishLiveTelemetry(extraStatus) {
     try {
       if (!window.AndroidBridge || !window.AndroidBridge.onLiveTelemetry) return;
@@ -455,6 +560,7 @@
         recordBossHkSlotDone(activeBossSlot);
       }
       var bossHkDone = getBossHkKillCountToday();
+      var lbstBossDone = checkLbstRandomBossKill();
       var clearedBossSlot = A.bossHkClearedSlot || ((typeof bossHkClearedGet === 'function') ? bossHkClearedGet() : '') || '';
 
       var twSnap = (typeof readExactTowerSnapshot === 'function') ? readExactTowerSnapshot() : null;
@@ -533,7 +639,11 @@
         bossHkSlot: activeBossSlot,
         bossHkClearedSlot: clearedBossSlot,
         bossHkKills: bossHkDone,
+        lbstBossHkKills: lbstBossDone,
         bossHkServerKilled: truth.gb.killed,
+        dtUnreach: !!A.dtUnreach,
+        expectedMode: String(A._expectedMode || ''),
+        actualMode: String(A._actualMode || ''),
         inGameAutoTgd: (typeof readInGameAutoTgd === 'function') ? readInGameAutoTgd() : null
       };
       window.AndroidBridge.onLiveTelemetry(TAB, JSON.stringify(payload));
@@ -7992,20 +8102,61 @@
       var noMoreLdt = ((I.ldt | 0) <= 0) && (!A.cfg.ldtMua || dayGet('ldtMuaDone') > 0 || ((I.ldtMax | 0) > 0 && (I.ldtMua | 0) >= (I.ldtMax | 0)));
       var dtStallLim = noMoreLdt ? (3 * 60000) : (6 * 60000);
       if (!A.dtQuestSince) A.dtQuestSince = now;
-      else if (now - A.dtQuestSince > dtStallLim) {
+      else if (now - A.dtQuestSince >= 120000 && (I.ldt | 0) > 0 && dayGet('dtCancel') < 5 && ready('dt_cancel_try', 45000)) {
+        // Kiem tra kẹt Dã Tẩu map/quái khó -> thử đổi nhiệm vụ bằng #dtCancel (giữ chuỗi, tối đa 5 lần/ngày)
+        var dtCancelBtn = document.getElementById('dtCancel');
+        if (dtCancelBtn && !dtCancelBtn.disabled && !isModalLocked()) {
+          try {
+            dtCancelBtn.click();
+            await sleep(260);
+            var askBoxEl = document.getElementById('askBox');
+            var askTxt = askBoxEl ? noAccent(askBoxEl.textContent || '') : '';
+            if (askBoxEl && isVis(askBoxEl)) {
+              var okBtnDt = document.getElementById('askOk');
+              var noBtnDt = document.getElementById('askNo');
+              if (askTxt.indexOf('lenh bai') >= 0 && (I.ldt | 0) > 0 && okBtnDt) {
+                okBtnDt.click();
+                dayAdd('dtCancel', 1);
+                A.dtQuestSince = now;
+                A.dtUnreach = false;
+                note('Da Tau ket map kho -> dung 1 LBDT doi nhiem vu giu chuoi (' + dayGet('dtCancel') + '/5)');
+              } else if (noBtnDt) {
+                noBtnDt.click();
+                A.dtUnreach = true;
+              }
+            }
+          } catch (eDtCan) {}
+        }
+      }
+      if (now - A.dtQuestSince > dtStallLim) {
         A.cool.dt_stall_skip = now + 20 * 60000;
         A.dtQuestSince = 0;
+        A.dtUnreach = true;
         note('Da Tau khong tien trien qua ' + Math.round(dtStallLim / 60000) + 'p (LBDT=' + (I.ldt | 0) + ') -> tam bo qua 20p de chuyen tiep hoat dong');
       }
     } else {
       A.dtQuestSince = 0;
+      if (dtDoneByApi) A.dtUnreach = false;
     }    var dtStalled30m = !!(A.cfg.dt && !dtDoneByApi && ((A.dtLastProgressAt > 0 && (now - A.dtLastProgressAt > 30 * 60000)) || (A.cool.dt_stall_skip && now < A.cool.dt_stall_skip)));
 
     var inPbNow = !!(I.dg || (stFresh && A.st.noi === 'phoban') || mode === 'dg');
     if (inPbNow && !pbXong()) {
       if (!A.pbStartedAt) A.pbStartedAt = now;
+      var pbSigCur = [I.exp || 0, lv, I.luong || 0, I.knb || 0, I.knbk || 0, (t.today | 0), (A.info && A.info.towerToday) | 0].join('|');
+      if (pbSigCur !== A.pbSig) {
+        A.pbSig = pbSigCur;
+        A.pbSigAt = now;
+      } else if (A.pbSigAt > 0 && (now - A.pbSigAt >= 8 * 60000)) {
+        A.cool.pb_soft_skip = now + 10 * 60000;
+        A.pbSigAt = now;
+        A.pbOut = 0;
+        A.pendingTick = true;
+        note('Pho Ban dung im chi so 8p -> tam nghi 10p chuyen hoat dong khac');
+      }
     } else {
       A.pbStartedAt = 0;
+      A.pbSig = '';
+      A.pbSigAt = 0;
     }
     var pbOver3h = !!(A.pbStartedAt > 0 && (now - A.pbStartedAt > 3 * 3600000));
 
@@ -8178,6 +8329,7 @@
       }
       A.koWaitingRecovery = false;
       A.koDetectedAt = 0;
+      delete A.cool.mode_tower;
     }
 
     if (forceOnlyTower) {
@@ -8672,6 +8824,22 @@
                               ? 'quest'
                               : (afterFarmActive ? 'farm' : null)))))));
     var prev = prevGet();
+
+    // Đối chiếu strict chế độ thực tế (H5.G('S').mode / DOM) vs chế độ kỳ vọng (want)
+    var realGameS = h5Get('S');
+    var realSMode = (realGameS && typeof realGameS.mode === 'string' && realGameS.mode) ? realGameS.mode : '';
+    var actualModeNow = realSMode || domMode || mode || '';
+    A._expectedMode = want || '';
+    A._actualMode = actualModeNow;
+    if (want && actualModeNow && want !== actualModeNow) {
+      A.modeMismatchHits = (A.modeMismatchHits | 0) + 1;
+      if (A.modeMismatchHits >= 2 && !I.dead && !I.sat && !isUserControlling(15000)) {
+        delete A.cool['mode_' + want];
+        delete A.cool.mode_tower;
+      }
+    } else {
+      A.modeMismatchHits = 0;
+    }
 
     if (want === 'tower' && (inTowerRightNow || mode === 'tower')) {
       towerLockSet(true);
@@ -9175,6 +9343,8 @@
       await syncServerTruthAux(I0);
       syncDailyDoneFlags(I0);
       syncGameBlackScreenMode(I0);
+      applyStandardGamePrefsOnce(I0);
+      runAutoSellJunkIfDue();
       if (ready('tel_hb', 10000)) publishLiveTelemetry();
       logDailyChecklist(I0, !!(A.saveGraceUntil && Date.now() < A.saveGraceUntil));
 
@@ -9934,6 +10104,7 @@
   }
 
   function releaseOrbitKeys() {
+    window.__vlmOrbitTowerActive = false;
     pauseOrbitMovement();
     uninstallArenaCanvasSpy();
     O.active = false;
@@ -10597,6 +10768,16 @@
 
   // Đọc vị trí thật của nhân vật chuẩn hóa theo tâm thật hình thoi (ndx, ndy trong -1..+1; (0,0) = đúng tâm map)
   function readTrueMapPosition(now) {
+    var rObj = h5Get('R');
+    var hObj = h5Get('H');
+    if (rObj && typeof rObj.x === 'number' && typeof rObj.y === 'number' && hObj && typeof hObj.w === 'number' && typeof hObj.h === 'number' && hObj.w > 0 && hObj.h > 0) {
+      return {
+        hasMapPos: true,
+        ndx: (rObj.x - hObj.w * 0.5) / (hObj.w * 0.5),
+        ndy: (rObj.y - hObj.h * 0.5) / (hObj.h * 0.5),
+        source: 'h5g_direct'
+      };
+    }
     var srcs = [];
     if (A.st && now - A.stT < 15000) srcs.push(A.st);
     if (A.info) srcs.push(A.info);
@@ -10647,6 +10828,58 @@
           estPy > r.top + r.height * 0.22 && estPy < r.top + r.height * 0.82) {
         px = estPx;
         py = estPy;
+      }
+    }
+
+    // 0. Ưu tiên cao nhất: Đọc trực tiếp tọa độ H5.G('R'/'H'/'CAM') (0 hook Canvas, nhẹ 100%)
+    var rUnit = h5Get('R');
+    var hWorld = h5Get('H');
+    if (rUnit && typeof rUnit.x === 'number' && typeof rUnit.y === 'number' && hWorld) {
+      var cam = h5Get('CAM');
+      var zoom = (cam && typeof cam.zoom === 'number' && cam.zoom > 0) ? cam.zoom : 1;
+      var lists = [];
+      if (Array.isArray(hWorld.mobs)) lists.push(hWorld.mobs);
+      if (Array.isArray(hWorld.enemies)) lists.push(hWorld.enemies);
+      if (Array.isArray(hWorld.units)) lists.push(hWorld.units);
+      if (Array.isArray(hWorld.list)) lists.push(hWorld.list);
+      var bestH5Mob = null;
+      var bestH5Dist = 1e9;
+      if (rUnit.target && typeof rUnit.target.x === 'number' && typeof rUnit.target.y === 'number' && !(rUnit.target.dead) && !(rUnit.target.deadT > 0) && (rUnit.target.hp === undefined || rUnit.target.hp > 0)) {
+        bestH5Mob = rUnit.target;
+      } else {
+        for (var li = 0; li < lists.length; li++) {
+          var arr = lists[li];
+          for (var ui = 0; ui < arr.length; ui++) {
+            var u = arr[ui];
+            if (!u || u === rUnit || u.dead || (u.deadT > 0) || (typeof u.hp === 'number' && u.hp <= 0)) continue;
+            if (typeof u.x !== 'number' || typeof u.y !== 'number') continue;
+            if (u.kind && u.kind !== 'mob' && u.kind !== 'boss' && u.kind !== 'enemy') continue;
+            if (!u.kind && !u.isMob && !u.monster && u.acc) continue;
+            var dMob = Math.hypot(u.x - rUnit.x, u.y - rUnit.y);
+            if (dMob < bestH5Dist) {
+              bestH5Dist = dMob;
+              bestH5Mob = u;
+            }
+          }
+        }
+      }
+      if (bestH5Mob) {
+        return {
+          px: px, py: py,
+          hasTarget: true,
+          tx: px + (bestH5Mob.x - rUnit.x) * zoom,
+          ty: py + (bestH5Mob.y - rUnit.y) * zoom,
+          targetSource: 'h5g_direct'
+        };
+      }
+      // Nếu đọc được H5.G nhưng bản đồ hiện không có quái sống -> trả về ngay nếu chắc chắn danh sách trống
+      if (lists.length > 0 && !(rUnit.deadT > 0)) {
+        return {
+          px: px, py: py,
+          hasTarget: false,
+          tx: px, ty: py,
+          targetSource: 'h5g_empty'
+        };
       }
     }
 
@@ -10921,12 +11154,19 @@
 
     var stage = findPrimaryGameCanvas();
     if (!stage) {
-      if (O.active || O.moving || window.__vlmOrbitCanvasSpyInstalled) releaseOrbitKeys();
+      if (O.active || O.moving || window.__vlmOrbitCanvasSpyInstalled || window.__vlmOrbitTowerActive) releaseOrbitKeys();
       return false;
     }
 
-    installArenaCanvasSpy();
-    window.__vlmOrbitSpyActive = true;
+    var rDirectH5 = h5Get('R');
+    window.__vlmOrbitTowerActive = true;
+    if (rDirectH5 && typeof rDirectH5.x === 'number' && typeof rDirectH5.y === 'number') {
+      uninstallArenaCanvasSpy();
+      window.__vlmOrbitSpyActive = false;
+    } else {
+      installArenaCanvasSpy();
+      window.__vlmOrbitSpyActive = true;
+    }
     O.targetEl = stage.canvas;
 
     var now = Date.now();

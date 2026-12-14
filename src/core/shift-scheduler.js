@@ -755,7 +755,8 @@ export function selectBossHkWavePlan({
 
   const baseMaxTabs = Number(settings?.maxConcurrentTabs || 0);
   const burstMaxTabs = Math.max(8, Number(settings?.bossHkBurstMaxTabs || 16));
-  const globalBossCap = effectiveMode === 'ALL_GROUPS_BURST'
+  const smartScale = Boolean(settings?.smartScale8to16);
+  const globalBossCap = (effectiveMode === 'ALL_GROUPS_BURST' || smartScale)
     ? Math.max(baseMaxTabs || MAX_ACCOUNTS_PER_IP, burstMaxTabs)
     : (baseMaxTabs > 0 ? baseMaxTabs : MAX_ACCOUNTS_PER_IP);
 

@@ -404,7 +404,7 @@ export class BrowserPoolManager {
   async getPoolMemoryStats(force = false) {
     const alive = this.instances.filter((b) => b.isAlive() && b.proc?.pid);
     if (alive.length === 0) {
-      this._lastMemStats = { totalPrivateMb: 0, totalWorkingSetMb: 0, processCount: 0 };
+      this._lastMemStats = { totalPrivateMb: 0, totalWorkingSetMb: 0, processCount: 0, maxRendererPrivMb: 0, byRootPid: {} };
       return this._lastMemStats;
     }
     if (!force && Date.now() - this._lastMemCheckAt < 5000) {
@@ -418,24 +418,36 @@ export class BrowserPoolManager {
       "$ProgressPreference = 'SilentlyContinue'",
       `$roots = @(${rootPids.join(',')})`,
       "$all = Get-CimInstance Win32_Process | Where-Object { $_.Name -in @('msedge.exe','chrome.exe','chrome-headless-shell.exe','brave.exe') }",
-      '$ids = New-Object System.Collections.Generic.HashSet[int]',
-      'foreach ($r in $roots) { [void]$ids.Add([int]$r) }',
+      '$parentOf = @{}',
+      '$cmdOf = @{}',
+      'foreach ($p in $all) { $parentOf[[int]$p.ProcessId] = [int]$p.ParentProcessId; $cmdOf[[int]$p.ProcessId] = [string]$p.CommandLine }',
+      '$rootOf = @{}',
+      'foreach ($r in $roots) { $rootOf[[int]$r] = [int]$r }',
       '$changed = $true',
       'while ($changed) {',
       '  $changed = $false',
       '  foreach ($p in $all) {',
-      '    if ($ids.Contains([int]$p.ParentProcessId) -and -not $ids.Contains([int]$p.ProcessId)) {',
-      '      [void]$ids.Add([int]$p.ProcessId)',
-      '      $changed = $true',
-      '    }',
+      '    $pid0 = [int]$p.ProcessId; $ppid0 = [int]$p.ParentProcessId',
+      '    if ($rootOf.ContainsKey($ppid0) -and -not $rootOf.ContainsKey($pid0)) { $rootOf[$pid0] = $rootOf[$ppid0]; $changed = $true }',
       '  }',
       '}',
-      '$priv = 0L; $ws = 0L; $cnt = 0',
-      'foreach ($id in $ids) {',
-      '  $gp = Get-Process -Id $id -ErrorAction SilentlyContinue',
-      '  if ($gp) { $priv += $gp.PrivateMemorySize64; $ws += $gp.WorkingSet64; $cnt++ }',
+      '$priv = 0L; $ws = 0L; $cnt = 0; $maxRend = 0.0; $byRoot = @{}',
+      'foreach ($kv in $rootOf.GetEnumerator()) {',
+      '  $gp = Get-Process -Id $kv.Key -ErrorAction SilentlyContinue',
+      '  if ($gp) {',
+      '    $pBytes = $gp.PrivateMemorySize64; $wBytes = $gp.WorkingSet64',
+      '    $priv += $pBytes; $ws += $wBytes; $cnt++',
+      '    $pMb = [math]::Round($pBytes / 1MB, 1)',
+      '    $isRend = ($cmdOf[$kv.Key] -match "--type=renderer")',
+      '    if ($isRend -and $pMb -gt $maxRend) { $maxRend = $pMb }',
+      '    $rk = [string]$kv.Value',
+      '    if (-not $byRoot.ContainsKey($rk)) { $byRoot[$rk] = @{ priv = 0.0; maxRend = 0.0; cnt = 0 } }',
+      '    $byRoot[$rk].priv += $pMb; $byRoot[$rk].cnt++',
+      '    if ($isRend -and $pMb -gt $byRoot[$rk].maxRend) { $byRoot[$rk].maxRend = $pMb }',
+      '  }',
       '}',
-      'Write-Output ("{0}|{1}|{2}" -f [math]::Round($priv / 1MB, 1), [math]::Round($ws / 1MB, 1), $cnt)'
+      '$rParts = foreach ($rk in $byRoot.Keys) { "{0}:{1}:{2}" -f $rk, [math]::Round($byRoot[$rk].priv, 1), $byRoot[$rk].maxRend }',
+      'Write-Output ("{0}|{1}|{2}|{3}|{4}" -f [math]::Round($priv / 1MB, 1), [math]::Round($ws / 1MB, 1), $cnt, $maxRend, ($rParts -join ","))'
     ].join('; ');
 
     const encoded = Buffer.from(ps, 'utf16le').toString('base64');
@@ -449,11 +461,20 @@ export class BrowserPoolManager {
         );
       });
       const parts = out.split('|');
-      if (parts.length === 3) {
+      if (parts.length >= 3) {
+        const byRootPid = {};
+        if (parts[4]) {
+          for (const seg of parts[4].split(',')) {
+            const [rPid, pMb, maxR] = seg.split(':');
+            if (rPid) byRootPid[rPid] = { privMb: Number(pMb) || 0, maxRendMb: Number(maxR) || 0 };
+          }
+        }
         this._lastMemStats = {
           totalPrivateMb: Number(parts[0]) || 0,
           totalWorkingSetMb: Number(parts[1]) || 0,
-          processCount: Number(parts[2]) || 0
+          processCount: Number(parts[2]) || 0,
+          maxRendererPrivMb: Number(parts[3]) || 0,
+          byRootPid
         };
         this._lastMemCheckAt = Date.now();
       }
@@ -555,6 +576,7 @@ export class BrowserPoolManager {
       });
 
       const page = new CdpPageSession(inst.client, targetId, sessionId, browserContextId);
+      page.browserPid = inst.proc?.pid || 0;
       await page.send('Page.enable');
       await page.send('Runtime.enable');
       await page.send('Performance.enable').catch(() => {});
@@ -931,7 +953,8 @@ export class BrowserPoolManager {
             const probeSrc = buildLoginAndProbeScript({
               username: credentials.username,
               password: credentials.password || '',
-              charName: credentials.charName || ''
+              charName: credentials.charName || '',
+              preferredServer: credentials.preferredServer || ''
             });
             for (let attempt = 0; attempt < 45; attempt++) {
               if (proc.exitCode !== null || client.closed) return;

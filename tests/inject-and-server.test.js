@@ -1461,4 +1461,88 @@ test('Classic Desktop UI uses dblclick without standalone Xem button and exposes
   assert.ok(uiJs.includes('id="aGd"'));
   assert.ok(uiJs.includes("['basic', 'Cơ bản']"));
   assert.ok(uiJs.includes("['pc', 'Cài đặt PC']"));
+  assert.ok(uiJs.includes('id="setSmartScale8to16"'));
+  assert.ok(uiJs.includes('id="setTabPrivLimit"'));
+  assert.ok(uiJs.includes('id="aAutoGamePrefs"'));
+  assert.ok(uiJs.includes('id="aSellJunk"'));
+  assert.ok(uiJs.includes('id="fServer"'));
+  assert.ok(uiJs.includes('KNB dồn 1 ngày'));
+  assert.ok(uiJs.includes('Đang cày'));
+});
+
+test('PC optimizations: smartScale8to16, daily stats, LBST Boss HK, miss reasons, H5.G orbit, and Skia/prefs', async () => {
+  const { getVnClock, selectBossHkWavePlan } = await import('../src/core/shift-scheduler.js');
+  const { buildPreloadScript } = await import('../src/inject/stealth-loop.js');
+  const { buildLoginAndProbeScript } = await import('../src/inject/login-step.js');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'clone-pc-opt-'));
+  try {
+    const store = new ConfigStore(dir);
+    store.load();
+    assert.equal(store.getSettings().smartScale8to16, false);
+    assert.equal(store.getSettings().tabPrivateLimitMb, 350);
+
+    const updatedSettings = store.updateSettings({ smartScale8to16: true, tabPrivateLimitMb: 320 });
+    assert.equal(updatedSettings.smartScale8to16, true);
+    assert.equal(updatedSettings.tabPrivateLimitMb, 320);
+
+    const a1 = store.upsertAccount({ username: 'c1', password: 'p1', role: 'CLONE' });
+    const a2 = store.upsertAccount({ username: 'c2', password: 'p2', role: 'CLONE', autoConfig: { preferredServer: 'Bạch Kim' } });
+    assert.equal(a2.autoConfig.autoApplyGamePrefs, true);
+    assert.equal(a2.autoConfig.autoSellJunk, true);
+    assert.equal(a2.autoConfig.preferredServer, 'Bạch Kim');
+
+    const { vnDate } = getVnClock();
+    store.recordTransferStats(a1.id, { knb: 500, items: 3, vnDate });
+    const coord = new Coordinator(store);
+    try {
+      coord.workers.set(a1.id, { accountId: a1.id, status: 'RUNNING', phase: 'IN_GAME', telemetry: {} });
+      coord.workers.set(a2.id, { accountId: a2.id, status: 'LOGGING_IN', phase: 'LOGIN_SCREEN', telemetry: {} });
+
+      coord._handlePageBridge(a1.id, JSON.stringify({
+        type: 'telemetry',
+        data: { lbstBossHkKills: 2, dtDone: false }
+      }));
+      coord._recordMissedBossSlots(`${vnDate}_720`, { vnDate, curMin: 755 }, store.listAccounts(), store.listProxyGroups(), updatedSettings);
+
+      const snap = coord.getDashboardSnapshot();
+      assert.equal(snap.queueSummary.onlinePlayingCount, 1);
+      assert.equal(snap.queueSummary.loggingInCount, 1);
+      assert.equal(snap.queueSummary.knbSentToday, 500);
+      assert.equal(snap.queueSummary.itemsSentToday, 3);
+      assert.equal(snap.queueSummary.bossHk.lbstKillsToday, 2);
+      assert.equal(snap.queueSummary.bossHk.bossHkTotalKillsToday, 2);
+      assert.equal(snap.queueSummary.bossHk.missesToday.length, 2);
+      assert.equal(snap.queueSummary.smartScaleActive, true);
+    } finally {
+      await coord.shutdown();
+    }
+
+    const waveSmart = selectBossHkWavePlan({
+      accounts: store.listAccounts(),
+      runningAccounts: [],
+      proxyGroups: store.listProxyGroups(),
+      settings: { maxConcurrentTabs: 8, smartScale8to16: true, bossHkMode: 'RELAY_WAVE', bossHkBurstMaxTabs: 16 },
+      bossWindow: { active: true, slotId: `${vnDate}_720` },
+      vnDate
+    });
+    assert.equal(waveSmart.globalBossCap, 16);
+
+    const preloadJs = buildPreloadScript({ tabIndex: 0, accountId: 'acc-skia', disableCanvasRender: true, deviceIdSeed: 'seed-abc' });
+    assert.ok(preloadJs.includes('seed-abc'));
+    assert.ok(preloadJs.includes('__vlmOrbitSpyActive'));
+    assert.ok(preloadJs.includes('strokeRect'));
+
+    const loginJs = buildLoginAndProbeScript({ username: 'u', password: 'p', preferredServer: 'Bạch Kim' });
+    assert.ok(loginJs.includes('Bạch Kim'));
+    assert.ok(loginJs.includes('SERVER_LOCKED'));
+
+    const autoJs = buildAutoPilotInjectScript({ tabIndex: 0, autoConfig: a2.autoConfig });
+    assert.ok(autoJs.includes('h5g_direct'));
+    assert.ok(autoJs.includes('applyStandardGamePrefsOnce'));
+    assert.ok(autoJs.includes('runAutoSellJunkIfDue'));
+    assert.ok(autoJs.includes('checkLbstRandomBossKill'));
+    assert.ok(autoJs.includes('dtCancel'));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

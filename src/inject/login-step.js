@@ -1,7 +1,7 @@
 /**
  * Builds an evaluation snippet to inspect the page state and advance Login / Char Select / Kick recovery.
  */
-export function buildLoginAndProbeScript({ username, password, charName = '' }) {
+export function buildLoginAndProbeScript({ username, password, charName = '', preferredServer = '' }) {
   return `(async function () {
   function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
   function norm(s) {
@@ -121,18 +121,51 @@ export function buildLoginAndProbeScript({ username, password, charName = '' }) 
   var svOk = document.getElementById('svOk');
   if (isVis(svChon) || isVis(svOk)) {
     var svScope = svChon || document;
-    var activeSv = svScope.querySelector('[data-sv].on:not(.x)');
-    if (!activeSv) {
-      var firstSv = svScope.querySelector('[data-sv]:not(.x)');
-      if (firstSv && canClickCooled('svPick', 1200)) {
-        realClick(firstSv);
-        await sleep(120);
+    var foldSv = function (s) {
+      return String(s || '').normalize('NFD').replace(/[\\u0300-\\u036f]/g, '').replace(/[đĐ]/g, 'd').toLowerCase().replace(/\\s+/g, ' ').trim();
+    };
+    var wantSv = foldSv(${JSON.stringify(String(preferredServer || ''))});
+    var svItems = Array.prototype.slice.call(svScope.querySelectorAll('[data-sv]'));
+    var chosenSv = null;
+    if (wantSv && svItems.length > 0) {
+      var lockedMatch = null;
+      for (var si = 0; si < svItems.length; si++) {
+        var elSv = svItems[si];
+        var svCode = foldSv(elSv.getAttribute('data-sv') || '');
+        var svText = foldSv(elSv.textContent || '');
+        if (svCode === wantSv || svText.indexOf(wantSv) >= 0) {
+          if (elSv.classList && elSv.classList.contains('x')) {
+            lockedMatch = elSv;
+          } else {
+            chosenSv = elSv;
+            break;
+          }
+        }
+      }
+      if (!chosenSv && lockedMatch) {
+        return {
+          phase: 'SERVER_LOCKED',
+          action: 'Máy chủ [' + ${JSON.stringify(String(preferredServer || ''))} + '] chưa mở / đang bảo trì',
+          loginError: 'Máy chủ đã chọn chưa mở — dừng chờ 60s, không tự sang máy chủ khác'
+        };
+      }
+    }
+    if (!chosenSv) {
+      chosenSv = svScope.querySelector('[data-sv].on:not(.x)') || svScope.querySelector('[data-sv]:not(.x)');
+    }
+    if (chosenSv && !(chosenSv.classList && chosenSv.classList.contains('on'))) {
+      if (canClickCooled('svPick', 1200)) {
+        realClick(chosenSv);
+        await sleep(140);
       }
     }
     if (isVis(svOk) && !svOk.disabled && canClickCooled('svOk', 2500)) {
       realClick(svOk);
     }
-    return { phase: 'SERVER_SELECT', action: 'Chọn máy chủ & xác nhận (#svOk)' };
+    return {
+      phase: 'SERVER_SELECT',
+      action: 'Chọn máy chủ' + (wantSv ? ' (' + ${JSON.stringify(String(preferredServer || ''))} + ')' : '') + ' & xác nhận (#svOk)'
+    };
   }
 
   // 3. NetGate / server reconnect retry buttons (#ngRetry, #sfRe)
