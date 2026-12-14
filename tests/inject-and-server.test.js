@@ -1842,3 +1842,22 @@ test('Tower AUTO mode (melee->NORMAL, ranged->ORBIT), CORNER (Om goc), hidden de
   vm.runInContext(meleeJs, ctxMelee);
   assert.equal(vm.runInContext("window.__vlmAuto.detectSectMeta({}).short", ctxMelee), 'TN-VLK');
 });
+
+test('UI statusMeta assigns distinct colors for RUNNING, TRANSFERRING, PAUSED_VISIBLE, manualPaused, LOGGING_IN and ERROR', () => {
+  const html = fs.readFileSync(path.join(process.cwd(), 'src/ui/index.html'), 'utf8');
+  const appJs = fs.readFileSync(path.join(process.cwd(), 'src/ui/app.js'), 'utf8');
+  assert.ok(html.includes('.st-b') && html.includes('.dot.b'));
+  assert.ok(html.includes('.st-p') && html.includes('.dot.p'));
+  const match = appJs.match(/function statusMeta\(st,\s*rt\s*=\s*null\)\s*\{[\s\S]*?\n\}/);
+  assert.ok(match, 'statusMeta function must exist');
+  const statusMeta = new Function(`${match[0]}; return statusMeta;`)();
+  assert.equal(statusMeta('RUNNING').cls, 'st-g');
+  assert.equal(statusMeta('TRANSFERRING').cls, 'st-b');
+  assert.equal(statusMeta('PAUSED_VISIBLE').cls, 'st-p');
+  assert.equal(statusMeta('LOGGING_IN').cls, 'st-r');
+  assert.equal(statusMeta('STARTING').cls, 'st-r');
+  assert.equal(statusMeta('ERROR').cls, 'st-r');
+  assert.equal(statusMeta('STOPPED', { error: 'login fail' }).cls, 'st-r');
+  assert.equal(statusMeta('STOPPED', { manualPaused: true }).cls, 'st-y');
+  assert.equal(statusMeta('STOPPED', {}).cls, '');
+});

@@ -228,10 +228,11 @@ function formatVnSectBadge(acc, rt = {}) {
 
 function statusMeta(st, rt = null) {
   if (st === 'RUNNING') return { dot: 'g', cls: 'st-g', label: 'ẩn · đang chạy' };
-  if (st === 'PAUSED_VISIBLE') return { dot: 'y', cls: 'st-y', label: 'đang mở game' };
-  if (st === 'TRANSFERRING') return { dot: 'y', cls: 'st-y', label: 'đang dồn Thư' };
-  if (st === 'STARTING' || st === 'LOGGING_IN') return { dot: 'y', cls: 'st-y', label: 'đang vào game…' };
+  if (st === 'PAUSED_VISIBLE') return { dot: 'p', cls: 'st-p', label: 'đang mở game' };
+  if (st === 'TRANSFERRING') return { dot: 'b', cls: 'st-b', label: 'đang dồn Thư' };
+  if (st === 'STARTING' || st === 'LOGGING_IN') return { dot: 'r', cls: 'st-r', label: 'đang vào game…' };
   if (st === 'ERROR') return { dot: 'r', cls: 'st-r', label: 'lỗi' };
+  if (rt && rt.error) return { dot: 'r', cls: 'st-r', label: 'lỗi' };
   if (rt && rt.manualPaused) return { dot: 'y', cls: 'st-y', label: '⏸ dừng tay' };
   return { dot: '', cls: '', label: 'tạm dừng' };
 }
@@ -315,9 +316,9 @@ function renderTableAndSummary() {
       const rowCls = [
         'row',
         acc.id === selId ? 'sel' : '',
-        rt.status === 'STOPPED' || !rt.status ? 'off' : '',
+        (rt.status === 'STOPPED' || !rt.status) && !rt.error ? 'off' : '',
         rt.status === 'PAUSED_VISIBLE' ? 'vis' : '',
-        rt.status === 'ERROR' ? 'err' : ''
+        rt.status === 'ERROR' || rt.error ? 'err' : ''
       ].filter(Boolean).join(' ');
       const displayName = acc.charName || acc.username;
       const subUser = acc.charName ? ` <span style="color:#666">(${esc(acc.username)})</span>` : '';
@@ -335,7 +336,7 @@ function renderTableAndSummary() {
         <td><span class="drag-grip" title="Kéo thả để sắp xếp thứ tự">⋮⋮</span>${savedIdx + 1}</td>
         <td class="col-name" title="${esc(acc.username)}${sectFullTitle ? ` · ${esc(sectFullTitle)}` : ''}${transferTarget}">${acc.role === 'MAIN' ? '<span class="tag-main">MAIN</span>' : ''}<span class="dot ${st.dot}"></span><b>${esc(displayName)}</b>${sectBadge}${subUser}</td>
         <td title="${esc(ipName)}">${isVpn ? `<span class="tag-vpn">${esc(ipName)}</span>` : esc(ipName)}${keepPin}</td>
-        <td class="${st.cls}" title="${esc(rt.error || st.label)}">${rt.error ? `lỗi: ${esc(rt.error)}` : esc(st.label)}</td>
+        <td class="${rt.error ? 'st-r' : st.cls}" title="${esc(rt.error || st.label)}">${rt.error ? `lỗi: ${esc(rt.error)}` : esc(st.label)}</td>
         <td class="n">${fmtNum(rt.knb)}</td>
         <td class="n">${rt.gold ? `${fmtNum(rt.gold)}v` : '0'}</td>
         <td title="${esc(actInfo.title)}">${actInfo.html}</td>
