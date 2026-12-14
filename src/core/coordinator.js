@@ -22,7 +22,9 @@ import {
   accountWantsTower,
   buildShiftPlan,
   canStartAccountOnIp,
+  computeBossSpeedEvaluation,
   computeTowerSpeedEvaluation,
+  computeQueueOrderPreview,
   evaluateAccountFarmDone,
   hasIncompleteServerConfirmedDaily,
   getBossHkWindow,
@@ -542,6 +544,7 @@ export class Coordinator extends EventEmitter {
   async stopAccount(accountId, { gracefulLogout = false, allowUyThac = true } = {}) {
     const rt = this._getRuntime(accountId);
     const acc = this.store.getAccount(accountId);
+    this._flushRunMeter(accountId, rt, getVnClock().vnDate, true);
     rt.launchGen = (rt.launchGen || 0) + 1;
     let uyThacStarted = false;
     if (rt.page) {
@@ -828,6 +831,15 @@ export class Coordinator extends EventEmitter {
         rt.lastMoiId = dropId;
         if (!firstSeen && msg.data.n) {
           const kind = msg.data.k === 'dp' ? 'Đồ Phổ' : 'Trang Bị Hoàng Kim';
+          const accRare = this.store.getAccount(accountId);
+          this.store.addRareLootEntry({
+            accountId,
+            username: accRare?.username || '',
+            charName: rt.charName || accRare?.charName || '',
+            kind,
+            itemName: String(msg.data.n || ''),
+            vnDate: getVnClock().vnDate
+          });
           this._log(accountId, `🎁 Nhặt được ${kind}: ${msg.data.n}!`, 'success');
         }
       }
@@ -879,6 +891,16 @@ export class Coordinator extends EventEmitter {
           mainSkill: msg.data.mainSkill || ''
         });
       }
+      if (typeof msg.data.smartTgdState === 'string' && msg.data.smartTgdState) {
+        const stTgd = String(msg.data.smartTgdState);
+        this.store.updateAccountSmartTgd(accountId, {
+          tgdUntilMs: typeof msg.data.tgdUntilMs === 'number' ? msg.data.tgdUntilMs : null,
+          smartTgdState: stTgd,
+          smartTgdNote: String(msg.data.smartTgdNote || ''),
+          deferredUntilMs: (stTgd === 'ACTIVE' || stTgd === 'BUY_NOW') ? 0 : null
+        });
+      }
+      this._flushRunMeter(accountId, rt, vnDateTel, false);
       if (accTel && typeof msg.data.inGameAutoTgd === 'boolean' && !accTel.autoConfig?.theGiaoDichPendingPush) {
         this.store.syncInGameAutoTgd(accountId, msg.data.inGameAutoTgd);
       }
@@ -1011,10 +1033,37 @@ export class Coordinator extends EventEmitter {
     const baseAt = (rt && rt.bossSlotStartedAt > 0) ? rt.bossSlotStartedAt : ((rt && rt.startedAt > 0) ? rt.startedAt : 0);
     if (!baseAt) return;
     const durSec = Math.max(1, Math.min(1800, Math.round((Date.now() - baseAt) / 1000)));
+    this.store.recordAccountBossDuration(accountId, durSec);
     this._bossKillStats.slotDurationsSec.push(durSec);
     if (this._bossKillStats.slotDurationsSec.length > 500) this._bossKillStats.slotDurationsSec.shift();
     this._bossKillStats.todayDurationsSec.push(durSec);
     if (this._bossKillStats.todayDurationsSec.length > 500) this._bossKillStats.todayDurationsSec.shift();
+  }
+
+  _flushRunMeter(accountId, rt, vnDate, forcePersist = false) {
+    if (!rt) return;
+    const now = Date.now();
+    if (!['RUNNING', 'TRANSFERRING'].includes(rt.status)) {
+      rt.lastRunMeterAt = 0;
+      return;
+    }
+    if (!rt.lastRunMeterAt) {
+      rt.lastRunMeterAt = rt.startedAt > 0 ? Math.max(rt.startedAt, now - 60_000) : now;
+      return;
+    }
+    const elapsedSec = Math.floor((now - rt.lastRunMeterAt) / 1000);
+    if (elapsedSec <= 0) return;
+    if (!forcePersist && elapsedSec < 60) return;
+    rt.lastRunMeterAt = now;
+    this.store.addAccountRunSeconds(accountId, Math.min(3600, elapsedSec), vnDate, { persist: forcePersist || elapsedSec >= 120 });
+  }
+
+  _nextNoonVnMs(nowMs = Date.now()) {
+    const v = new Date(nowMs + 7 * 3600_000);
+    // 12:00 GMT+7 == 05:00 UTC of that VN calendar date
+    let noonUtc = Date.UTC(v.getUTCFullYear(), v.getUTCMonth(), v.getUTCDate(), 5, 0, 0, 0);
+    if (nowMs >= noonUtc) noonUtc += 86_400_000;
+    return noonUtc;
   }
 
   _triggerImmediateSchedulerStep() {
@@ -1218,11 +1267,20 @@ export class Coordinator extends EventEmitter {
     return this.runTransferForAccount(cloneId);
   }
 
-  async runTransferForAccount(accountId) {
+  async runTransferForAccount(accountId, options = {}) {
     const acc = this.store.getAccount(accountId);
     const rt = this._getRuntime(accountId);
     if (!acc || !rt.page || rt.status !== 'RUNNING') {
       return { ok: false, error: 'Tài khoản chưa sẵn sàng trong game' };
+    }
+
+    const smartTgdState = String(rt.telemetry?.smartTgdState || '');
+    if (!options?.manual && acc.role !== 'MAIN' && acc.autoConfig?.theGiaoDich &&
+        ['WAIT_NOON', 'HOLD_NEXT_CYCLE'].includes(smartTgdState)) {
+      const skipMsg = rt.telemetry?.smartTgdNote || 'Thẻ GD thông minh đang giữ KNB sang lượt mới';
+      this._log(accountId, `🛡️ [${acc.username}] ${skipMsg} — giữ KNB trên acc, chưa gửi Thư.`, 'info');
+      rt.lastTransferAt = Date.now();
+      return { ok: true, skipped: true, reason: skipMsg, sentKnb: 0, sentItems: 0 };
     }
 
     if (rt.transferInProgress) {
@@ -1849,6 +1907,19 @@ export class Coordinator extends EventEmitter {
           await this.stopAccount(acc.id, { gracefulLogout: true }).catch(() => {});
           continue;
         }
+        if (evalRes.reason === 'DEFER_TGD_12H') {
+          if (acc.keepRunningAfterDaily) continue;
+          rt.finishingOut = true;
+          const nextNoon = this._nextNoonVnMs(Date.now());
+          this.store.updateAccountSmartTgd(acc.id, {
+            deferredUntilMs: nextNoon,
+            smartTgdState: 'WAIT_NOON',
+            smartTgdNote: String(rt.telemetry?.smartTgdNote || 'Chờ mốc 12:00 mua Thẻ GD & đổi KNB')
+          });
+          this._log(acc.id, `⏳ [${acc.username}] Đã xong việc buổi sáng → tạm nhường slot chờ mốc 12:00 mua Thẻ GD & đổi KNB!`);
+          await this.stopAccount(acc.id, { gracefulLogout: true }).catch(() => {});
+          continue;
+        }
         if (evalRes.reason === 'DEFER_ONLY_TOWER') {
           if (acc.keepRunningAfterDaily) continue;
           rt.finishingOut = true;
@@ -2161,6 +2232,8 @@ export class Coordinator extends EventEmitter {
     const pendingDailySnapCount = accounts.filter((a) => accountNeedsPhase1Daily(a, vnDate)).length;
     const deferTowerSnap = false;
     const towerEval = computeTowerSpeedEvaluation(accounts, vnDate, Date.now());
+    const bossEval = computeBossSpeedEvaluation(accounts);
+    const nowSnapMs = Date.now();
 
     const enrichedAccounts = rawAccounts.map((acc) => {
       const rt = this._getRuntime(acc.id);
@@ -2173,6 +2246,22 @@ export class Coordinator extends EventEmitter {
         const evalRes = evaluateAccountFarmDone({ account: acc, runtime: rt, settings, vnDate, deferTower: deferTowerSnap });
         if (Array.isArray(evalRes.waitingFor)) waitingFor = evalRes.waitingFor;
       }
+      const knbSentTodayAcc = acc.stats?.dailyDate === vnDate ? (Number(acc.stats?.knbSentToday) || 0) : 0;
+      const liveDeltaSec = (['RUNNING', 'TRANSFERRING'].includes(rt.status) && rt.lastRunMeterAt > 0)
+        ? Math.max(0, Math.floor((nowSnapMs - rt.lastRunMeterAt) / 1000))
+        : 0;
+      const runSecToday = (acc.stats?.runDate === vnDate ? (Number(acc.stats?.runSecondsToday) || 0) : 0) + liveDeltaSec;
+      const knbPerHour = runSecToday >= 60 ? Math.round((knbSentTodayAcc * 3600 / runSecToday) * 10) / 10 : (knbSentTodayAcc > 0 ? knbSentTodayAcc : 0);
+      const tel = rt.telemetry || {};
+      const tgdState = String(tel.smartTgdState || acc.dailyProgress?.tgdSmartState || '');
+      let bottleneck = '';
+      if (acc.keepRunningAfterDaily) bottleneck = '📌 Ghim giữ chạy (không phân tốp)';
+      else if (tgdState === 'WAIT_NOON') bottleneck = '⏳ Chờ mốc 12:00 mua Thẻ GD';
+      else if (tgdState === 'HOLD_NEXT_CYCLE') bottleneck = '🛡️ Giữ KNB sau 12h sang lượt mới';
+      else if (tgdState === 'WAIT_KNBK') bottleneck = '⚠️ Thiếu 200 KNB khóa mua Thẻ GD';
+      else if (typeof tel.knbAffordable === 'number' && tel.knbAffordable <= 0 && Number(tel.knbRem || 0) > 0) {
+        bottleneck = `⚠️ Hết Bạc (còn ${tel.knbRem} KNB ngày)`;
+      } else if (rt.error) bottleneck = `❌ ${rt.error}`;
       return {
         ...acc,
         effectiveProxyGroupId: effGroupId,
@@ -2180,6 +2269,13 @@ export class Coordinator extends EventEmitter {
         password: acc.password ? '••••••' : '',
         hasPassword: Boolean(acc.password),
         towerSpeedEval: towerEval.byAccountId.get(acc.id) || null,
+        bossSpeedEval: bossEval.byAccountId.get(acc.id) || null,
+        auditMetrics: {
+          knbSentToday: knbSentTodayAcc,
+          runMinutesToday: Math.round(runSecToday / 60),
+          knbPerHour,
+          bottleneck
+        },
         runtime: {
           status: rt.status,
           phase: rt.phase,
@@ -2308,6 +2404,21 @@ export class Coordinator extends EventEmitter {
       ? Math.round(statSamples.reduce((a, b) => a + b, 0) / statSamples.length)
       : 0;
 
+    const activeRunIds = new Set(this.getRunningAccountsList().filter((a) => this.workers.get(a.id)?.status !== 'PAUSED_VISIBLE').map((a) => a.id));
+    const queuePreview = computeQueueOrderPreview({
+      accounts,
+      runningIds: activeRunIds,
+      pausedIds: this._getPausedIdsSet(),
+      timedOutIds: this._bossTimedOutIds,
+      proxyGroups: effProxyGroups,
+      settings,
+      bossWindow: bossWin,
+      vnDate,
+      pendingMainMailSweep: this.pendingMainMailSweep,
+      towerSlowCooldownUntil: this._towerSlowCooldownUntil,
+      nowMs: nowSnapMs
+    });
+
     return {
       schedulerRunning: this.schedulerRunning,
       system: this.getSystemMetrics(),
@@ -2318,6 +2429,11 @@ export class Coordinator extends EventEmitter {
       proxyGroups,
       accounts: enrichedAccounts,
       shifts: shiftSummary,
+      queuePreview: {
+        dailyQueue: queuePreview.dailyQueue,
+        bossQueue: queuePreview.bossQueue
+      },
+      rareLootHistory: this.store.listRareLootHistory(),
       queueSummary: {
         vnDate,
         schedulerMode: settings.schedulerMode || 'DYNAMIC_QUEUE',

@@ -156,6 +156,11 @@ export function createDashboardServer({ store, coordinator, shutdownToken = '', 
         broadcast('state', coordinator.getDashboardSnapshot());
         return sendJson(res, 200, { ok: true, resetCount });
       }
+      if (m === 'POST' && p === '/api/system/clear-rare-loot') {
+        const clearedCount = store.clearRareLootHistory();
+        broadcast('state', coordinator.getDashboardSnapshot());
+        return sendJson(res, 200, { ok: true, clearedCount });
+      }
       if (m === 'GET' && p === '/api/system/browser-info') {
         return sendJson(res, 200, { ok: true, system: coordinator.getSystemMetrics() });
       }
@@ -352,7 +357,7 @@ export function createDashboardServer({ store, coordinator, shutdownToken = '', 
         else if (action === 'stop') await coordinator.stopAccount(id);
         else if (action === 'visible') await coordinator.openVisibleInspector(id);
         else if (action === 'transfer') {
-          const resTransfer = await coordinator.runTransferForAccount(id);
+          const resTransfer = await coordinator.runTransferForAccount(id, { manual: true });
           return sendJson(res, 200, resTransfer);
         } else if (action === 'scan-name') {
           const resScan = await coordinator.scanMainCharName(id);

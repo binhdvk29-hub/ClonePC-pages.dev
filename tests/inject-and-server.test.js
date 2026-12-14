@@ -1613,3 +1613,130 @@ test('Sect-skill abbreviation (TN-VLK), Coordinator persistence, and resizable U
   assert.ok(appJs.includes('initRowPointerReorder'));
   assert.doesNotThrow(() => new vm.Script(appJs), 'src/ui/app.js should parse cleanly');
 });
+
+test('Smart TGD 12h->12h cycle, Basic tab alert, Peasant Audit & Rare Loot History', () => {
+  const autoJs = buildAutoPilotInjectScript({
+    tabIndex: 0,
+    autoConfig: { ...defaultAutoConfig('CLONE'), theGiaoDich: true, knbMua: 1000 }
+  });
+  const fakeStorage = new Map();
+  const morningUtc = Date.UTC(2026, 11, 14, 2, 0, 0); // 09:00 GMT+7
+  const afternoonUtc = Date.UTC(2026, 11, 14, 6, 0, 0); // 13:00 GMT+7
+  let fakeNow = morningUtc;
+
+  const FakeDate = class extends Date {
+    constructor(...args) {
+      if (args.length === 0) super(fakeNow);
+      else super(...args);
+    }
+    static now() { return fakeNow; }
+  };
+
+  const sandbox = {
+    window: {
+      H5: { st: { char: { id: 1, name: 'TestSmart', knbk: 500, buf: {} }, knbDay: { used: 0, max: 1000 } } },
+      addEventListener() {},
+      removeEventListener() {},
+      document: null
+    },
+    document: { getElementById: () => null, querySelectorAll: () => [], addEventListener() {}, removeEventListener() {}, documentElement: null, head: null, body: null },
+    localStorage: {
+      getItem: (k) => (fakeStorage.has(k) ? fakeStorage.get(k) : null),
+      setItem: (k, v) => { fakeStorage.set(k, String(v)); },
+      removeItem: (k) => { fakeStorage.delete(k); },
+      key: (i) => Array.from(fakeStorage.keys())[i] || null,
+      get length() { return fakeStorage.size; }
+    },
+    Date: FakeDate,
+    Math,
+    JSON,
+    console,
+    setTimeout: () => 0,
+    clearTimeout() {},
+    setInterval: () => 0,
+    clearInterval() {}
+  };
+  sandbox.window.document = sandbox.document;
+  sandbox.window.window = sandbox.window;
+  const ctx = vm.createContext(sandbox);
+  vm.runInContext(autoJs, ctx);
+
+  // 1) Before 12:00 without active TGD -> WAIT_NOON (no buy TGD, no knb.doi)
+  const waitNoon = vm.runInContext("window.__vlmAuto.evaluateSmartTgdPolicy({ knbk: 500 })", ctx);
+  assert.equal(waitNoon.state, 'WAIT_NOON');
+  assert.equal(waitNoon.allowBuyTgd, false);
+  assert.equal(waitNoon.allowKnbExchange, false);
+
+  // 2) Active TGD from yesterday 12:00 -> reused for free before 12:00 today!
+  sandbox.window.H5.st.char.buf.tgd = { until: morningUtc + 3 * 3600_000 };
+  const activeRes = vm.runInContext("window.__vlmAuto.evaluateSmartTgdPolicy({ knbk: 500 })", ctx);
+  assert.equal(activeRes.state, 'ACTIVE');
+  assert.equal(activeRes.allowBuyTgd, false);
+  assert.equal(activeRes.allowKnbExchange, true);
+
+  // 3) After 12:00: TGD expired after having already exchanged KNB today -> HOLD_NEXT_CYCLE!
+  fakeNow = afternoonUtc;
+  sandbox.window.H5.st.char.buf.tgd = { until: morningUtc + 3 * 3600_000 }; // expired at 12:00
+  sandbox.window.H5.st.knbDay = { used: 1000, max: 1000 };
+  const holdRes = vm.runInContext("window.__vlmAuto.evaluateSmartTgdPolicy({ knbk: 500 })", ctx);
+  assert.equal(holdRes.state, 'HOLD_NEXT_CYCLE');
+  assert.equal(holdRes.allowBuyTgd, false);
+  assert.equal(holdRes.allowKnbExchange, false);
+
+  // 4) Next day >= 12:00 with fresh daily KNB 0/1000 and 500 KNB khóa -> BUY_NOW; with <200 KNB khóa -> WAIT_KNBK
+  fakeNow = afternoonUtc + 86_400_000;
+  sandbox.window.H5.st.knbDay = { used: 0, max: 1000 };
+  const buyNowRes = vm.runInContext("window.__vlmAuto.evaluateSmartTgdPolicy({ knbk: 500 })", ctx);
+  assert.equal(buyNowRes.state, 'BUY_NOW');
+  assert.equal(buyNowRes.allowBuyTgd, true);
+  sandbox.window.H5.st.char.knbk = 100;
+  const waitKnbkRes = vm.runInContext("window.__vlmAuto.evaluateSmartTgdPolicy({ knbk: 100 })", ctx);
+  assert.equal(waitKnbkRes.state, 'WAIT_KNBK');
+  assert.equal(waitKnbkRes.allowKnbExchange, false);
+
+  // 5) Store & Coordinator persistence for rareLootHistory, bossAvgSec, runSecondsToday, smartTgd & queuePreview
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vlm-audit-test-'));
+  try {
+    const store = new ConfigStore(dir);
+    store.load();
+    const acc = store.upsertAccount({
+      username: 'aud1',
+      password: '123',
+      role: 'CLONE',
+      autoConfig: { theGiaoDich: true, dt: true, pb: true, thap: true, afterDailyEnabled: true, afterDailyFarm: false }
+    });
+    const coord = new Coordinator(store);
+    const vnDate = store._currentVnDate();
+    store.recordTransferStats(acc.id, { knb: 1000, items: 2, vnDate });
+    store.addAccountRunSeconds(acc.id, 1800, vnDate);
+    store.recordAccountBossDuration(acc.id, 55);
+    coord._handlePageBridge(acc.id, JSON.stringify({ type: 'rareDrop', data: { id: 1, k: 'dp', n: 'Bỏ qua' } }));
+    coord._handlePageBridge(acc.id, JSON.stringify({ type: 'rareDrop', data: { id: 2, k: 'dp', n: 'Đồ Phổ Vũ Khí Hoàng Kim' } }));
+    coord._handlePageBridge(acc.id, JSON.stringify({
+      type: 'telemetry',
+      data: { smartTgdState: 'HOLD_NEXT_CYCLE', smartTgdNote: 'Giữ KNB sau 12h', knbAffordable: 0, knbRem: 200 }
+    }));
+
+    const snap = coord.getDashboardSnapshot();
+    const snapAcc = snap.accounts.find((x) => x.id === acc.id);
+    assert.equal(snap.rareLootHistory.length, 1);
+    assert.equal(snap.rareLootHistory[0].itemName, 'Đồ Phổ Vũ Khí Hoàng Kim');
+    assert.equal(snapAcc.auditMetrics.knbPerHour, 2000);
+    assert.equal(snapAcc.bossSpeedEval.avgSec, 55);
+    assert.ok(snapAcc.auditMetrics.bottleneck.includes('12h'));
+    assert.ok(Array.isArray(snap.queuePreview.dailyQueue));
+    assert.ok(Array.isArray(snap.queuePreview.bossQueue));
+
+    const cleared = store.clearRareLootHistory();
+    assert.equal(cleared, 1);
+    assert.equal(store.listRareLootHistory().length, 0);
+
+    const appJs = fs.readFileSync(new URL('../src/ui/app.js', import.meta.url), 'utf8');
+    assert.ok(appJs.includes('buildSmartTgdAlertHtml'));
+    assert.ok(appJs.includes('Sổ Kiểm Toán Nông Dân'));
+    assert.ok(appJs.includes('Dự kiến thứ tự Log Ngày'));
+    assert.doesNotThrow(() => new vm.Script(appJs), 'src/ui/app.js should parse cleanly');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

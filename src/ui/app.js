@@ -479,6 +479,54 @@ function renderTabButtons() {
   document.getElementById('tabRow2').innerHTML = TABS_ROW2.map(mkBtn).join('');
 }
 
+function formatShortVnHm(tsMs) {
+  if (!tsMs || tsMs <= 0) return '';
+  const d = new Date(Number(tsMs) + 7 * 3600_000);
+  const hh = String(d.getUTCHours()).padStart(2, '0');
+  const mm = String(d.getUTCMinutes()).padStart(2, '0');
+  const dd = `${d.getUTCDate()}/${d.getUTCMonth() + 1}`;
+  return `${hh}:${mm} (${dd})`;
+}
+
+function buildSmartTgdAlertHtml(acc) {
+  const ac = acc.autoConfig || {};
+  if (!ac.theGiaoDich) return '';
+  const rt = acc.runtime || {};
+  const tel = rt.telemetry || {};
+  const dp = acc.dailyProgress || {};
+  const now = Date.now();
+  const tgdUntilMs = Number(tel.tgdUntilMs || dp.tgdUntilMs || 0);
+  let stateCode = String(tel.smartTgdState || dp.tgdSmartState || '');
+  let noteText = String(tel.smartTgdNote || dp.tgdSmartNote || '');
+
+  if (tgdUntilMs > now + 120_000) {
+    stateCode = 'ACTIVE';
+    if (!noteText) noteText = `Thẻ GD đang còn hiệu lực tới ${formatShortVnHm(tgdUntilMs)} (chu kỳ 12h→12h, miễn phí tái sử dụng trước 12:00).`;
+  } else if (!stateCode || stateCode === 'DISABLED') {
+    const vnNow = new Date(now + 7 * 3600_000);
+    if (vnNow.getUTCHours() < 12) {
+      stateCode = 'WAIT_NOON';
+      noteText = 'Chưa tới 12:00 trưa — đang giữ không mua Thẻ GD / chưa đổi KNB ngày để dồn sang 12:00 dùng chung 2 ngày (tiết kiệm 200 KNB khóa).';
+    }
+  }
+
+  if (!stateCode || stateCode === 'DISABLED') return '';
+  const boxStyles = {
+    WAIT_NOON: { bg: '#fffbeb', bd: '#e3c168', fg: '#8c5a00', title: '⏳ Thẻ GD Thông Minh: Chờ mốc 12:00 (Tạm hoãn mua/đổi KNB)' },
+    HOLD_NEXT_CYCLE: { bg: '#eef6ff', bd: '#8cb6e0', fg: '#0b5cad', title: '🛡️ Thẻ GD Thông Minh: Đã giữ KNB sau 12:00 sang lượt mới (Tiết kiệm 200 KNB khóa)' },
+    WAIT_KNBK: { bg: '#fff2f2', bd: '#e0a09a', fg: '#9b1c1c', title: '⚠️ Thẻ GD Thông Minh: Thiếu 200 KNB khóa (Tạm hoãn đổi KNB)' },
+    BUY_NOW: { bg: '#fff9e6', bd: '#d4b145', fg: '#7c5800', title: '🛒 Thẻ GD Thông Minh: Chuẩn bị mua Thẻ GD chu kỳ 12h mới' },
+    ACTIVE: { bg: '#edf9f0', bd: '#9dd8ad', fg: '#0a7a26', title: '✅ Thẻ GD Thông Minh: Đang hiệu lực' }
+  };
+  const sty = boxStyles[stateCode] || boxStyles.ACTIVE;
+  return `
+    <div style="margin-top:8px;padding:6px 9px;border:1px solid ${sty.bd};background:${sty.bg};color:${sty.fg};border-radius:3px;">
+      <div style="font-weight:700;margin-bottom:2px;">${sty.title}</div>
+      <div style="font-size:11px;line-height:1.45;">${esc(noteText)}</div>
+    </div>
+  `;
+}
+
 function renderBasicTab(body, acc) {
   if (!acc) {
     body.innerHTML = `<div class="note" style="padding:14px;">Chưa có tài khoản nào. Hãy bấm <b>＋ Thêm</b> hoặc <b>📋 Nhập nhiều</b> để bắt đầu.</div>`;
@@ -490,6 +538,7 @@ function renderBasicTab(body, acc) {
   const st = statusMeta(rt.status);
   const dnlArr = Array.isArray(draftAcc?.autoConfig?.doiNguyenLieu) ? draftAcc.autoConfig.doiNguyenLieu : [];
   const dhbOn = dnlArr.some((x) => normDnl(x).includes('dai hong bao'));
+  const smartTgdAlertHtml = buildSmartTgdAlertHtml(acc);
 
   body.innerHTML = `
     <fieldset><legend>Đang chọn: ${esc(acc.charName || acc.username)} (${esc(acc.username)})</legend>
@@ -518,11 +567,12 @@ function renderBasicTab(body, acc) {
         <div>Thiên Bảo Khố: <b>${esc(tel.tbkSummary || (acc.autoConfig?.tbk ? 'Chờ' : 'Tắt'))}</b></div>
         <div>Đại Hồng Bao: <b>${esc(tel.daiHongBao || (dhbOn ? 'Chờ' : 'Tắt'))}${Number(tel.dhbInBag || 0) > 0 ? ` (túi: ${tel.dhbInBag})` : ''}</b></div>
         <div>Mua KNB ngày: <b>${esc(tel.knbSummary || '0/0')}</b></div>
-        <div>Tự mua Thẻ GD (in-game): <b class="${draftAcc?.autoConfig?.theGiaoDich ? 'st-g' : ''}">${draftAcc?.autoConfig?.theGiaoDich ? 'Đang bật (200 KNB khóa)' : 'Đang tắt'}</b></div>
+        <div>Tự mua Thẻ GD Thông Minh: <b class="${draftAcc?.autoConfig?.theGiaoDich ? 'st-g' : ''}">${draftAcc?.autoConfig?.theGiaoDich ? 'Đang bật (chu kỳ 12h→12h · đồng bộ game)' : 'Đang tắt'}</b></div>
         <div>Liên Đấu: <b>${esc(tel.lienDauSummary || (acc.autoConfig?.lienDau ? 'Chờ' : 'Tắt'))}</b></div>
         <div>Sát Thủ: <b>${esc(tel.stSummary || (acc.autoConfig?.st ? 'Chờ' : 'Tắt'))}</b></div>
         <div>Leo Tháp: <b>${acc.dailyProgress?.towerFloorToday || 0}/1000 tầng</b></div>
       </div>
+      ${smartTgdAlertHtml}
     </fieldset>
   `;
 }
@@ -543,7 +593,7 @@ function renderAutoTab(body, acc) {
     <div class="grid-2">
       <fieldset><legend>Hoạt động ngày · ${esc(acc.charName || acc.username)}</legend>
         <label class="ck"><input type="checkbox" id="aOn" ${ac.on ? 'checked' : ''} /> Bật AutoPilot cho tài khoản này</label>
-        <label class="ck" style="color:#0b5cad;font-weight:600;" title="Tích ở đây hoặc tích trong Auto của game sẽ đồng bộ 2 chiều trực tiếp"><input type="checkbox" id="aGd" ${ac.theGiaoDich ? 'checked' : ''} /> Tự mua Thẻ Giao Dịch (200 KNB khóa / 24h · đồng bộ game)</label>
+        <label class="ck" style="color:#0b5cad;font-weight:600;" title="Chu kỳ 12h hôm trước → 12h hôm sau (tiết kiệm 200 KNB khóa mỗi 2 ngày, đồng bộ 2 chiều với game)"><input type="checkbox" id="aGd" ${ac.theGiaoDich ? 'checked' : ''} /> 🧠 Tự mua Thẻ Giao Dịch Thông Minh (12h→12h · đồng bộ game)</label>
         <label class="ck"><input type="checkbox" id="aDt" ${ac.dt ? 'checked' : ''} /> Dã Tẩu</label>
         <label class="ck"><input type="checkbox" id="aLdtMua" ${ac.ldtMua ? 'checked' : ''} /> Tự mua Lệnh bài Dã Tẩu (KNB khóa)</label>
         <label class="ck"><input type="checkbox" id="aPd" ${ac.pd ? 'checked' : ''} /> Tự mở bình Phúc Duyên &amp; Rương lấy LB</label>
@@ -822,7 +872,6 @@ function renderSummaryTab(body) {
   const loginQueueCount = accounts.filter((a) => ['STARTING', 'LOGGING_IN'].includes(a.runtime?.status)).length;
   const totalHeap = accounts.reduce((s, a) => s + (Number(a.runtime?.heapMb) || 0), 0);
   const totalKnbSent = accounts.reduce((s, a) => s + (Number(a.stats?.totalKnbSent) || 0), 0);
-  const totalItemsSent = accounts.reduce((s, a) => s + (Number(a.stats?.totalItemsSent) || 0), 0);
   const sys = state.system || {};
   const qSum = state.queueSummary || {};
   const bossInfo = qSum.bossHk || {};
@@ -834,11 +883,86 @@ function renderSummaryTab(body) {
   const misses = Array.isArray(bossInfo.missesToday) ? bossInfo.missesToday : [];
 
   const missHtml = misses.length > 0
-    ? `<div style="max-height:110px;overflow:auto;border:1px solid #e2c5c5;background:#fff8f8;padding:4px 7px;margin-top:6px;">
+    ? `<div style="max-height:95px;overflow:auto;border:1px solid #e2c5c5;background:#fff8f8;padding:4px 7px;margin-top:6px;">
         <div style="font-weight:700;color:#9b1c1c;margin-bottom:3px;">⚠️ Cảnh báo tài khoản lỡ Boss HK hôm nay (${misses.length} lượt):</div>
         ${misses.map((m) => `<div style="font-size:11px;line-height:1.45;">• <b>${esc(m.charName || m.username)}</b> [${esc(m.slotLabel)}]: <span style="color:#b42318">${esc(m.reason)}</span></div>`).join('')}
       </div>`
     : `<div class="note" style="margin-top:6px;color:#15803d;">✅ Hôm nay chưa có tài khoản nào bị lỡ khung giờ Boss HK.</div>`;
+
+  // Queue order preview (Ngày/Tháp + Boss HK)
+  const qp = state.queuePreview || {};
+  const dailyQ = Array.isArray(qp.dailyQueue) ? qp.dailyQueue : [];
+  const bossQ = Array.isArray(qp.bossQueue) ? qp.bossQueue : [];
+  const groupTagLabel = (item) => {
+    if (item.groupTag === 'MAIN_MAIL') return '<span class="badge-mini info">Nhận Thư</span>';
+    if (item.groupTag === 'PINNED' || item.keepRunning) return '<span class="badge-mini warn">📌 Ghim</span>';
+    if (item.groupTag === 'TOWER') {
+      const tLbl = item.towerTier?.label ? ` · ${esc(item.towerTier.label)}` : '';
+      return `<span class="badge-mini ok">Tháp${tLbl}</span>`;
+    }
+    return '<span class="badge-mini">Farm Ngày</span>';
+  };
+  const dailyQueueHtml = dailyQ.length > 0
+    ? dailyQ.slice(0, 24).map((q, idx) => `<div style="font-size:11px;line-height:1.5;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;"><b>#${idx + 1}</b> ${esc(q.charName || q.username)}${q.sectShort ? ` <span class="tag-sect">${esc(q.sectShort)}</span>` : ''} ${groupTagLabel(q)}</div>`).join('')
+    : '<div class="note">Chưa có tài khoản chờ trong hàng chờ Ngày / Leo Tháp.</div>';
+  const bossQueueHtml = bossQ.length > 0
+    ? bossQ.slice(0, 24).map((q, idx) => {
+        const bBadge = q.keepRunning
+          ? '<span class="badge-mini warn">📌 Ghim (Không phân tốp)</span>'
+          : (q.bossTier?.label ? `<span class="badge-mini info">${esc(q.bossTier.label)}</span>` : '<span class="badge-mini">Chưa đo Boss</span>');
+        return `<div style="font-size:11px;line-height:1.5;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;"><b>#${idx + 1}</b> ${esc(q.charName || q.username)} ${bBadge}</div>`;
+      }).join('')
+    : '<div class="note">Tất cả tài khoản đang chạy hoặc đã ăn xong khung Boss hiện tại.</div>';
+
+  // Sổ Kiểm Toán Nông Dân (hiệu suất từng tài khoản)
+  const auditRows = [...accounts].sort((a, b) => {
+    const ka = Number(a.auditMetrics?.knbPerHour || 0);
+    const kb = Number(b.auditMetrics?.knbPerHour || 0);
+    if (kb !== ka) return kb - ka;
+    return Number(b.auditMetrics?.knbSentToday || 0) - Number(a.auditMetrics?.knbSentToday || 0);
+  });
+  const auditHtml = auditRows.length > 0
+    ? `<div style="max-height:185px;overflow:auto;border:1px solid var(--border-soft);background:#fff;">
+        <table style="width:100%;min-width:0;table-layout:auto;border-collapse:collapse;font-size:11px;">
+          <thead>
+            <tr style="background:#f3f5f8;position:sticky;top:0;">
+              <th style="padding:3px 6px;border-bottom:1px solid #d9d9d9;">Nhân vật</th>
+              <th style="padding:3px 6px;border-bottom:1px solid #d9d9d9;text-align:right;">KNB hôm nay / Tổng</th>
+              <th style="padding:3px 6px;border-bottom:1px solid #d9d9d9;text-align:right;">Treo</th>
+              <th style="padding:3px 6px;border-bottom:1px solid #d9d9d9;text-align:right;">KNB/giờ</th>
+              <th style="padding:3px 6px;border-bottom:1px solid #d9d9d9;">Tốp Boss</th>
+              <th style="padding:3px 6px;border-bottom:1px solid #d9d9d9;">Tốp Tháp</th>
+              <th style="padding:3px 6px;border-bottom:1px solid #d9d9d9;">Ghi chú / Nghẽn</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${auditRows.map((a) => {
+              const am = a.auditMetrics || {};
+              const bt = a.bossSpeedEval?.label || (a.keepRunningAfterDaily ? '📌 Ghim (Không phân tốp)' : (a.dailyProgress?.bossAvgSec ? `~${a.dailyProgress.bossAvgSec}s` : '—'));
+              const tt = a.towerSpeedEval?.label || (a.keepRunningAfterDaily ? '📌 Ghim (Không phân tốp)' : (a.dailyProgress?.towerSpeedFpm ? `${a.dailyProgress.towerSpeedFpm}t/p` : '—'));
+              const sectTag = a.sectShort ? `<span class="tag-sect">${esc(a.sectShort)}</span>` : '';
+              return `<tr>
+                <td style="padding:3px 6px;border-bottom:1px solid #f0f0f0;"><b>${esc(a.charName || a.username)}</b>${sectTag}</td>
+                <td style="padding:3px 6px;border-bottom:1px solid #f0f0f0;text-align:right;"><b>${fmtNum(am.knbSentToday || 0)}</b> <span class="note">/ ${fmtNum(a.stats?.totalKnbSent || 0)}</span></td>
+                <td style="padding:3px 6px;border-bottom:1px solid #f0f0f0;text-align:right;">${am.runMinutesToday || 0}p</td>
+                <td style="padding:3px 6px;border-bottom:1px solid #f0f0f0;text-align:right;font-weight:600;color:${(am.knbPerHour || 0) > 0 ? 'var(--green)' : 'var(--muted)'};">${am.knbPerHour ? fmtNum(am.knbPerHour) : '0'}</td>
+                <td style="padding:3px 6px;border-bottom:1px solid #f0f0f0;">${esc(bt)}</td>
+                <td style="padding:3px 6px;border-bottom:1px solid #f0f0f0;">${esc(tt)}</td>
+                <td style="padding:3px 6px;border-bottom:1px solid #f0f0f0;">${esc(am.bottleneck || 'Ổn định')}</td>
+              </tr>`;
+            }).join('')}
+          </tbody>
+        </table>
+      </div>`
+    : '<div class="note">Chưa có tài khoản để kiểm toán.</div>';
+
+  // Chiến lợi phẩm hiếm
+  const lootList = Array.isArray(state.rareLootHistory) ? state.rareLootHistory : [];
+  const lootHtml = lootList.length > 0
+    ? `<div style="max-height:110px;overflow:auto;border:1px solid #dce6f2;background:#f8fbff;padding:4px 7px;">
+        ${lootList.slice(0, 40).map((it) => `<div style="font-size:11px;line-height:1.45;"><span class="note" style="margin:0 5px 0 0;">[${esc(formatShortVnHm(it.at))}]</span><b>${esc(it.charName || it.username)}</b>: <span style="color:#0b5cad;font-weight:600;">${esc(it.kind)} — ${esc(it.itemName)}</span></div>`).join('')}
+      </div>`
+    : '<div class="note">Chưa ghi nhận chiến lợi phẩm hiếm (Đồ Phổ / Hoàng Kim) nào.</div>';
 
   body.innerHTML = `
     <fieldset><legend>Thống kê chuẩn 1 ngày (${esc(qSum.vnDate || 'Hôm nay')}) · Toàn phiên</legend>
@@ -854,9 +978,24 @@ function renderSummaryTab(body) {
       <div class="form-row" style="margin-top:8px;">
         <button type="button" class="sm" data-sum-act="reset-daily">🔄 Reset Hàng Chờ Ngày</button>
         <button type="button" class="sm" data-sum-act="reset-stats">🗑 Reset thống kê KNB đã dồn</button>
+        <button type="button" class="sm" data-sum-act="clear-rare-loot">🧹 Xóa log đồ hiếm</button>
         <button type="button" class="sm" data-sum-act="preset-clones">⚙ Lưu cấu hình đang mở vào toàn bộ Clone</button>
         <button type="button" class="sm" data-sum-act="claim-mains">📬 Nick Chính Nhận Hết Thư</button>
       </div>
+    </fieldset>
+    <div class="grid-2">
+      <fieldset><legend>Dự kiến thứ tự Log Ngày / Tháp (Nhanh trước · Ghim giữ nguyên)</legend>
+        <div style="max-height:130px;overflow:auto;">${dailyQueueHtml}</div>
+      </fieldset>
+      <fieldset><legend>Dự kiến thứ tự Log Boss HK (Nhanh trước · Chậm sau)</legend>
+        <div style="max-height:130px;overflow:auto;">${bossQueueHtml}</div>
+      </fieldset>
+    </div>
+    <fieldset><legend>📊 Sổ Kiểm Toán Nông Dân (Hiệu suất KNB/giờ · Phân tốp Boss &amp; Tháp)</legend>
+      ${auditHtml}
+    </fieldset>
+    <fieldset><legend>🎁 Chiến Lợi Phẩm Hiếm Gần Đây (${lootList.length})</legend>
+      ${lootHtml}
     </fieldset>
   `;
 }
@@ -1111,6 +1250,9 @@ document.getElementById('tabBody').addEventListener('click', async (ev) => {
       } else if (act === 'reset-stats' && confirm('Đặt lại số liệu thống kê KNB/đồ đã dồn về 0?')) {
         await api('/api/system/reset-transfer-stats', 'POST');
         toast('Đã reset thống kê dồn Thư');
+      } else if (act === 'clear-rare-loot') {
+        await api('/api/system/clear-rare-loot', 'POST');
+        toast('Đã xóa danh sách chiến lợi phẩm hiếm');
       } else if (act === 'preset-clones') {
         captureActiveTabIntoDraft();
         if (!draftAcc) return;

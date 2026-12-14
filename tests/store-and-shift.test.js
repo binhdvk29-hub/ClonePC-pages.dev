@@ -16,6 +16,8 @@ import {
   TOWER_PROTECT_FLOOR,
   buildShiftPlan,
   canStartAccountOnIp,
+  computeBossSpeedEvaluation,
+  computeQueueOrderPreview,
   computeTowerSpeedEvaluation,
   evaluateAccountFarmDone,
   hasIncompleteServerConfirmedDaily,
@@ -706,16 +708,18 @@ test('Rolling Phase 2 Tower + 24h Speed Evaluation + Lien Dau daily gate work co
     assert.equal(qRolling.inTowerPhase, false);
     assert.deepEqual(qRolling.toStart.map((x) => x.account.id), ['d1', 'onlyT']);
 
-    // Day 1 (< 24h from first measure): evaluation is MEASURING, swap plan stays empty
-    const firstAt = now - (10 * 3600_000);
+    // Immediate speed evaluation without waiting 24h: tiers FAST / MEDIUM / SLOW & immediate swaps
+    const firstAt = now - 600_000;
     const day1Accounts = [
       { id: 'slow1', username: 'slow1', role: 'CLONE', proxyGroupId: 'direct', enabled: true, autoConfig: { thapNeDon: true }, dailyProgress: { farmDoneDate: vnDate, towerSpeedFpm: 4.0, towerSpeedDate: vnDate, towerFirstMeasureAt: firstAt } },
       { id: 'fast1', username: 'fast1', role: 'CLONE', proxyGroupId: 'direct', enabled: true, autoConfig: { thapNeDon: true }, dailyProgress: { farmDoneDate: vnDate, towerSpeedFpm: 12.5, towerSpeedDate: vnDate, towerFirstMeasureAt: firstAt } },
       { id: 'mid1', username: 'mid1', role: 'CLONE', proxyGroupId: 'direct', enabled: true, autoConfig: { thapNeDon: true }, dailyProgress: { farmDoneDate: vnDate, towerSpeedFpm: 7.0, towerSpeedDate: vnDate, towerFirstMeasureAt: firstAt } }
     ];
     const evalDay1 = computeTowerSpeedEvaluation(day1Accounts, vnDate, now);
-    assert.equal(evalDay1.evalReady, false);
-    assert.equal(evalDay1.byAccountId.get('fast1').tier, 'MEASURING');
+    assert.equal(evalDay1.evalReady, true);
+    assert.equal(evalDay1.byAccountId.get('fast1').tier, 'FAST');
+    assert.equal(evalDay1.byAccountId.get('mid1').tier, 'MEDIUM');
+    assert.equal(evalDay1.byAccountId.get('slow1').tier, 'SLOW');
 
     const rts = new Map([
       ['slow1', { status: 'RUNNING', towerSampleReady: true, towerLiveFpm: 4.0, towerLatestFloor: 250, towerMeasureStartAt: now - 240_000 }]
@@ -729,9 +733,11 @@ test('Rolling Phase 2 Tower + 24h Speed Evaluation + Lien Dau daily gate work co
       vnDate,
       nowMs: now
     });
-    assert.equal(swapDay1.swaps.length, 0);
+    assert.equal(swapDay1.swaps.length, 1);
+    assert.equal(swapDay1.swaps[0].stopAccount.id, 'slow1');
+    assert.equal(swapDay1.swaps[0].startAccount.id, 'fast1');
 
-    // After 1 day (>= 24h): tiers FAST / MEDIUM / SLOW are assigned & fast challengers swap out slow ones (<900f)
+    // Pinned account (keepRunningAfterDaily) gets PINNED tier (excluded from ranking) & protected from swaps
     const after24hNow = firstAt + TOWER_EVAL_MIN_AGE_MS + 60_000;
     const day2Accounts = [
       { ...day1Accounts[0] },
@@ -740,18 +746,49 @@ test('Rolling Phase 2 Tower + 24h Speed Evaluation + Lien Dau daily gate work co
       { id: 'keepSlow', username: 'keepSlow', role: 'CLONE', proxyGroupId: 'direct', enabled: true, keepRunningAfterDaily: true, autoConfig: { thapNeDon: true }, dailyProgress: { farmDoneDate: vnDate, towerSpeedFpm: 2.0, towerSpeedDate: vnDate, towerFirstMeasureAt: firstAt } },
       { id: 'nearTop', username: 'nearTop', role: 'CLONE', proxyGroupId: 'direct', enabled: true, autoConfig: { thapNeDon: true }, dailyProgress: { farmDoneDate: vnDate, towerSpeedFpm: 3.0, towerSpeedDate: vnDate, towerFirstMeasureAt: firstAt } }
     ];
-    const evalDay1Ready = computeTowerSpeedEvaluation(day1Accounts, vnDate, firstAt + TOWER_EVAL_MIN_AGE_MS + 60_000);
-    assert.equal(evalDay1Ready.evalReady, true);
-    assert.equal(evalDay1Ready.byAccountId.get('fast1').tier, 'FAST');
-    assert.equal(evalDay1Ready.byAccountId.get('mid1').tier, 'MEDIUM');
-    assert.equal(evalDay1Ready.byAccountId.get('slow1').tier, 'SLOW');
 
     const evalDay2 = computeTowerSpeedEvaluation(day2Accounts, vnDate, after24hNow);
     assert.equal(evalDay2.evalReady, true);
     assert.equal(evalDay2.byAccountId.get('fast1').tier, 'FAST');
-    assert.equal(evalDay2.byAccountId.get('mid1').tier, 'FAST');
+    assert.equal(evalDay2.byAccountId.get('mid1').tier, 'MEDIUM');
     assert.equal(evalDay2.byAccountId.get('slow1').tier, 'MEDIUM');
-    assert.equal(evalDay2.byAccountId.get('keepSlow').tier, 'SLOW');
+    assert.equal(evalDay2.byAccountId.get('nearTop').tier, 'SLOW');
+    assert.equal(evalDay2.byAccountId.get('keepSlow').tier, 'PINNED');
+
+    // Boss HK speed evaluation & wave ordering (fastest boss killer first, slowest last, pinned protected)
+    const bossTestAccs = [
+      { id: 'bSlow', username: 'bSlow', role: 'CLONE', proxyGroupId: 'direct', enabled: true, dailyProgress: { bossAvgSec: 420 } },
+      { id: 'bFast', username: 'bFast', role: 'CLONE', proxyGroupId: 'direct', enabled: true, dailyProgress: { bossAvgSec: 45 } },
+      { id: 'bMid', username: 'bMid', role: 'CLONE', proxyGroupId: 'direct', enabled: true, dailyProgress: { bossAvgSec: 120 } },
+      { id: 'bPin', username: 'bPin', role: 'CLONE', proxyGroupId: 'direct', enabled: true, keepRunningAfterDaily: true, dailyProgress: { bossAvgSec: 600 } }
+    ];
+    const bossEval = computeBossSpeedEvaluation(bossTestAccs);
+    assert.equal(bossEval.byAccountId.get('bFast').tier, 'FAST');
+    assert.equal(bossEval.byAccountId.get('bMid').tier, 'MEDIUM');
+    assert.equal(bossEval.byAccountId.get('bSlow').tier, 'SLOW');
+    assert.equal(bossEval.byAccountId.get('bPin').tier, 'PINNED');
+
+    const bossPlan = selectBossHkWavePlan({
+      accounts: bossTestAccs,
+      runningAccounts: [],
+      proxyGroups: groups,
+      settings: { maxConcurrentTabs: 8 },
+      bossWindow: { active: true, slotId: `${vnDate}_720` },
+      vnDate
+    });
+    assert.deepEqual(bossPlan.toStart.map((a) => a.id), ['bPin', 'bFast', 'bMid', 'bSlow']);
+
+    const qPreview = computeQueueOrderPreview({
+      accounts: day2Accounts,
+      runningIds: new Set(),
+      proxyGroups: groups,
+      settings: { maxAccountsPerIp: 8, maxConcurrentTabs: 2 },
+      bossWindow: { active: true, slotId: `${vnDate}_720` },
+      vnDate,
+      nowMs: after24hNow
+    });
+    assert.equal(qPreview.dailyQueue[0].id, 'keepSlow');
+    assert.equal(qPreview.dailyQueue[1].id, 'fast1');
 
     const rtsDay2 = new Map([
       ['slow1', { status: 'RUNNING', towerSampleReady: true, towerLiveFpm: 4.0, towerLatestFloor: 250, towerMeasureStartAt: after24hNow - 240_000 }],

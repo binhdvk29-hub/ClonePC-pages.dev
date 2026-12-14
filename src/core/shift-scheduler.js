@@ -243,80 +243,98 @@ export const TOWER_MIN_SPEED_GAIN_ABS = 0.5;
 export const TOWER_PROTECT_FLOOR = 900;
 export const TOWER_SLOW_COOLDOWN_MS = 10 * 60_000;
 
+function assignPinnedAndThreeTiers(accounts, rankedEntries, formatMetric) {
+  const totalRanked = rankedEntries.length;
+  const byAccountId = new Map();
+  const fastCut = totalRanked <= 2 ? 1 : Math.max(1, Math.round(totalRanked / 3));
+  const slowCut = totalRanked <= 1 ? 0 : (totalRanked === 2 ? 1 : Math.max(1, Math.round(totalRanked / 3)));
+
+  for (const acc of accounts) {
+    if (acc && acc.enabled && acc.keepRunningAfterDaily) {
+      byAccountId.set(acc.id, {
+        rank: 0,
+        totalRanked,
+        tier: 'PINNED',
+        label: '📌 Ghim (Không phân tốp)'
+      });
+    }
+  }
+
+  for (let i = 0; i < totalRanked; i++) {
+    const { acc, value } = rankedEntries[i];
+    const rank = i + 1;
+    let tier = 'MEDIUM';
+    let prefix = '⚡ TB';
+    if (rank <= fastCut) {
+      tier = 'FAST';
+      prefix = '🚀 Nhanh';
+    } else if (slowCut > 0 && rank > totalRanked - slowCut) {
+      tier = 'SLOW';
+      prefix = '🐢 Chậm';
+    }
+    byAccountId.set(acc.id, {
+      rank,
+      totalRanked,
+      tier,
+      value,
+      label: `${prefix} #${rank} (${formatMetric(value)})`
+    });
+  }
+  return byAccountId;
+}
+
+export function computeBossSpeedEvaluation(accounts = []) {
+  const enabledAccounts = (accounts || []).filter((a) => a && a.enabled);
+  const rankedList = [];
+  for (const acc of enabledAccounts) {
+    if (acc.keepRunningAfterDaily) continue;
+    const avgSec = Math.max(0, Number(acc.dailyProgress?.bossAvgSec || 0) || 0);
+    if (avgSec > 0) rankedList.push({ acc, value: avgSec });
+  }
+  // Shortest kill time = fastest = #1
+  rankedList.sort((a, b) => a.value - b.value);
+  const byAccountId = assignPinnedAndThreeTiers(enabledAccounts, rankedList, (v) => `~${Math.round(v)}s`);
+  for (const [id, entry] of byAccountId.entries()) {
+    entry.avgSec = entry.tier === 'PINNED'
+      ? Math.max(0, Number((enabledAccounts.find((a) => a.id === id)?.dailyProgress?.bossAvgSec) || 0) || 0)
+      : entry.value;
+  }
+  return { evalReady: rankedList.length > 0, measuredCount: rankedList.length, byAccountId };
+}
+
 export function computeTowerSpeedEvaluation(accounts = [], vnDate = '', nowMs = Date.now()) {
   const towerAccounts = (accounts || []).filter((a) => a && a.enabled && accountWantsTower(a));
   let earliestMeasureAt = 0;
-  let hasPriorDay = false;
   const rankedList = [];
 
   for (const acc of towerAccounts) {
     const dp = acc.dailyProgress || {};
     const fpm = Math.max(0, Number(dp.towerSpeedFpm || 0) || 0);
     const firstAt = Math.max(0, Number(dp.towerFirstMeasureAt || 0) || 0);
-    const speedDate = String(dp.towerSpeedDate || '');
     if (firstAt > 0 && (!earliestMeasureAt || firstAt < earliestMeasureAt)) {
       earliestMeasureAt = firstAt;
     }
-    if (vnDate && speedDate && speedDate < vnDate && fpm > 0) {
-      hasPriorDay = true;
-    }
+    if (acc.keepRunningAfterDaily) continue;
     if (fpm > 0) {
-      rankedList.push({ acc, fpm });
+      rankedList.push({ acc, value: fpm });
     }
   }
 
-  const evalReady = hasPriorDay || (earliestMeasureAt > 0 && (nowMs - earliestMeasureAt) >= TOWER_EVAL_MIN_AGE_MS);
-  const hoursUntilReady = evalReady
-    ? 0
-    : (earliestMeasureAt > 0
-      ? Math.max(1, Math.ceil((TOWER_EVAL_MIN_AGE_MS - (nowMs - earliestMeasureAt)) / 3600_000))
-      : 24);
-
-  rankedList.sort((a, b) => b.fpm - a.fpm);
-  const totalRanked = rankedList.length;
-  const byAccountId = new Map();
-
-  for (let i = 0; i < totalRanked; i++) {
-    const { acc, fpm } = rankedList[i];
-    const rank = i + 1;
-    let tier = 'MEASURING';
-    let label = `📊 Đang đo (${fpm}t/p)`;
-    if (evalReady) {
-      if (totalRanked === 1) {
-        tier = 'FAST';
-        label = `🚀 Nhanh #1 (${fpm}t/p)`;
-      } else if (totalRanked === 2) {
-        tier = rank === 1 ? 'FAST' : 'SLOW';
-        label = rank === 1 ? `🚀 Nhanh #1 (${fpm}t/p)` : `🐢 Chậm #2 (${fpm}t/p)`;
-      } else {
-        const fastCut = Math.max(1, Math.round(totalRanked / 3));
-        const slowCut = Math.max(1, Math.round(totalRanked / 3));
-        if (rank <= fastCut) {
-          tier = 'FAST';
-          label = `🚀 Nhanh #${rank} (${fpm}t/p)`;
-        } else if (rank > totalRanked - slowCut) {
-          tier = 'SLOW';
-          label = `🐢 Chậm #${rank} (${fpm}t/p)`;
-        } else {
-          tier = 'MEDIUM';
-          label = `⚡ TB #${rank} (${fpm}t/p)`;
-        }
-      }
-    }
-    byAccountId.set(acc.id, {
-      fpm,
-      rank,
-      totalRanked,
-      tier,
-      label
-    });
+  // Tính toán & phân tốp ngay lập tức khi có dữ liệu (không chờ 24h)
+  const evalReady = rankedList.length > 0;
+  rankedList.sort((a, b) => b.value - a.value);
+  const byAccountId = assignPinnedAndThreeTiers(towerAccounts, rankedList, (v) => `${v}t/p`);
+  for (const [id, entry] of byAccountId.entries()) {
+    entry.fpm = entry.tier === 'PINNED'
+      ? Math.max(0, Number((towerAccounts.find((a) => a.id === id)?.dailyProgress?.towerSpeedFpm) || 0) || 0)
+      : entry.value;
   }
 
   return {
     evalReady,
     earliestMeasureAt,
-    hoursUntilReady,
-    measuredCount: totalRanked,
+    hoursUntilReady: 0,
+    measuredCount: rankedList.length,
     byAccountId
   };
 }
@@ -385,11 +403,14 @@ export function evaluateAccountFarmDone({ account, runtime, settings, vnDate, no
   const cantAffordSynced = hasAffordableField
     ? (tel.knbAffordable <= 0 && settledForAffordable)
     : (typeof tel.goldNow === 'number' && tel.goldNow < 10000 && settledForAffordable);
+  const tgdHeldNextCycle = Boolean(ac.theGiaoDich && tel.smartTgdState === 'HOLD_NEXT_CYCLE');
+  const tgdWaitNoon = Boolean(ac.theGiaoDich && tel.smartTgdState === 'WAIT_NOON');
   const knbOk = tel.knbServerConfirmed === true
     ? (
       onlyTower ||
       knbCap === 0 ||
       lowLevel ||
+      tgdHeldNextCycle ||
       Number(tel.knbDone || 0) >= Math.min(knbCap, 1000) ||
       tel.knbRem === 0 ||
       (hasAffordableField && tel.knbAffordable <= 0)
@@ -398,6 +419,7 @@ export function evaluateAccountFarmDone({ account, runtime, settings, vnDate, no
       onlyTower ||
       knbCap === 0 ||
       lowLevel ||
+      tgdHeldNextCycle ||
       tel.knbFlagDone === true ||
       Number(tel.knbDone || 0) >= knbCap ||
       tel.knbRem === 0 ||
@@ -434,6 +456,16 @@ export function evaluateAccountFarmDone({ account, runtime, settings, vnDate, no
   const phase1Done = dtOk && pbOk && knbOk && dhbExchangedOk && dhbOpenedOk && ldOk && tbkOk && stOk && quaOk && khanOk;
   const effectiveNeedTower = needsTower && !deferTower;
   const towerOk = !effectiveNeedTower || towerDonePersisted || tel.towerDone === true;
+
+  if (tgdWaitNoon && dtOk && pbOk && dhbExchangedOk && ldOk && tbkOk && stOk && quaOk && khanOk) {
+    return {
+      done: true,
+      phase1Done: false,
+      reason: 'DEFER_TGD_12H',
+      checks: { dtOk, pbOk, knbOk, dhbExchangedOk, dhbOpenedOk, ldOk, tbkOk, stOk, quaOk, khanOk, towerOk },
+      waitingFor: ['Chờ TGD 12:00']
+    };
+  }
 
   const waitingFor = [];
   if (!dtOk) waitingFor.push('DT');
@@ -519,6 +551,7 @@ export function selectNextAccountsForDynamicQueue({
   vnDate = '',
   pendingMainMailSweep = false,
   towerSlowCooldownUntil = new Map(),
+  ignoreGroupCap = false,
   nowMs = Date.now()
 }) {
   const globalMaxPerIp = Math.max(1, Math.min(MAX_ACCOUNTS_PER_IP, Number(settings.maxAccountsPerIp) || MAX_ACCOUNTS_PER_IP));
@@ -540,7 +573,13 @@ export function selectNextAccountsForDynamicQueue({
   const evalInfo = computeTowerSpeedEvaluation(accounts, vnDate, nowMs);
   const inTowerPhase = remainingTodayCount === 0;
 
-  const eligibleIdle = accounts.filter((a) => a.enabled && !activeIds.has(a.id));
+  const vnClock = getVnClock(nowMs);
+  const eligibleIdle = accounts.filter((a) => {
+    if (!a.enabled || activeIds.has(a.id)) return false;
+    const defUntil = Number(a.dailyProgress?.tgdDeferredUntilMs || 0);
+    if (!a.keepRunningAfterDaily && defUntil > nowMs) return false;
+    return true;
+  });
   const seenCandidate = new Set();
   const orderedCandidates = [];
 
@@ -560,12 +599,21 @@ export function selectNextAccountsForDynamicQueue({
     }
   }
   // 3. Phase 1: Accounts that still need to complete daily farm today (priority before Tower!)
-  for (const acc of eligibleIdle) {
-    if (seenCandidate.has(acc.id)) continue;
-    if (accountNeedsPhase1Daily(acc, vnDate)) {
-      seenCandidate.add(acc.id);
-      orderedCandidates.push({ account: acc, mailSweepOnly: false });
-    }
+  // Trước 12:00 trưa: ưu tiên acc đang giữ Thẻ GD còn hạn của hôm trước chạy sớm để kịp dùng miễn phí trước khi hết hạn lúc 12h
+  const phase1Pool = eligibleIdle
+    .map((acc, idx) => ({ acc, idx }))
+    .filter(({ acc }) => !seenCandidate.has(acc.id) && accountNeedsPhase1Daily(acc, vnDate));
+  if (vnClock.curMin < 720) {
+    phase1Pool.sort((a, b) => {
+      const aHasTgd = (Number(a.acc.dailyProgress?.tgdUntilMs || 0) > nowMs + 120_000) ? 0 : 1;
+      const bHasTgd = (Number(b.acc.dailyProgress?.tgdUntilMs || 0) > nowMs + 120_000) ? 0 : 1;
+      if (aHasTgd !== bHasTgd) return aHasTgd - bHasTgd;
+      return a.idx - b.idx;
+    });
+  }
+  for (const { acc } of phase1Pool) {
+    seenCandidate.add(acc.id);
+    orderedCandidates.push({ account: acc, mailSweepOnly: false });
   }
   // 4. Pending MAIN mail sweep if requested (after Clones finish & send mail)
   if (pendingMainMailSweep) {
@@ -610,7 +658,7 @@ export function selectNextAccountsForDynamicQueue({
     const group = groupsById.get(pid) || { id: pid, maxOnline: globalMaxPerIp };
     const groupCap = Math.max(1, Math.min(globalMaxPerIp, Number(group.maxOnline) || globalMaxPerIp, MAX_ACCOUNTS_PER_IP));
     const curGroupCount = onlineByGroup.get(pid) || 0;
-    if (curGroupCount >= groupCap) continue;
+    if (!ignoreGroupCap && curGroupCount >= groupCap) continue;
 
     toStart.push(item);
     totalOnline++;
@@ -783,7 +831,12 @@ export function selectBossHkWavePlan({
   const runningIds = new Set(runningAccounts.map((a) => a.id));
   const activeIds = new Set([...runningIds, ...pausedIds]);
 
-  // Sort pending idle accounts: non-timed-out first, then fewest kills today, then original order
+  // Sort pending idle accounts: non-timed-out first, then fewest kills today,
+  // pinned keepRunningAfterDaily neutral/priority, and unpinned fastest Boss killers first -> slowest last
+  const bossSpeedScore = (acc) => {
+    const avg = Number(acc.dailyProgress?.bossAvgSec || 0);
+    return avg > 0 ? avg : 0; // unmeasured (0) logs early to capture speed, then fastest -> slowest
+  };
   const pendingIdle = enabledAccounts
     .map((acc, idx) => ({ acc, idx }))
     .filter(({ acc }) => !activeIds.has(acc.id) && !hasClearedSlot(acc))
@@ -791,7 +844,16 @@ export function selectBossHkWavePlan({
       const tDiff = (timedOutIds.has(a.acc.id) ? 1 : 0) - (timedOutIds.has(b.acc.id) ? 1 : 0);
       if (tDiff !== 0) return tDiff;
       const kDiff = killsToday(a.acc) - killsToday(b.acc);
-      return kDiff !== 0 ? kDiff : a.idx - b.idx;
+      if (kDiff !== 0) return kDiff;
+      const pinA = a.acc.keepRunningAfterDaily ? 0 : 1;
+      const pinB = b.acc.keepRunningAfterDaily ? 0 : 1;
+      if (pinA !== pinB) return pinA - pinB;
+      if (!a.acc.keepRunningAfterDaily && !b.acc.keepRunningAfterDaily) {
+        const sA = bossSpeedScore(a.acc);
+        const sB = bossSpeedScore(b.acc);
+        if (sA !== sB) return sA - sB;
+      }
+      return a.idx - b.idx;
     })
     .map((x) => x.acc);
 
@@ -844,7 +906,87 @@ export function selectBossHkWavePlan({
     doneCount,
     pendingCount,
     totalEnabled: enabledAccounts.length,
+    pendingQueueIds: pendingIdle.map((a) => a.id),
     toStop,
     toStart
   };
+}
+
+export function computeQueueOrderPreview({
+  accounts = [],
+  runningIds = new Set(),
+  pausedIds = new Set(),
+  timedOutIds = new Set(),
+  proxyGroups = [],
+  settings = {},
+  bossWindow = { active: false, slotId: '' },
+  vnDate = '',
+  pendingMainMailSweep = false,
+  towerSlowCooldownUntil = new Map(),
+  ignoreGroupCap = false,
+  nowMs = Date.now()
+}) {
+  const towerEval = computeTowerSpeedEvaluation(accounts, vnDate, nowMs);
+  const bossEval = computeBossSpeedEvaluation(accounts);
+  const dynSettings = { ...settings, maxConcurrentTabs: 0 };
+  const dynFull = selectNextAccountsForDynamicQueue({
+    accounts,
+    runningIds,
+    pausedIds,
+    proxyGroups,
+    settings: dynSettings,
+    vnDate,
+    pendingMainMailSweep,
+    towerSlowCooldownUntil,
+    ignoreGroupCap: true,
+    nowMs
+  });
+
+  const dailyQueue = [];
+  for (const item of dynFull.toStart) {
+    const a = item.account;
+    const isPhase2Tower = !a.keepRunningAfterDaily && !accountNeedsPhase1Daily(a, vnDate) && accountWantsTower(a);
+    let groupTag = 'DAILY';
+    if (a.role === 'MAIN' && item.mailSweepOnly) groupTag = 'MAIN_MAIL';
+    else if (a.keepRunningAfterDaily) groupTag = 'PINNED';
+    else if (isPhase2Tower) groupTag = 'TOWER';
+    dailyQueue.push({
+      id: a.id,
+      username: a.username,
+      charName: a.charName || '',
+      sectShort: a.sectShort || '',
+      role: a.role,
+      keepRunning: Boolean(a.keepRunningAfterDaily),
+      groupTag,
+      towerTier: towerEval.byAccountId.get(a.id) || null
+    });
+  }
+
+  const runningAccounts = accounts.filter((a) => runningIds.has(a.id) && !pausedIds.has(a.id));
+  const bossPlan = selectBossHkWavePlan({
+    accounts,
+    runningAccounts,
+    pausedIds,
+    timedOutIds,
+    proxyGroups,
+    settings,
+    bossWindow,
+    vnDate
+  });
+  const accMap = new Map(accounts.map((a) => [a.id, a]));
+  const bossQueue = (bossPlan.pendingQueueIds || []).map((id) => {
+    const a = accMap.get(id);
+    if (!a) return null;
+    return {
+      id: a.id,
+      username: a.username,
+      charName: a.charName || '',
+      sectShort: a.sectShort || '',
+      role: a.role,
+      keepRunning: Boolean(a.keepRunningAfterDaily),
+      bossTier: bossEval.byAccountId.get(a.id) || null
+    };
+  }).filter(Boolean);
+
+  return { dailyQueue, bossQueue, towerEval, bossEval };
 }

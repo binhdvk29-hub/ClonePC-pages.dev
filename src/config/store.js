@@ -319,7 +319,10 @@ export function normalizeAccount(raw = {}, existing = null) {
       dailyDate: String(raw.stats?.dailyDate ?? existing?.stats?.dailyDate ?? ''),
       knbSentToday: Math.max(0, Number(raw.stats?.knbSentToday ?? existing?.stats?.knbSentToday ?? 0)),
       itemsSentToday: Math.max(0, Number(raw.stats?.itemsSentToday ?? existing?.stats?.itemsSentToday ?? 0)),
-      transfersToday: Math.max(0, Number(raw.stats?.transfersToday ?? existing?.stats?.transfersToday ?? 0))
+      transfersToday: Math.max(0, Number(raw.stats?.transfersToday ?? existing?.stats?.transfersToday ?? 0)),
+      runDate: String(raw.stats?.runDate ?? existing?.stats?.runDate ?? ''),
+      runSecondsToday: Math.max(0, Number(raw.stats?.runSecondsToday ?? existing?.stats?.runSecondsToday ?? 0) || 0),
+      totalRunSeconds: Math.max(0, Number(raw.stats?.totalRunSeconds ?? existing?.stats?.totalRunSeconds ?? 0) || 0)
     },
     dailyProgress: {
       farmDoneDate: String(raw.dailyProgress?.farmDoneDate ?? existing?.dailyProgress?.farmDoneDate ?? ''),
@@ -331,6 +334,13 @@ export function normalizeAccount(raw = {}, existing = null) {
       towerFloorToday: Math.max(0, Math.min(1000, Math.floor(Number(raw.dailyProgress?.towerFloorToday ?? existing?.dailyProgress?.towerFloorToday ?? 0) || 0))),
       towerAbsFloor: Math.max(0, Math.floor(Number(raw.dailyProgress?.towerAbsFloor ?? existing?.dailyProgress?.towerAbsFloor ?? 0) || 0)),
       lastUyThacAt: Math.max(0, Number(raw.dailyProgress?.lastUyThacAt ?? existing?.dailyProgress?.lastUyThacAt ?? 0) || 0),
+      bossAvgSec: Math.max(0, Number(raw.dailyProgress?.bossAvgSec ?? existing?.dailyProgress?.bossAvgSec ?? 0) || 0),
+      bossLastSec: Math.max(0, Number(raw.dailyProgress?.bossLastSec ?? existing?.dailyProgress?.bossLastSec ?? 0) || 0),
+      bossSamples: Math.max(0, Math.floor(Number(raw.dailyProgress?.bossSamples ?? existing?.dailyProgress?.bossSamples ?? 0) || 0)),
+      tgdUntilMs: Math.max(0, Number(raw.dailyProgress?.tgdUntilMs ?? existing?.dailyProgress?.tgdUntilMs ?? 0) || 0),
+      tgdSmartState: String(raw.dailyProgress?.tgdSmartState ?? existing?.dailyProgress?.tgdSmartState ?? ''),
+      tgdSmartNote: String(raw.dailyProgress?.tgdSmartNote ?? existing?.dailyProgress?.tgdSmartNote ?? ''),
+      tgdDeferredUntilMs: Math.max(0, Number(raw.dailyProgress?.tgdDeferredUntilMs ?? existing?.dailyProgress?.tgdDeferredUntilMs ?? 0) || 0),
       bossHkSlotsDone: Array.isArray(raw.dailyProgress?.bossHkSlotsDone)
         ? raw.dailyProgress.bossHkSlotsDone.map(String)
         : (Array.isArray(existing?.dailyProgress?.bossHkSlotsDone) ? [...existing.dailyProgress.bossHkSlotsDone] : []),
@@ -452,7 +462,8 @@ export class ConfigStore {
       version: 1,
       settings: defaultSettings(),
       proxyGroups: [defaultDirectProxyGroup()],
-      accounts: []
+      accounts: [],
+      rareLootHistory: []
     };
   }
 
@@ -505,7 +516,8 @@ export class ConfigStore {
           wgConfig: g.wgConfig || null,
           maxOnline: Math.max(1, Math.min(MAX_ACCOUNTS_PER_IP, Number(g.maxOnline || MAX_ACCOUNTS_PER_IP)))
         })),
-        accounts
+        accounts,
+        rareLootHistory: Array.isArray(parsed.rareLootHistory) ? parsed.rareLootHistory.slice(0, 120) : []
       };
       if (migrated) this.save();
     } catch {
@@ -973,7 +985,10 @@ export class ConfigStore {
         dailyDate: '',
         knbSentToday: 0,
         itemsSentToday: 0,
-        transfersToday: 0
+        transfersToday: 0,
+        runDate: '',
+        runSecondsToday: 0,
+        totalRunSeconds: 0
       };
       count++;
     }
@@ -1198,6 +1213,98 @@ export class ConfigStore {
     return false;
   }
 
+  recordAccountBossDuration(accId, durSec) {
+    const acc = this.getAccount(accId);
+    if (!acc || !(Number(durSec) > 0)) return false;
+    const dp = this._ensureDailyProgress(acc);
+    const clean = Math.max(1, Math.min(1800, Math.round(Number(durSec))));
+    const prev = Number(dp.bossAvgSec || 0);
+    dp.bossLastSec = clean;
+    dp.bossSamples = (Number(dp.bossSamples) || 0) + 1;
+    dp.bossAvgSec = prev > 0 ? Math.round(0.6 * prev + 0.4 * clean) : clean;
+    this.save();
+    return true;
+  }
+
+  addAccountRunSeconds(accId, deltaSec, vnDate = '', { persist = true } = {}) {
+    const acc = this.getAccount(accId);
+    const add = Math.max(0, Math.floor(Number(deltaSec) || 0));
+    if (!acc || add <= 0) return false;
+    const d = String(vnDate || this._currentVnDate());
+    if (!acc.stats || typeof acc.stats !== 'object') {
+      acc.stats = { totalGoldSent: 0, totalKnbSent: 0, totalItemsSent: 0, totalTransfers: 0, lastTransferAt: null, dailyDate: '', knbSentToday: 0, itemsSentToday: 0, transfersToday: 0, runDate: d, runSecondsToday: 0, totalRunSeconds: 0 };
+    }
+    if (acc.stats.runDate !== d) {
+      acc.stats.runDate = d;
+      acc.stats.runSecondsToday = 0;
+    }
+    acc.stats.runSecondsToday = (Number(acc.stats.runSecondsToday) || 0) + add;
+    acc.stats.totalRunSeconds = (Number(acc.stats.totalRunSeconds) || 0) + add;
+    if (persist) this.save();
+    return true;
+  }
+
+  updateAccountSmartTgd(accId, { tgdUntilMs = null, smartTgdState = null, smartTgdNote = null, deferredUntilMs = null } = {}) {
+    const acc = this.getAccount(accId);
+    if (!acc) return false;
+    const dp = this._ensureDailyProgress(acc);
+    let changed = false;
+    if (typeof tgdUntilMs === 'number' && Number.isFinite(tgdUntilMs) && tgdUntilMs >= 0 && dp.tgdUntilMs !== tgdUntilMs) {
+      dp.tgdUntilMs = tgdUntilMs;
+      changed = true;
+    }
+    if (typeof smartTgdState === 'string') {
+      const nextState = smartTgdState.trim();
+      if (dp.tgdSmartState !== nextState) {
+        dp.tgdSmartState = nextState;
+        changed = true;
+      }
+    }
+    if (typeof smartTgdNote === 'string') {
+      const nextNote = smartTgdNote.trim();
+      if (dp.tgdSmartNote !== nextNote) {
+        dp.tgdSmartNote = nextNote;
+        changed = true;
+      }
+    }
+    if (typeof deferredUntilMs === 'number' && Number.isFinite(deferredUntilMs) && deferredUntilMs >= 0 && dp.tgdDeferredUntilMs !== deferredUntilMs) {
+      dp.tgdDeferredUntilMs = deferredUntilMs;
+      changed = true;
+    }
+    if (changed) this.save();
+    return changed;
+  }
+
+  addRareLootEntry({ accountId = '', username = '', charName = '', kind = '', itemName = '', vnDate = '', at = Date.now() } = {}) {
+    if (!itemName) return false;
+    if (!Array.isArray(this.data.rareLootHistory)) this.data.rareLootHistory = [];
+    this.data.rareLootHistory.unshift({
+      at: Number(at) || Date.now(),
+      vnDate: String(vnDate || this._currentVnDate()),
+      accountId: String(accountId || ''),
+      username: String(username || ''),
+      charName: String(charName || ''),
+      kind: String(kind || ''),
+      itemName: String(itemName || '').trim()
+    });
+    if (this.data.rareLootHistory.length > 120) {
+      this.data.rareLootHistory.length = 120;
+    }
+    this.save();
+    return true;
+  }
+
+  listRareLootHistory() {
+    return Array.isArray(this.data.rareLootHistory) ? this.data.rareLootHistory : [];
+  }
+
+  clearRareLootHistory() {
+    const n = Array.isArray(this.data.rareLootHistory) ? this.data.rareLootHistory.length : 0;
+    this.data.rareLootHistory = [];
+    if (n > 0) this.save();
+    return n;
+  }
+
   resetDailyProgress(accId = null) {
     let count = 0;
     for (const acc of this.data.accounts) {
@@ -1208,6 +1315,10 @@ export class ConfigStore {
       const keepSamples = Math.max(0, Math.floor(Number(acc.dailyProgress?.towerSpeedSamples || 0) || 0));
       const keepAbsFloor = Math.max(0, Math.floor(Number(acc.dailyProgress?.towerAbsFloor || 0) || 0));
       const keepUyThacAt = Math.max(0, Number(acc.dailyProgress?.lastUyThacAt || 0) || 0);
+      const keepBossAvg = Math.max(0, Number(acc.dailyProgress?.bossAvgSec || 0) || 0);
+      const keepBossLast = Math.max(0, Number(acc.dailyProgress?.bossLastSec || 0) || 0);
+      const keepBossSamples = Math.max(0, Math.floor(Number(acc.dailyProgress?.bossSamples || 0) || 0));
+      const keepTgdUntil = Math.max(0, Number(acc.dailyProgress?.tgdUntilMs || 0) || 0);
       acc.dailyProgress = {
         farmDoneDate: '',
         towerDoneDate: '',
@@ -1218,6 +1329,13 @@ export class ConfigStore {
         towerFloorToday: 0,
         towerAbsFloor: keepAbsFloor,
         lastUyThacAt: keepUyThacAt,
+        bossAvgSec: keepBossAvg,
+        bossLastSec: keepBossLast,
+        bossSamples: keepBossSamples,
+        tgdUntilMs: keepTgdUntil,
+        tgdSmartState: '',
+        tgdSmartNote: '',
+        tgdDeferredUntilMs: 0,
         bossHkSlotsDone: [],
         bossHkKillsDate: '',
         bossHkKillsToday: 0,

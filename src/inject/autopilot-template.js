@@ -581,12 +581,16 @@
       var stSummary = !A.cfg.st ? '' : (truth.st.done ? 'Xong' : (truth.st.lb + ' LB'));
 
       var sectMeta = (typeof detectSectAndMainSkill === 'function') ? detectSectAndMainSkill(I) : { sect: '', skill: '', short: '' };
+      var smartTgd = (typeof evaluateSmartTgdPolicy === 'function') ? evaluateSmartTgdPolicy(I) : { state: 'DISABLED', tgdUntilMs: 0, note: '' };
 
       var payload = {
         serverTruthReady: !!(window.H5 && window.H5.st),
         sectName: sectMeta.sect || '',
         mainSkill: sectMeta.skill || '',
         sectShort: sectMeta.short || '',
+        tgdUntilMs: smartTgd.tgdUntilMs || 0,
+        smartTgdState: smartTgd.state || 'DISABLED',
+        smartTgdNote: smartTgd.note || '',
         daiHongBao: dhbStr,
         hongBao: truth.event.hbDone + '/3',
         bossHoangKim: bossHkDone + '/4 lượt',
@@ -5368,16 +5372,122 @@
     return null;
   }
 
-  async function muaTheGiaoDich(I) {
-    if (!A.cfg.on || !A.cfg.theGiaoDich) return;
-    if (dayGet('theGd') >= 1) return;
+  function vnClockMeta(nowMs) {
+    var v = new Date((nowMs || Date.now()) + 7 * 3600000);
+    var curMin = v.getUTCHours() * 60 + v.getUTCMinutes();
+    var vnDateStr = v.getUTCFullYear() + '-' + (v.getUTCMonth() + 1) + '-' + v.getUTCDate();
+    return { curMin: curMin, vnDate: vnDateStr };
+  }
+
+  function formatVnHm(tsMs) {
+    if (!tsMs || tsMs <= 0) return '';
+    var d = new Date(tsMs + 7 * 3600000);
+    var hh = String(d.getUTCHours()); if (hh.length < 2) hh = '0' + hh;
+    var mm = String(d.getUTCMinutes()); if (mm.length < 2) mm = '0' + mm;
+    var day = d.getUTCDate() + '/' + (d.getUTCMonth() + 1);
+    return hh + ':' + mm + ' (' + day + ')';
+  }
+
+  function tgdLastBuyDayGet() {
+    try { return String(localStorage.getItem(dayKey('tgdLastBuyDay')) || ''); } catch (e) { return ''; }
+  }
+
+  function tgdLastBuyDaySet(d) {
+    try { localStorage.setItem(dayKey('tgdLastBuyDay'), String(d || '')); } catch (e) {}
+  }
+
+  function evaluateSmartTgdPolicy(I) {
+    var now = Date.now();
+    var tgdUntilMs = 0;
     try {
       var tgdBuf = window.H5 && window.H5.st && window.H5.st.char && window.H5.st.char.buf && window.H5.st.char.buf.tgd;
-      if (tgdBuf && Number(tgdBuf.until) > Date.now() + 120000) {
-        daySet('theGd', 1);
-        return;
-      }
+      if (tgdBuf && Number(tgdBuf.until) > 0) tgdUntilMs = Number(tgdBuf.until);
     } catch (eBuf) {}
+
+    if (!A.cfg.theGiaoDich) {
+      return {
+        state: 'DISABLED',
+        allowBuyTgd: false,
+        allowKnbExchange: true,
+        tgdUntilMs: tgdUntilMs,
+        note: ''
+      };
+    }
+
+    if (tgdUntilMs > now + 120000 || (lastBuyDay && lastBuyDay === clk.vnDate && dayGet('theGd') >= 1)) {
+      return {
+        state: 'ACTIVE',
+        allowBuyTgd: false,
+        allowKnbExchange: true,
+        tgdUntilMs: tgdUntilMs,
+        note: tgdUntilMs > now + 120000
+          ? ('Thẻ GD đang còn hạn tới ' + formatVnHm(tgdUntilMs) + ' (có thể đổi & dồn KNB ngay).')
+          : 'Thẻ GD hôm nay đã kích hoạt — mở khóa đổi & dồn KNB.'
+      };
+    }
+
+    var clk = vnClockMeta(now);
+    var truthKnb = readServerTruth(I).knb;
+    var usedToday = truthKnb.used | 0;
+    var knbDoneToday = !!(truthKnb.done || dayGet('knbDone') > 0);
+    var lastBuyDay = tgdLastBuyDayGet();
+
+    if (clk.curMin < 720) {
+      return {
+        state: 'WAIT_NOON',
+        allowBuyTgd: false,
+        allowKnbExchange: false,
+        tgdUntilMs: tgdUntilMs,
+        note: 'Chưa tới 12:00 trưa — tạm hoãn mua Thẻ GD & đổi KNB ngày để dồn sang 12:00 dùng chung 2 ngày (tiết kiệm 200 KNB khóa).'
+      };
+    }
+
+    // Sau 12:00: neu hom nay KHONG phai ngay vua mua the GD va hom nay da doi KNB / da xai luot mien phi truoc 12h,
+    // thi phan KNB phat sinh sau 12h se duoc giu lai cho luot 12h ngay mai de tiet kiem 200 KNB khoa!
+    var alreadyBenefitedTodayBeforeExpiry = (lastBuyDay !== clk.vnDate) && (knbDoneToday || usedToday > 0 || dayGet('tgdFreeDayUsed') > 0);
+    if (alreadyBenefitedTodayBeforeExpiry) {
+      return {
+        state: 'HOLD_NEXT_CYCLE',
+        allowBuyTgd: false,
+        allowKnbExchange: false,
+        tgdUntilMs: tgdUntilMs,
+        note: 'Thẻ GD chu kỳ trước đã hết hạn sau 12:00 — đang giữ KNB phát sinh lại để lượt 12h mới mua Thẻ GD & dồn 1 lần (tiết kiệm 200 KNB khóa).'
+      };
+    }
+
+    var knbkNow = (typeof readKnbkNow === 'function') ? readKnbkNow(I) : null;
+    if (typeof knbkNow === 'number' && knbkNow < 200 && dayGet('theGd') < 1) {
+      return {
+        state: 'WAIT_KNBK',
+        allowBuyTgd: true,
+        allowKnbExchange: false,
+        tgdUntilMs: tgdUntilMs,
+        note: 'Chưa đủ 200 KNB khóa (' + knbkNow + '/200) để mua Thẻ GD — tạm hoãn đổi KNB để tránh bị khóa.'
+      };
+    }
+
+    return {
+      state: 'BUY_NOW',
+      allowBuyTgd: true,
+      allowKnbExchange: false,
+      tgdUntilMs: tgdUntilMs,
+      note: 'Đã tới chu kỳ ≥ 12:00 — chuẩn bị mua Thẻ GD (200 KNB khóa) dùng 24h tới 12:00 ngày mai.'
+    };
+  }
+
+  async function muaTheGiaoDich(I) {
+    if (!A.cfg.on || !A.cfg.theGiaoDich) return;
+    var policy = evaluateSmartTgdPolicy(I);
+    if (policy.state === 'ACTIVE') {
+      daySet('theGd', 1);
+      if (tgdLastBuyDayGet() !== vnDay()) daySet('tgdFreeDayUsed', 1);
+      return;
+    }
+    if (!policy.allowBuyTgd) {
+      if (ready('smart_tgd_note', 45000) && policy.note) note('🛡️ ' + policy.note);
+      return;
+    }
+    if (dayGet('theGd') >= 1) return;
     if (I && I.dead) return;
     if (!await ensureHiddenModalReady()) return;
     if (!ready('theGd', 35000)) return;
@@ -5478,6 +5588,7 @@
 
     if (alreadyBoughtToday) {
       daySet('theGd', 1);
+      tgdLastBuyDaySet(vnDay());
       note('Thẻ Giao Dịch hôm nay đã mua trước đó — mở khóa mua KNB');
       return;
     }
@@ -5497,7 +5608,8 @@
         }
       }
       daySet('theGd', 1);
-      note('00:00:00: đã mua ẩn 1 Thẻ Giao Dịch (200 KNB khóa)');
+      tgdLastBuyDaySet(vnDay());
+      note('00:00:00: đã mua ẩn 1 Thẻ Giao Dịch (200 KNB khóa, hiệu lực 24h tới 12h ngày mai)');
     }
   }
 
@@ -5505,6 +5617,15 @@
     var cap = A.cfg.knbMua | 0;
     if (knbGhiLoi || !A.cfg.on || cap <= 0 || (I.lvl | 0) < 20 || !ranh()) return;
     if (I.dg || I.tower || I.sat || I.dead) return;
+
+    var smartTgdKnb = evaluateSmartTgdPolicy(I);
+    if (A.cfg.theGiaoDich && !smartTgdKnb.allowKnbExchange) {
+      if (ready('smart_tgd_hold_knb', 60000) && smartTgdKnb.note) {
+        note('⏳ Hoãn đổi KNB: ' + smartTgdKnb.note);
+      }
+      publishLiveTelemetry();
+      return;
+    }
 
     var truthKnb = readServerTruth(I).knb;
     if (truthKnb.serverConfirmed) {
@@ -11469,6 +11590,7 @@
       A._sectMeta = null;
       return detectSectAndMainSkill(inf);
     },
+    evaluateSmartTgdPolicy: evaluateSmartTgdPolicy,
     orbitTick: orbitTick,
     orbitState: function () {
       return {
