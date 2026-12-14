@@ -14,6 +14,14 @@ let pinRunningTop = false;
 try { pinRunningTop = localStorage.getItem('vlm_pin_running_top') === '1'; } catch {}
 let dragAccountId = null;
 let activeRowDrag = false;
+let activeAuditResize = false;
+let auditBoxHeight = 220;
+let auditExpandAll = false;
+try {
+  const hSaved = Number(localStorage.getItem('vlm_audit_box_h_v1'));
+  if (Number.isFinite(hSaved) && hSaved >= 100 && hSaved <= 900) auditBoxHeight = Math.round(hSaved);
+  auditExpandAll = localStorage.getItem('vlm_audit_expand_v1') === '1';
+} catch {}
 
 // Draft state preserves unsaved user edits across SSE refreshes and tab switches
 let draftAcc = null;
@@ -866,6 +874,7 @@ function renderAccIpTab(body, acc) {
 }
 
 function renderSummaryTab(body) {
+  if (activeAuditResize) return;
   const accounts = state.accounts || [];
   const mains = accounts.filter((a) => a.role === 'MAIN');
   const playingCount = accounts.filter((a) => ['RUNNING', 'TRANSFERRING'].includes(a.runtime?.status)).length;
@@ -882,8 +891,18 @@ function renderSummaryTab(body) {
   const bossTotal = Number(bossInfo.bossHkTotalKillsToday ?? (bossHourly + bossLbst));
   const misses = Array.isArray(bossInfo.missesToday) ? bossInfo.missesToday : [];
 
+  // Preserve user scroll positions across SSE updates
+  const scrollIds = ['missBossWrap', 'dailyQueueWrap', 'bossQueueWrap', 'auditTableWrap', 'rareLootWrap'];
+  const savedScrolls = new Map();
+  const bodyScrollTop = body.scrollTop;
+  const bodyScrollLeft = body.scrollLeft;
+  for (const sid of scrollIds) {
+    const el = document.getElementById(sid);
+    if (el) savedScrolls.set(sid, { top: el.scrollTop, left: el.scrollLeft });
+  }
+
   const missHtml = misses.length > 0
-    ? `<div style="max-height:95px;overflow:auto;border:1px solid #e2c5c5;background:#fff8f8;padding:4px 7px;margin-top:6px;">
+    ? `<div id="missBossWrap" style="max-height:95px;overflow:auto;border:1px solid #e2c5c5;background:#fff8f8;padding:4px 7px;margin-top:6px;">
         <div style="font-weight:700;color:#9b1c1c;margin-bottom:3px;">⚠️ Cảnh báo tài khoản lỡ Boss HK hôm nay (${misses.length} lượt):</div>
         ${misses.map((m) => `<div style="font-size:11px;line-height:1.45;">• <b>${esc(m.charName || m.username)}</b> [${esc(m.slotLabel)}]: <span style="color:#b42318">${esc(m.reason)}</span></div>`).join('')}
       </div>`
@@ -921,11 +940,12 @@ function renderSummaryTab(body) {
     if (kb !== ka) return kb - ka;
     return Number(b.auditMetrics?.knbSentToday || 0) - Number(a.auditMetrics?.knbSentToday || 0);
   });
+  const auditBoxStyle = auditExpandAll ? 'max-height:none;' : `height:${auditBoxHeight}px;`;
   const auditHtml = auditRows.length > 0
-    ? `<div style="max-height:185px;overflow:auto;border:1px solid var(--border-soft);background:#fff;">
-        <table style="width:100%;min-width:0;table-layout:auto;border-collapse:collapse;font-size:11px;">
+    ? `<div id="auditTableWrap" class="audit-wrap" style="${auditBoxStyle}">
+        <table style="width:max-content;min-width:100%;table-layout:auto;border-collapse:collapse;font-size:11px;">
           <thead>
-            <tr style="background:#f3f5f8;position:sticky;top:0;">
+            <tr style="background:#f3f5f8;position:sticky;top:0;z-index:2;">
               <th style="padding:3px 6px;border-bottom:1px solid #d9d9d9;">Nhân vật</th>
               <th style="padding:3px 6px;border-bottom:1px solid #d9d9d9;text-align:right;">KNB hôm nay / Tổng</th>
               <th style="padding:3px 6px;border-bottom:1px solid #d9d9d9;text-align:right;">Treo</th>
@@ -953,13 +973,14 @@ function renderSummaryTab(body) {
             }).join('')}
           </tbody>
         </table>
-      </div>`
+      </div>
+      ${auditExpandAll ? '' : '<div id="auditResizer" class="audit-resizer" title="Kéo lên / xuống để chỉnh chiều cao Sổ Kiểm Toán (nhấp đúp để mặc định)"></div>'}`
     : '<div class="note">Chưa có tài khoản để kiểm toán.</div>';
 
   // Chiến lợi phẩm hiếm
   const lootList = Array.isArray(state.rareLootHistory) ? state.rareLootHistory : [];
   const lootHtml = lootList.length > 0
-    ? `<div style="max-height:110px;overflow:auto;border:1px solid #dce6f2;background:#f8fbff;padding:4px 7px;">
+    ? `<div id="rareLootWrap" style="max-height:110px;overflow:auto;border:1px solid #dce6f2;background:#f8fbff;padding:4px 7px;">
         ${lootList.slice(0, 40).map((it) => `<div style="font-size:11px;line-height:1.45;"><span class="note" style="margin:0 5px 0 0;">[${esc(formatShortVnHm(it.at))}]</span><b>${esc(it.charName || it.username)}</b>: <span style="color:#0b5cad;font-weight:600;">${esc(it.kind)} — ${esc(it.itemName)}</span></div>`).join('')}
       </div>`
     : '<div class="note">Chưa ghi nhận chiến lợi phẩm hiếm (Đồ Phổ / Hoàng Kim) nào.</div>';
@@ -985,19 +1006,29 @@ function renderSummaryTab(body) {
     </fieldset>
     <div class="grid-2">
       <fieldset><legend>Dự kiến thứ tự Log Ngày / Tháp (Nhanh trước · Ghim giữ nguyên)</legend>
-        <div style="max-height:130px;overflow:auto;">${dailyQueueHtml}</div>
+        <div id="dailyQueueWrap" style="max-height:130px;overflow:auto;">${dailyQueueHtml}</div>
       </fieldset>
       <fieldset><legend>Dự kiến thứ tự Log Boss HK (Nhanh trước · Chậm sau)</legend>
-        <div style="max-height:130px;overflow:auto;">${bossQueueHtml}</div>
+        <div id="bossQueueWrap" style="max-height:130px;overflow:auto;">${bossQueueHtml}</div>
       </fieldset>
     </div>
-    <fieldset><legend>📊 Sổ Kiểm Toán Nông Dân (Hiệu suất KNB/giờ · Phân tốp Boss &amp; Tháp)</legend>
+    <fieldset><legend>📊 Sổ Kiểm Toán Nông Dân (${auditRows.length} acc) <button type="button" class="sm" data-sum-act="toggle-audit-expand" style="margin-left:6px;padding:1px 6px;">${auditExpandAll ? '⇕ Thu gọn' : '⇕ Xem hết'}</button></legend>
       ${auditHtml}
     </fieldset>
     <fieldset><legend>🎁 Chiến Lợi Phẩm Hiếm Gần Đây (${lootList.length})</legend>
       ${lootHtml}
     </fieldset>
   `;
+
+  body.scrollTop = bodyScrollTop;
+  body.scrollLeft = bodyScrollLeft;
+  for (const [sid, pos] of savedScrolls.entries()) {
+    const el = document.getElementById(sid);
+    if (el) {
+      el.scrollTop = pos.top;
+      el.scrollLeft = pos.left;
+    }
+  }
 }
 
 function renderLogs() {
@@ -1253,6 +1284,10 @@ document.getElementById('tabBody').addEventListener('click', async (ev) => {
       } else if (act === 'clear-rare-loot') {
         await api('/api/system/clear-rare-loot', 'POST');
         toast('Đã xóa danh sách chiến lợi phẩm hiếm');
+      } else if (act === 'toggle-audit-expand') {
+        auditExpandAll = !auditExpandAll;
+        try { localStorage.setItem('vlm_audit_expand_v1', auditExpandAll ? '1' : '0'); } catch {}
+        renderSummaryTab(document.getElementById('tabBody'));
       } else if (act === 'preset-clones') {
         captureActiveTabIntoDraft();
         if (!draftAcc) return;
@@ -1606,6 +1641,49 @@ document.getElementById('accountsTbody').addEventListener('dblclick', async (ev)
     };
     window.addEventListener('pointerup', endSplitDrag);
     window.addEventListener('pointercancel', endSplitDrag);
+  }
+
+  // Kéo chỉnh chiều cao riêng cho bảng Sổ Kiểm Toán (#auditResizer)
+  const tabBodyEl = document.getElementById('tabBody');
+  if (tabBodyEl) {
+    let auditDrag = null;
+    tabBodyEl.addEventListener('pointerdown', (ev) => {
+      const handle = ev.target.closest('#auditResizer');
+      if (!handle) return;
+      const wrap = document.getElementById('auditTableWrap');
+      if (!wrap) return;
+      ev.preventDefault();
+      activeAuditResize = true;
+      auditDrag = { pointerId: ev.pointerId, startY: ev.clientY, startH: wrap.getBoundingClientRect().height, handle };
+      handle.classList.add('active');
+      document.body.style.cursor = 'ns-resize';
+      document.body.style.userSelect = 'none';
+    });
+    tabBodyEl.addEventListener('dblclick', (ev) => {
+      if (!ev.target.closest('#auditResizer')) return;
+      auditBoxHeight = 220;
+      try { localStorage.setItem('vlm_audit_box_h_v1', '220'); } catch {}
+      const wrap = document.getElementById('auditTableWrap');
+      if (wrap) wrap.style.height = '220px';
+    });
+    window.addEventListener('pointermove', (ev) => {
+      if (!auditDrag || ev.pointerId !== auditDrag.pointerId) return;
+      const nextH = Math.max(100, Math.min(820, Math.round(auditDrag.startH + (ev.clientY - auditDrag.startY))));
+      auditBoxHeight = nextH;
+      const wrap = document.getElementById('auditTableWrap');
+      if (wrap) wrap.style.height = `${nextH}px`;
+    });
+    const endAuditDrag = (ev) => {
+      if (!auditDrag || (ev && ev.pointerId !== auditDrag.pointerId)) return;
+      auditDrag.handle?.classList.remove('active');
+      auditDrag = null;
+      activeAuditResize = false;
+      document.body.style.cursor = '';
+      document.body.style.userSelect = '';
+      try { localStorage.setItem('vlm_audit_box_h_v1', String(auditBoxHeight)); } catch {}
+    };
+    window.addEventListener('pointerup', endAuditDrag);
+    window.addEventListener('pointercancel', endAuditDrag);
   }
 })();
 

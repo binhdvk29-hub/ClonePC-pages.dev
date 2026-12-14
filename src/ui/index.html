@@ -175,6 +175,45 @@
       margin-left: 4px;
       vertical-align: middle;
     }
+    .audit-wrap {
+      overflow: scroll;
+      scrollbar-gutter: stable;
+      border: 1px solid var(--border-soft);
+      background: #fff;
+    }
+    .audit-wrap::-webkit-scrollbar {
+      width: 11px;
+      height: 11px;
+    }
+    .audit-wrap::-webkit-scrollbar-track { background: #f1f3f5; }
+    .audit-wrap::-webkit-scrollbar-thumb {
+      background: #b6bec7;
+      border-radius: 5px;
+      border: 2px solid #f1f3f5;
+    }
+    .audit-wrap::-webkit-scrollbar-thumb:hover { background: #818c99; }
+    .audit-resizer {
+      height: 9px;
+      margin-top: 2px;
+      cursor: ns-resize;
+      touch-action: none;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      user-select: none;
+      background: #f4f5f7;
+      border: 1px solid var(--border-soft);
+      border-radius: 2px;
+    }
+    .audit-resizer::after {
+      content: "";
+      width: 52px;
+      height: 3px;
+      border-top: 1px solid #969ea8;
+      border-bottom: 1px solid #969ea8;
+    }
+    .audit-resizer:hover, .audit-resizer.active { border-color: var(--blue); background: #eaf3fc; }
+    .audit-resizer:hover::after, .audit-resizer.active::after { border-color: var(--blue); }
     td {
       padding: 3px 6px;
       white-space: nowrap;

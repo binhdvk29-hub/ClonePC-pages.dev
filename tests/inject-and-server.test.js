@@ -1734,6 +1734,10 @@ test('Smart TGD 12h->12h cycle, Basic tab alert, Peasant Audit & Rare Loot Histo
     const appJs = fs.readFileSync(new URL('../src/ui/app.js', import.meta.url), 'utf8');
     assert.ok(appJs.includes('buildSmartTgdAlertHtml'));
     assert.ok(appJs.includes('Sổ Kiểm Toán Nông Dân'));
+    assert.ok(appJs.includes('auditTableWrap'));
+    assert.ok(appJs.includes('auditResizer'));
+    assert.ok(appJs.includes('vlm_audit_box_h_v1'));
+    assert.ok(appJs.includes('toggle-audit-expand'));
     assert.ok(appJs.includes('Dự kiến thứ tự Log Ngày'));
     assert.doesNotThrow(() => new vm.Script(appJs), 'src/ui/app.js should parse cleanly');
   } finally {
