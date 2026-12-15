@@ -575,12 +575,13 @@ export function selectNextAccountsForDynamicQueue({
   const evalInfo = computeTowerSpeedEvaluation(accounts, vnDate, nowMs);
   const inTowerPhase = remainingTodayCount === 0;
 
+  const isKeepAll = settings?.schedulerMode === 'KEEP_ALL_RUNNING';
   const vnClock = getVnClock(nowMs);
   const eligibleIdle = accounts.filter((a) => {
     if (!a.enabled || activeIds.has(a.id) || manualPausedIds.has(a.id)) return false;
     if ((ipCooldownUntil.get(a.id) || 0) > nowMs) return false;
     const defUntil = Number(a.dailyProgress?.tgdDeferredUntilMs || 0);
-    if (!a.keepRunningAfterDaily && defUntil > nowMs) return false;
+    if (!isKeepAll && !a.keepRunningAfterDaily && defUntil > nowMs) return false;
     return true;
   });
   const seenCandidate = new Set();
@@ -653,6 +654,14 @@ export function selectNextAccountsForDynamicQueue({
     seenCandidate.add(acc.id);
     orderedCandidates.push({ account: acc, mailSweepOnly: false });
   }
+  // 6. KEEP_ALL_RUNNING: fill remaining slots with all remaining enabled non-paused accounts
+  if (isKeepAll) {
+    for (const acc of eligibleIdle) {
+      if (seenCandidate.has(acc.id)) continue;
+      seenCandidate.add(acc.id);
+      orderedCandidates.push({ account: acc, mailSweepOnly: false });
+    }
+  }
 
   const toStart = [];
   for (const item of orderedCandidates) {
@@ -682,6 +691,9 @@ export function selectTowerSpeedSwapPlan({
   towerSlowCooldownUntil = new Map(),
   nowMs = Date.now()
 }) {
+  if (settings?.schedulerMode === 'KEEP_ALL_RUNNING') {
+    return { swaps: [] };
+  }
   // Sau 1 ngày đánh giá tốc độ mới bắt đầu hoán đổi ưu tiên acc nhanh nhường slot acc chậm
   const evalInfo = computeTowerSpeedEvaluation(accounts, vnDate, nowMs);
   if (!evalInfo.evalReady) {
@@ -956,6 +968,7 @@ export function computeQueueOrderPreview({
     if (a.role === 'MAIN' && item.mailSweepOnly) groupTag = 'MAIN_MAIL';
     else if (a.keepRunningAfterDaily) groupTag = 'PINNED';
     else if (isPhase2Tower) groupTag = 'TOWER';
+    else if (settings?.schedulerMode === 'KEEP_ALL_RUNNING' && !accountNeedsPhase1Daily(a, vnDate)) groupTag = 'KEEP_ALL';
     dailyQueue.push({
       id: a.id,
       username: a.username,

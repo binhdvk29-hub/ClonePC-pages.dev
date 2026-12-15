@@ -1675,7 +1675,10 @@ export class Coordinator extends EventEmitter {
     }
 
     await this._runSchedulerStep().catch(() => {});
-    this._log(null, 'Đã khởi động điều phối Cuốn Chiếu + Boss HK (giới hạn an toàn <= 8 acc/IP)');
+    const modeLabel = settings.schedulerMode === 'KEEP_ALL_RUNNING'
+      ? 'Đã khởi động điều phối Duy trì chạy tất cả các acc (tôn trọng <= X acc/IP & ngưỡng máy)'
+      : 'Đã khởi động điều phối Cuốn Chiếu + Boss HK (giới hạn an toàn <= 8 acc/IP)';
+    this._log(null, modeLabel);
     this._emitState();
   }
 
@@ -1890,6 +1893,7 @@ export class Coordinator extends EventEmitter {
         const maxFightMin = Math.max(0, Number(settings.bossHkMaxFightMinutes ?? 0));
         const maxFightMs = maxFightMin * 60_000;
         const stopTargetIds = new Set(wavePlan.toStop.map((a) => a.id));
+        const hasOfflineWaiting = (wavePlan.pendingQueueIds?.length || 0) > 0;
 
         for (const acc of activeNonPaused) {
           const rt = this._getRuntime(acc.id);
@@ -1909,6 +1913,7 @@ export class Coordinator extends EventEmitter {
           }
           const timedOutFight =
             maxFightMin > 0 &&
+            hasOfflineWaiting &&
             bossWin.phase === 'FIGHT' &&
             wavePlan.pendingCount > 0 &&
             rt.bossSlotStartedAt > 0 &&
@@ -1918,8 +1923,8 @@ export class Coordinator extends EventEmitter {
           }
           const clearedNow = clearedByTelemetryOrDb || timedOutFight || stopTargetIds.has(acc.id);
 
-          // Trong 30p Boss HK: giết xong lập tức out nhường slot (kể cả acc Giữ chạy & MAIN), KHÔNG chạy gửi Thư làm trễ slot
-          if (clearedNow && wavePlan.pendingCount > 0) {
+          // Trong 30p Boss HK: chỉ out nhường slot khi thực sự còn acc đợi ngoài hàng chờ (pendingQueueIds > 0)
+          if (clearedNow && hasOfflineWaiting) {
             rt.finishingOut = true;
             await this.stopAccount(acc.id, { gracefulLogout: true, allowUyThac: false }).catch(() => {});
             this._log(
@@ -1972,7 +1977,7 @@ export class Coordinator extends EventEmitter {
       this._bossTimedOutIds.clear();
       this._bossTimedOutSlotId = '';
       this._log(null, '✅ Kết thúc khung giờ Boss HK → quét lại nhật ký ngày, mở lại acc Giữ chạy & các acc chưa xong việc ngày');
-      if (settings.schedulerMode !== 'FIXED_SHIFT' || settings.smartScale8to16) {
+      if (settings.schedulerMode === 'DYNAMIC_QUEUE' || (settings.schedulerMode === 'FIXED_SHIFT' && settings.smartScale8to16)) {
         const pausedNow = this._getPausedIdsSet();
         const latestNow = this.store.listAccounts();
         for (const acc of latestNow) {
@@ -2039,7 +2044,8 @@ export class Coordinator extends EventEmitter {
       return;
     }
 
-    // DYNAMIC_QUEUE mode
+    // DYNAMIC_QUEUE & KEEP_ALL_RUNNING modes
+    const isKeepAllMode = settings.schedulerMode === 'KEEP_ALL_RUNNING';
     // Step 2a: Trim excess tabs if e.g. Boss HK Burst just finished
     const maxTabs = Number(settings.maxConcurrentTabs || 0);
     if (maxTabs > 0) {
@@ -2099,11 +2105,11 @@ export class Coordinator extends EventEmitter {
         continue;
       }
 
-      if (acc.role === 'MAIN' && settings.mainYieldSlotWhenDone === false) {
+      if (acc.role === 'MAIN' && (isKeepAllMode || settings.mainYieldSlotWhenDone === false)) {
         continue;
       }
 
-      if (acc.keepRunningAfterDaily && acc.dailyProgress?.farmDoneDate === vnClock.vnDate && (!accountWantsTower(acc) || acc.dailyProgress?.towerDoneDate === vnClock.vnDate)) {
+      if ((isKeepAllMode || acc.keepRunningAfterDaily) && acc.dailyProgress?.farmDoneDate === vnClock.vnDate && (!accountWantsTower(acc) || acc.dailyProgress?.towerDoneDate === vnClock.vnDate)) {
         continue;
       }
 
@@ -2135,9 +2141,9 @@ export class Coordinator extends EventEmitter {
             await this.runTransferForAccount(acc.id).catch(() => {});
           }
           this.store.markAccountFarmDone(acc.id, vnClock.vnDate);
-          if (acc.keepRunningAfterDaily) {
+          if (isKeepAllMode || acc.keepRunningAfterDaily) {
             rt.finishingOut = false;
-            this._log(acc.id, `📌 [${acc.username}] Đã xong HĐ ngày & dồn Thư → GIỮ CHẠY tiếp!`, 'success');
+            this._log(acc.id, `📌 [${acc.username}] Đã xong HĐ ngày & dồn Thư → ${isKeepAllMode ? 'DUY TRÌ CHẠY tất cả!' : 'GIỮ CHẠY tiếp!'}`, 'success');
             continue;
           }
           this._log(acc.id, `✅ [${acc.username}] Xong HĐ ngày → nhường slot cho ${pendingDailyCount} acc còn HĐ ngày (sẽ Leo Tháp ở Pha 2)!`, 'success');
@@ -2145,7 +2151,7 @@ export class Coordinator extends EventEmitter {
           continue;
         }
         if (evalRes.reason === 'DEFER_TGD_12H') {
-          if (acc.keepRunningAfterDaily) continue;
+          if (isKeepAllMode || acc.keepRunningAfterDaily) continue;
           rt.finishingOut = true;
           const nextNoon = this._nextNoonVnMs(Date.now());
           this.store.updateAccountSmartTgd(acc.id, {
@@ -2158,7 +2164,7 @@ export class Coordinator extends EventEmitter {
           continue;
         }
         if (evalRes.reason === 'DEFER_ONLY_TOWER') {
-          if (acc.keepRunningAfterDaily) continue;
+          if (isKeepAllMode || acc.keepRunningAfterDaily) continue;
           rt.finishingOut = true;
           this._log(acc.id, `⏸ [${acc.username}] Chỉ Leo Tháp → tạm nhường slot cho Pha 1 (HĐ ngày)!`);
           await this.stopAccount(acc.id, { gracefulLogout: true }).catch(() => {});
@@ -2166,12 +2172,12 @@ export class Coordinator extends EventEmitter {
         }
         if (evalRes.reason === 'TOWER_COMPLETE') {
           this.store.markAccountTowerDone(acc.id, vnClock.vnDate);
-          if (acc.keepRunningAfterDaily) {
+          if (isKeepAllMode || acc.keepRunningAfterDaily) {
             rt.finishingOut = true;
             try {
               if (acc.transferConfig?.enabled !== false) await this.runTransferForAccount(acc.id).catch(() => {});
               this.store.markAccountFarmDone(acc.id, vnClock.vnDate);
-              this._log(acc.id, `🏆 [${acc.username}] Hoàn thành 1000 tầng Tháp → GIỮ CHẠY tiếp!`, 'success');
+              this._log(acc.id, `🏆 [${acc.username}] Hoàn thành 1000 tầng Tháp → ${isKeepAllMode ? 'DUY TRÌ CHẠY tất cả!' : 'GIỮ CHẠY tiếp!'}`, 'success');
             } finally {
               rt.finishingOut = false;
             }
@@ -2186,7 +2192,7 @@ export class Coordinator extends EventEmitter {
           continue;
         }
 
-        if (acc.keepRunningAfterDaily) {
+        if (isKeepAllMode || acc.keepRunningAfterDaily) {
           rt.finishingOut = true;
           try {
             if (acc.transferConfig?.enabled !== false) {
@@ -2195,7 +2201,7 @@ export class Coordinator extends EventEmitter {
             this.store.markAccountFarmDone(acc.id, vnClock.vnDate);
             this._log(
               acc.id,
-              `📌 [${acc.username}] Hoàn tất tất cả hoạt động ngày (${evalRes.reason}) & đã dồn Thư → GIỮ CHẠY tiếp (không out)!`,
+              `📌 [${acc.username}] Hoàn tất tất cả hoạt động ngày (${evalRes.reason}) & đã dồn Thư → ${isKeepAllMode ? 'DUY TRÌ CHẠY tất cả (không out)!' : 'GIỮ CHẠY tiếp (không out)!'}`,
               'success'
             );
           } finally {
@@ -2218,7 +2224,7 @@ export class Coordinator extends EventEmitter {
     }
 
     // Step 2b-2: Phase 2 Tower Speed Swap — evict slowest climbers (<900f, non-keepRunning) for faster ones
-    if (!deferTower) {
+    if (!deferTower && !isKeepAllMode) {
       const topoSwap = this._getEffectiveTopology();
       const pausedSwap = this._getPausedIdsSet();
       const runningSwap = this.getRunningAccountsList().filter((a) => !pausedSwap.has(a.id));

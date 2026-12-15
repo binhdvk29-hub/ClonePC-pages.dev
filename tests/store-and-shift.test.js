@@ -1028,3 +1028,100 @@ test('ipCooldownUntil pauses ip_du accounts cleanly and re-enables them after co
   });
   assert.deepEqual(resumed.toStart.map((x) => x.account.id), ['a1', 'a2']);
 });
+
+test('KEEP_ALL_RUNNING persists setting, keeps completed & MAIN accounts queued up to IP/tab caps, respects manualPausedIds, and disables tower swap', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'clone-pc-keepall-'));
+  try {
+    const store = new ConfigStore(dir);
+    store.load();
+    const updated = store.updateSettings({ schedulerMode: 'KEEP_ALL_RUNNING' });
+    assert.equal(updated.schedulerMode, 'KEEP_ALL_RUNNING');
+
+    const vnDate = '2026-12-15';
+    const futureNoon = Date.now() + 3600_000;
+    const accounts = [
+      { id: 'm1', username: 'main1', role: 'MAIN', enabled: true, proxyGroupId: 'direct', dailyProgress: { farmDoneDate: vnDate } },
+      { id: 'c1', username: 'c1', role: 'CLONE', enabled: true, proxyGroupId: 'direct', autoConfig: { dt: true }, dailyProgress: { farmDoneDate: vnDate, tgdDeferredUntilMs: futureNoon } },
+      { id: 'c2', username: 'c2', role: 'CLONE', enabled: true, proxyGroupId: 'direct', autoConfig: { dt: true }, dailyProgress: { farmDoneDate: vnDate } },
+      { id: 'c3_paused', username: 'c3_paused', role: 'CLONE', enabled: true, proxyGroupId: 'direct', autoConfig: { dt: true } }
+    ];
+
+    // Respects manualPausedIds, maxConcurrentTabs (2), and IP cap
+    const planCap2 = selectNextAccountsForDynamicQueue({
+      accounts,
+      runningIds: new Set(),
+      pausedIds: new Set(),
+      manualPausedIds: new Set(['c3_paused']),
+      proxyGroups: [],
+      settings: { schedulerMode: 'KEEP_ALL_RUNNING', maxAccountsPerIp: 8, maxConcurrentTabs: 2 },
+      vnDate
+    });
+    assert.deepEqual(planCap2.toStart.map((x) => x.account.id), ['m1', 'c1']);
+
+    // With higher cap (8), all non-manual-paused completed accounts are started & kept running
+    const planAll = selectNextAccountsForDynamicQueue({
+      accounts,
+      runningIds: new Set(),
+      pausedIds: new Set(),
+      manualPausedIds: new Set(['c3_paused']),
+      proxyGroups: [],
+      settings: { schedulerMode: 'KEEP_ALL_RUNNING', maxAccountsPerIp: 8, maxConcurrentTabs: 8 },
+      vnDate
+    });
+    assert.deepEqual(planAll.toStart.map((x) => x.account.id), ['m1', 'c1', 'c2']);
+
+    // Tower speed swap never evicts in KEEP_ALL_RUNNING
+    const swapPlan = selectTowerSpeedSwapPlan({
+      accounts: [
+        { id: 't1', username: 't1', enabled: true, proxyGroupId: 'direct', autoConfig: { tower: true, towerAfterDaily: true }, dailyProgress: { farmDoneDate: vnDate, towerSpeedFpm: 5, towerSpeedDate: vnDate, towerMeasureWindowStartMs: 1 } },
+        { id: 't2', username: 't2', enabled: true, proxyGroupId: 'direct', autoConfig: { tower: true, towerAfterDaily: true }, dailyProgress: { farmDoneDate: vnDate, towerSpeedFpm: 25, towerSpeedDate: vnDate, towerMeasureWindowStartMs: 1 } }
+      ],
+      runningAccounts: [{ id: 't1', username: 't1', enabled: true, proxyGroupId: 'direct', autoConfig: { tower: true, towerAfterDaily: true } }],
+      runtimesById: new Map([['t1', { status: 'RUNNING', towerSampleReady: true, towerLiveFpm: 5, towerLatestFloor: 100 }]]),
+      proxyGroups: [],
+      settings: { schedulerMode: 'KEEP_ALL_RUNNING', maxAccountsPerIp: 8 },
+      vnDate,
+      nowMs: 2 * 24 * 3600_000
+    });
+    assert.deepEqual(swapPlan.swaps, []);
+
+    // Boss HK: when everyone is already online (pendingQueueIds empty), nobody is marked toStop
+    const bossAllOnline = selectBossHkWavePlan({
+      accounts: [
+        { id: 'b1', username: 'b1', enabled: true, proxyGroupId: 'direct', dailyProgress: { bossHkKillsDate: vnDate, bossHkSlotsDone: ['2026-12-15_720'] } },
+        { id: 'b2', username: 'b2', enabled: true, proxyGroupId: 'direct', dailyProgress: {} }
+      ],
+      runningAccounts: [
+        { id: 'b1', username: 'b1', enabled: true, proxyGroupId: 'direct' },
+        { id: 'b2', username: 'b2', enabled: true, proxyGroupId: 'direct' }
+      ],
+      proxyGroups: [],
+      settings: { schedulerMode: 'KEEP_ALL_RUNNING', maxAccountsPerIp: 8 },
+      bossWindow: { active: true, phase: 'FIGHT', slotId: '2026-12-15_720' },
+      vnDate
+    });
+    assert.deepEqual(bossAllOnline.pendingQueueIds, []);
+    assert.deepEqual(bossAllOnline.toStop, []);
+    assert.equal(bossAllOnline.pendingCount, 1);
+
+    // Boss HK: when accounts exceed IP cap (offline waiting), wave rotates normally
+    const bossOverflow = selectBossHkWavePlan({
+      accounts: [
+        { id: 'b1', username: 'b1', enabled: true, proxyGroupId: 'direct', dailyProgress: { bossHkKillsDate: vnDate, bossHkSlotsDone: ['2026-12-15_720'] } },
+        { id: 'b2', username: 'b2', enabled: true, proxyGroupId: 'direct', dailyProgress: {} }
+      ],
+      runningAccounts: [
+        { id: 'b1', username: 'b1', enabled: true, proxyGroupId: 'direct', dailyProgress: { bossHkKillsDate: vnDate, bossHkSlotsDone: ['2026-12-15_720'] } }
+      ],
+      proxyGroups: [],
+      settings: { schedulerMode: 'KEEP_ALL_RUNNING', maxAccountsPerIp: 1 },
+      bossWindow: { active: true, phase: 'FIGHT', slotId: '2026-12-15_720' },
+      vnDate
+    });
+    assert.deepEqual(bossOverflow.pendingQueueIds, ['b2']);
+    assert.deepEqual(bossOverflow.toStop.map((a) => a.id), ['b1']);
+    assert.deepEqual(bossOverflow.toStart.map((a) => a.id), ['b2']);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

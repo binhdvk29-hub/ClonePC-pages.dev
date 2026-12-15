@@ -380,6 +380,7 @@ function renderTableAndSummary() {
     ? `Pha 2 Tháp: <b>${qSum.towerDoneCount || 0}/${qSum.towerTotalCount || 0}</b>`
     : `Pha 1 Ngày: <b>${qSum.dailyDoneCount ?? qSum.farmDoneCount ?? 0}/${qSum.dailyTotalCount ?? qSum.totalEnabled ?? accounts.length}</b>`;
   const scaleTag = qSum.smartScaleActive ? ' · <b>[8↔16]</b>' : '';
+  const keepAllTag = qSum.schedulerMode === 'KEEP_ALL_RUNNING' ? ' · <b style="color:#0a8a2a">[Giữ chạy tất cả]</b>' : '';
   const bossTotalToday = Number(bossInfo.bossHkTotalKillsToday ?? bossInfo.totalKillsToday ?? 0);
   const bossTxt = (bossInfo.active && !bossInfo.completedEarly)
     ? `<b class="st-r">Boss HK ${esc(bossInfo.label)}: ${bossInfo.doneCount || 0}/${bossInfo.totalEnabled || 0} (còn ${bossInfo.minutesRemaining ?? '?'}p)</b>`
@@ -389,7 +390,7 @@ function renderTableAndSummary() {
   const rightEl = document.getElementById('statusBarRight');
   if (leftEl) {
     const loginSuffix = loggingIn.length > 0 ? ` <span class="note">(+${loggingIn.length} chờ login)</span>` : '';
-    leftEl.innerHTML = `${state.schedulerRunning ? '<b class="st-g">● Đang chạy</b>' : '○ Chờ'} · Đang cày: <b>${playing.length}/${accounts.length}</b>${loginSuffix}${scaleTag} · ${phaseTxt} · RAM: <b>${ramTxt}</b>`;
+    leftEl.innerHTML = `${state.schedulerRunning ? '<b class="st-g">● Đang chạy</b>' : '○ Chờ'} · Đang cày: <b>${playing.length}/${accounts.length}</b>${loginSuffix}${scaleTag}${keepAllTag} · ${phaseTxt} · RAM: <b>${ramTxt}</b>`;
   }
   if (rightEl) {
     rightEl.innerHTML = `Hôm nay: <b>${fmtNum(knbToday)} KNB</b> (+${itemsToday} đồ) · Tổng: ${fmtNum(totalKnbSent)} · ${bossTxt}`;
@@ -1002,6 +1003,7 @@ function renderSummaryTab(body) {
   const groupTagLabel = (item) => {
     if (item.groupTag === 'MAIN_MAIL') return '<span class="badge-mini info">Nhận Thư</span>';
     if (item.groupTag === 'PINNED' || item.keepRunning) return '<span class="badge-mini warn">📌 Ghim</span>';
+    if (item.groupTag === 'KEEP_ALL') return '<span class="badge-mini ok">🔄 Giữ chạy</span>';
     if (item.groupTag === 'TOWER') {
       const tLbl = item.towerTier?.label ? ` · ${esc(item.towerTier.label)}` : '';
       return `<span class="badge-mini ok">Tháp${tLbl}</span>`;
@@ -1174,7 +1176,8 @@ function renderPcTab(body) {
       <fieldset><legend>Xoay ca, Hàng chờ &amp; Engine</legend>
         <div class="form-row"><span class="lbl">Điều phối hàng chờ:</span>
           <select id="setSchedulerMode">
-            <option value="DYNAMIC_QUEUE" ${s.schedulerMode !== 'FIXED_SHIFT' ? 'selected' : ''}>Cuốn chiếu từng acc xong là out</option>
+            <option value="DYNAMIC_QUEUE" ${s.schedulerMode === 'DYNAMIC_QUEUE' || !s.schedulerMode ? 'selected' : ''}>Cuốn chiếu từng acc xong là out</option>
+            <option value="KEEP_ALL_RUNNING" ${s.schedulerMode === 'KEEP_ALL_RUNNING' ? 'selected' : ''}>Duy trì chạy tất cả các acc</option>
             <option value="FIXED_SHIFT" ${s.schedulerMode === 'FIXED_SHIFT' ? 'selected' : ''}>Xoay ca cứng theo phút</option>
           </select>
         </div>

@@ -620,7 +620,10 @@ export class ConfigStore {
     next.maxConcurrentTabs = Number.isFinite(maxTabsParsed)
       ? Math.max(0, Math.min(128, Math.floor(maxTabsParsed)))
       : 8;
-    next.schedulerMode = next.schedulerMode === 'FIXED_SHIFT' ? 'FIXED_SHIFT' : 'DYNAMIC_QUEUE';
+    const rawMode = String(next.schedulerMode || '').trim();
+    next.schedulerMode = ['FIXED_SHIFT', 'KEEP_ALL_RUNNING'].includes(rawMode)
+      ? rawMode
+      : 'DYNAMIC_QUEUE';
     next.mainYieldSlotWhenDone = next.mainYieldSlotWhenDone !== false;
     next.maxMinutesPerAccount = Math.max(15, Math.min(720, Number(next.maxMinutesPerAccount) || 120));
     next.bossHkSchedulerEnabled = next.bossHkSchedulerEnabled !== false;
