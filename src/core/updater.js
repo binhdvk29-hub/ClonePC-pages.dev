@@ -13,7 +13,43 @@ function readJsonSafe(filePath) {
 
 const DEFAULT_GITHUB_REPO = 'binhdvk29-hub/ClonePC-pages.dev';
 const DEFAULT_GITHUB_BRANCH = 'main';
-const GITHUB_CHECK_CACHE_MS = 5 * 60 * 1000;
+const GITHUB_CHECK_CACHE_MS = 15 * 60 * 1000;
+
+export function parseTagFromReleaseLocation(locationHeader) {
+  const m = /\/releases\/tag\/([^/?#]+)/i.exec(String(locationHeader || '').trim());
+  if (!m) return '';
+  try {
+    return decodeURIComponent(m[1]).trim();
+  } catch {
+    return m[1].trim();
+  }
+}
+
+export function extractUpdateAssetFromHtml(html, repo, tag) {
+  const text = String(html || '');
+  const hrefRe = /href\s*=\s*["']([^"']*\/releases\/download\/[^"']+)["']/gi;
+  let fallback = null;
+  let match;
+  while ((match = hrefRe.exec(text)) !== null) {
+    const rawHref = match[1].trim();
+    const absUrl = rawHref.startsWith('http') ? rawHref : `https://github.com${rawHref.startsWith('/') ? '' : '/'}${rawHref}`;
+    const fileName = decodeURIComponent(absUrl.split('?')[0].split('/').pop() || '');
+    if (/^ClonePC-Update\.zip$/i.test(fileName)) {
+      return { url: absUrl, name: fileName };
+    }
+    if (!fallback && /update.*\.zip$/i.test(fileName)) {
+      fallback = { url: absUrl, name: fileName };
+    }
+  }
+  if (fallback) return fallback;
+  if (tag) {
+    return {
+      url: `https://github.com/${repo}/releases/download/${encodeURIComponent(tag)}/ClonePC-Update.zip`,
+      name: 'ClonePC-Update.zip'
+    };
+  }
+  return null;
+}
 
 export function compareVersions(a, b) {
   const mA = /^v?(\d+)\.(\d+)\.(\d+)/i.exec(String(a || '').trim());
@@ -201,7 +237,7 @@ export function createAppUpdater({
 
   let ghCache = null;
 
-  async function fetchWithTimeout(url, timeoutMs = 10000, accept = 'application/vnd.github+json') {
+  async function fetchWithTimeout(url, timeoutMs = 10000, accept = 'application/vnd.github+json', extraOpts = {}) {
     if (typeof fetchImpl !== 'function') {
       throw new Error('Fetch API không khả dụng trên phiên bản Node.js này');
     }
@@ -209,15 +245,83 @@ export function createAppUpdater({
     const timer = setTimeout(() => ctrl.abort(), timeoutMs);
     try {
       return await fetchImpl(url, {
+        ...extraOpts,
         headers: {
           Accept: accept,
-          'User-Agent': 'ClonePC-Updater'
+          'User-Agent': 'ClonePC-Updater',
+          ...(extraOpts.headers || {})
         },
         signal: ctrl.signal
       });
     } finally {
       clearTimeout(timer);
     }
+  }
+
+  function evaluateReleaseMatch({ tag, assetUrl, assetName, notes, publishedAt, currentBuiltAtMs, baseEmpty }) {
+    const curTag = String(currentMeta?.releaseTag || '').trim();
+    const curVer = String(currentMeta?.version || '').trim();
+    const semCmp = compareVersions(tag, curTag || curVer);
+    const sameRelease = Boolean(
+      tag &&
+      ((curTag && curTag === tag) ||
+        (currentMeta?.buildId && tag.replace(/^v/i, '') === currentMeta.buildId) ||
+        (semCmp === 0))
+    );
+    const publishedAtMs = Date.parse(publishedAt || '') || 0;
+    const isRemoteNewer = (semCmp !== null)
+      ? (semCmp > 0)
+      : (!sameRelease && (!currentMeta?.builtAt || publishedAtMs > currentBuiltAtMs + 120_000));
+
+    if (assetUrl && !sameRelease && isRemoteNewer) {
+      return {
+        ...baseEmpty,
+        hasGithubUpdate: true,
+        githubSource: 'release',
+        githubTargetId: tag,
+        githubPublishedAt: String(publishedAt || ''),
+        githubDownloadUrl: assetUrl,
+        githubAssetName: assetName,
+        githubNotes: String(notes || tag)
+      };
+    }
+    return { ...baseEmpty, githubError: '' };
+  }
+
+  async function checkGithubWebFallback(currentBuiltAtMs, baseEmpty) {
+    const webRes = await fetchWithTimeout(
+      `https://github.com/${repo}/releases/latest`,
+      10000,
+      'text/html',
+      { redirect: 'manual' }
+    );
+    const loc = webRes?.headers?.get?.('location') || webRes?.url || '';
+    const tag = parseTagFromReleaseLocation(loc);
+    if (!tag) return null;
+
+    let asset = null;
+    try {
+      const expRes = await fetchWithTimeout(
+        `https://github.com/${repo}/releases/expanded_assets/${encodeURIComponent(tag)}`,
+        10000,
+        'text/html'
+      );
+      if (expRes?.ok && typeof expRes.text === 'function') {
+        asset = extractUpdateAssetFromHtml(await expRes.text(), repo, tag);
+      }
+    } catch {}
+    if (!asset) {
+      asset = extractUpdateAssetFromHtml('', repo, tag);
+    }
+    return evaluateReleaseMatch({
+      tag,
+      assetUrl: asset?.url || '',
+      assetName: asset?.name || 'ClonePC-Update.zip',
+      notes: `Clone PC pages.dev ${tag}`,
+      publishedAt: '',
+      currentBuiltAtMs,
+      baseEmpty
+    });
   }
 
   const checkGithubUpdate = async ({ force = false } = {}) => {
@@ -242,7 +346,7 @@ export function createAppUpdater({
       const currentBuiltAtMs = Date.parse(currentMeta?.builtAt || '') || 0;
       let releaseErr = '';
 
-      // 1. Check latest GitHub Release
+      // 1. Check latest GitHub Release (REST API)
       try {
         const relRes = await fetchWithTimeout(`https://api.github.com/repos/${repo}/releases/latest`, 10000);
         if (relRes.ok) {
@@ -252,36 +356,15 @@ export function createAppUpdater({
             assets.find((a) => /ClonePC-Update\.zip$/i.test(String(a?.name || ''))) ||
             assets.find((a) => /update.*\.zip$/i.test(String(a?.name || '')));
           const tag = String(release?.tag_name || '').trim();
-          const curTag = String(currentMeta?.releaseTag || '').trim();
-          const curVer = String(currentMeta?.version || '').trim();
-          const semCmp = compareVersions(tag, curTag || curVer);
-          const sameRelease = Boolean(
-            tag &&
-            ((curTag && curTag === tag) ||
-              (currentMeta?.buildId && tag.replace(/^v/i, '') === currentMeta.buildId) ||
-              (semCmp === 0))
-          );
-          const publishedAt = String(release?.published_at || release?.created_at || '');
-          const publishedAtMs = Date.parse(publishedAt) || 0;
-          const isRemoteNewer = (semCmp !== null)
-            ? (semCmp > 0)
-            : (!sameRelease && (!currentMeta?.builtAt || publishedAtMs > currentBuiltAtMs + 120_000));
-
-          if (asset?.browser_download_url && !sameRelease && isRemoteNewer) {
-            ghCache = {
-              ...baseEmpty,
-              hasGithubUpdate: true,
-              githubSource: 'release',
-              githubTargetId: tag,
-              githubPublishedAt: publishedAt,
-              githubDownloadUrl: asset.browser_download_url,
-              githubAssetName: asset.name,
-              githubNotes: String(release?.name || tag)
-            };
-            return ghCache;
-          }
-          // Valid release exists and current build is up-to-date or newer: never fall through to branch commits!
-          ghCache = { ...baseEmpty, githubError: '' };
+          ghCache = evaluateReleaseMatch({
+            tag,
+            assetUrl: asset?.browser_download_url || '',
+            assetName: asset?.name || '',
+            notes: release?.name || tag,
+            publishedAt: release?.published_at || release?.created_at || '',
+            currentBuiltAtMs,
+            baseEmpty
+          });
           return ghCache;
         } else if (relRes.status !== 404) {
           releaseErr = `GitHub Release HTTP ${relRes.status}`;
@@ -289,6 +372,15 @@ export function createAppUpdater({
       } catch (eRel) {
         releaseErr = eRel?.message || 'Lỗi kiểm tra GitHub Release';
       }
+
+      // 1b. Web Fallback when api.github.com hits 403/429 rate-limit or fails (zero API quota limit)
+      try {
+        const webMatch = await checkGithubWebFallback(currentBuiltAtMs, baseEmpty);
+        if (webMatch) {
+          ghCache = webMatch;
+          return ghCache;
+        }
+      } catch {}
 
       // 2. Fallback: Check latest commit on GitHub branch (zipball)
       try {

@@ -1289,6 +1289,42 @@ test('compareVersions and createAppUpdater prevent false alerts and downgrades w
     const st3 = await u3.getStatusAsync({ forceRemote: true });
     assert.equal(st3.hasGithubUpdate, true);
     assert.equal(st3.githubTargetId, 'v1.2.3');
+
+    // 5. HTTP 403 rate-limit on api.github.com must fall back to github.com web redirect + expanded_assets
+    const mockRateLimited403 = async (url) => {
+      if (url.startsWith('https://api.github.com/')) {
+        return { ok: false, status: 403, json: async () => ({ message: 'API rate limit exceeded' }) };
+      }
+      if (url === 'https://github.com/owner/repo/releases/latest') {
+        return {
+          ok: false,
+          status: 302,
+          headers: new Map([['location', 'https://github.com/owner/repo/releases/tag/v1.2.19']])
+        };
+      }
+      if (url.includes('/releases/expanded_assets/v1.2.19')) {
+        return {
+          ok: true,
+          status: 200,
+          text: async () => '<a href="/owner/repo/releases/download/v1.2.19/ClonePC-Update.zip">ClonePC-Update.zip</a>'
+        };
+      }
+      return { ok: false, status: 404, text: async () => '' };
+    };
+    const u403 = createAppUpdater({ projectRoot: appDir, onShutdown: () => {}, fetchImpl: mockRateLimited403 });
+    const gh403 = await u403.checkGithubUpdate({ force: true });
+    assert.equal(gh403.hasGithubUpdate, true);
+    assert.equal(gh403.githubSource, 'release');
+    assert.equal(gh403.githubTargetId, 'v1.2.19');
+    assert.equal(gh403.githubAssetName, 'ClonePC-Update.zip');
+    assert.equal(
+      gh403.githubDownloadUrl,
+      'https://github.com/owner/repo/releases/download/v1.2.19/ClonePC-Update.zip'
+    );
+    assert.equal(gh403.githubError, '');
+    const st403 = await u403.getStatusAsync({ forceRemote: false });
+    assert.equal(st403.hasGithubUpdate, true);
+    assert.equal(st403.githubTargetId, 'v1.2.19');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

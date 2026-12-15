@@ -2271,9 +2271,15 @@ async function refreshUpdateStatus(force = false) {
         btn.classList.add('success');
         const labelTag = st.githubTargetId ? ` (${st.githubTargetId})` : '';
         btn.textContent = st.hasGithubUpdate ? `🔄 Cập nhật GitHub${labelTag}!` : '🔄 Cập nhật (Có bản mới!)';
+        btn.title = st.githubNotes || 'Bấm để cập nhật bản mới';
+      } else if (st.githubError) {
+        btn.classList.remove('success');
+        btn.textContent = '⚠ Lỗi kiểm tra GitHub';
+        btn.title = st.githubError;
       } else {
         btn.classList.remove('success');
         btn.textContent = '🔄 Cập nhật App';
+        btn.title = 'Kiểm tra và cập nhật phiên bản mới từ GitHub';
       }
     }
     return st;
@@ -2286,8 +2292,11 @@ document.getElementById('btnUpdateApp').onclick = async () => {
   try {
     const st = await refreshUpdateStatus(true);
     if (st && st.isPortable && !st.hasStagedUpdate && !st.hasSourceChanges && !st.hasGithubUpdate && !st.canBuildFromSource) {
-      const errNote = st.githubError ? `\n(Lưu ý mạng GitHub: ${st.githubError})` : '';
-      alert(`Đang chạy bản mới nhất (${st.currentReleaseTag || st.currentBuildId}) từ GitHub.${errNote}`);
+      if (st.githubError) {
+        alert(`Không kiểm tra được bản cập nhật từ GitHub (${st.currentReleaseTag || st.currentBuildId}).\nLý do: ${st.githubError}`);
+      } else {
+        alert(`Đang chạy bản mới nhất (${st.currentReleaseTag || st.currentBuildId}) từ GitHub.`);
+      }
       return;
     }
     const useGithub = Boolean(st?.isPortable && !st.hasStagedUpdate && !st.hasSourceChanges && st.hasGithubUpdate);
@@ -2382,7 +2391,7 @@ api('/api/state').then((s) => {
   renderAll({ forceTab: true });
   connectEvents();
   refreshUpdateStatus(false);
-  setInterval(() => refreshUpdateStatus(false), 300000);
+  setInterval(() => refreshUpdateStatus(false), 900000);
 }).catch(console.error);
 
 // Chế độ Treo máy tối màn hình toàn App
