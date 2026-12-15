@@ -921,18 +921,28 @@ export class Coordinator extends EventEmitter {
       if (dropId > (rt.lastMoiId || 0)) {
         const firstSeen = !rt.lastMoiId;
         rt.lastMoiId = dropId;
-        if (!firstSeen && msg.data.n) {
-          const kind = msg.data.k === 'dp' ? 'Đồ Phổ' : 'Trang Bị Hoàng Kim';
+        // Chỉ ghi Đồ Phổ từ d.st.moi (bỏ qua Trang Bị Hoàng Kim bộ chung; HKMP & Nhẫn +KN lấy chuẩn từ newRareLoots)
+        if (!firstSeen && msg.data.n && msg.data.k === 'dp') {
           const accRare = this.store.getAccount(accountId);
-          this.store.addRareLootEntry({
+          const vnNow = getVnClock();
+          const bossWinNow = getBossHkWindow(Date.now(), { prepMinutes: 3, durationMinutes: BOSS_HK_DURATION_MIN });
+          const curAct = String(rt.telemetry?.actionStatus || rt.telemetry?.actualMode || '').toLowerCase();
+          let dpSource = 'Nhặt được';
+          if (curAct.includes('lbst') || curAct.includes('sát thủ')) dpSource = 'Boss HK (LBST)';
+          else if (bossWinNow.active) dpSource = 'Boss HK (giờ)';
+          else if (curAct.includes('dã tẩu') || curAct.includes('quest') || curAct.includes('dt')) dpSource = 'Dã Tẩu';
+          const added = this.store.addRareLootEntry({
             accountId,
             username: accRare?.username || '',
             charName: rt.charName || accRare?.charName || '',
-            kind,
+            kind: 'Đồ Phổ',
             itemName: String(msg.data.n || ''),
-            vnDate: getVnClock().vnDate
+            source: dpSource,
+            vnDate: vnNow.vnDate
           });
-          this._log(accountId, `🎁 Nhặt được ${kind}: ${msg.data.n}!`, 'success');
+          if (added) {
+            this._log(accountId, `🎁 [${dpSource}] Đồ Phổ: ${msg.data.n}!`, 'success');
+          }
         }
       }
     } else if (msg.type === 'inGameAutoTgd' && msg.data && typeof msg.data === 'object') {
@@ -964,6 +974,26 @@ export class Coordinator extends EventEmitter {
       if (typeof msg.data.lbstBossHkKills === 'number' && msg.data.lbstBossHkKills > 0) {
         const { vnDate } = getVnClock();
         this.store.recordAccountLbstBossKill(accountId, vnDate, msg.data.lbstBossHkKills);
+      }
+      if (Array.isArray(msg.data.newRareLoots) && msg.data.newRareLoots.length > 0) {
+        const { vnDate } = getVnClock();
+        const accRare = this.store.getAccount(accountId);
+        for (const rl of msg.data.newRareLoots) {
+          if (!rl || !rl.itemName || !rl.kind) continue;
+          const added = this.store.addRareLootEntry({
+            accountId,
+            username: accRare?.username || '',
+            charName: rt.charName || accRare?.charName || '',
+            kind: String(rl.kind),
+            itemName: String(rl.itemName),
+            source: String(rl.source || ''),
+            vnDate
+          });
+          if (added) {
+            const srcTxt = rl.source ? ` [${rl.source}]` : '';
+            this._log(accountId, `🎁${srcTxt} ${rl.kind}: ${rl.itemName}!`, 'success');
+          }
+        }
       }
       const accTel = this.store.getAccount(accountId);
       const { vnDate: vnDateTel } = getVnClock();
@@ -1832,14 +1862,36 @@ export class Coordinator extends EventEmitter {
     return persistedMatch || liveMatch;
   }
 
+  _checkVnMidnightRollover(vnDate = '') {
+    const d = String(vnDate || getVnClock().vnDate);
+    if (!this.store.rolloverDailyStatsIfNeeded(d)) return false;
+    this._recordedMissSlotIds.clear();
+    this._bossTimedOutIds.clear();
+    this._bossTimedOutSlotId = '';
+    this._completedBossSlotId = '';
+    this._bossKillStats = { date: d, todayDurationsSec: [] };
+    this._towerSlowCooldownUntil.clear();
+    for (const rt of this.workers.values()) {
+      if (rt) {
+        rt.towerTrackDate = d;
+        rt.towerLatestFloor = -1;
+        rt.towerBaseFloor = -1;
+      }
+    }
+    this._log(null, `🌅 Sang ngày mới (${d} · 00:00 VN) — Đã tự động reset toàn bộ thống kê ngày, KNB dồn ngày & Boss HK!`, 'success');
+    this._emitState();
+    return true;
+  }
+
   async _runSchedulerStep() {
+    const vnClock = getVnClock();
+    this._checkVnMidnightRollover(vnClock.vnDate);
     const rawSettings = this.store.getSettings();
     this._ensureAutoWarpAsync();
     const topo = this._getEffectiveTopology();
     const accounts = topo.accounts;
     const proxyGroups = topo.proxyGroups;
     const settings = this._getEffectiveSettings(rawSettings);
-    const vnClock = getVnClock();
     const bossWin = settings.bossHkSchedulerEnabled !== false
       ? getBossHkWindow(Date.now(), { prepMinutes: settings.bossHkPrepMinutes || 3, durationMinutes: BOSS_HK_DURATION_MIN })
       : { active: false, phase: 'IDLE', slotId: '' };
@@ -2655,11 +2707,13 @@ export class Coordinator extends EventEmitter {
       return rt && ['STARTING', 'LOGGING_IN'].includes(rt.status);
     }).length;
     const pausedVisibleCount = rawAccounts.filter((a) => this.workers.get(a.id)?.status === 'PAUSED_VISIBLE').length;
-    const knbSentToday = rawAccounts.reduce(
+    const cloneAccountsForFunnel = rawAccounts.filter((a) => a.role !== 'MAIN');
+    const funnelPool = cloneAccountsForFunnel.length > 0 ? cloneAccountsForFunnel : rawAccounts;
+    const knbSentToday = funnelPool.reduce(
       (sum, a) => sum + (a.stats?.dailyDate === vnDate ? (Number(a.stats?.knbSentToday) || 0) : 0),
       0
     );
-    const itemsSentToday = rawAccounts.reduce(
+    const itemsSentToday = funnelPool.reduce(
       (sum, a) => sum + (a.stats?.dailyDate === vnDate ? (Number(a.stats?.itemsSentToday) || 0) : 0),
       0
     );

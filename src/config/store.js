@@ -520,6 +520,7 @@ export class ConfigStore {
     this.profilesDir = path.join(this.dataDir, 'profiles');
     this.data = {
       version: 1,
+      lastStatsVnDate: this._currentVnDate(),
       settings: defaultSettings(),
       proxyGroups: [defaultDirectProxyGroup()],
       accounts: [],
@@ -567,6 +568,7 @@ export class ConfigStore {
       }
       this.data = {
         version: 1,
+        lastStatsVnDate: String(parsed.lastStatsVnDate || this._currentVnDate()),
         settings,
         proxyGroups: proxyGroups.map((g) => ({
           ...defaultDirectProxyGroup(),
@@ -1373,17 +1375,37 @@ export class ConfigStore {
     return changed;
   }
 
-  addRareLootEntry({ accountId = '', username = '', charName = '', kind = '', itemName = '', vnDate = '', at = Date.now() } = {}) {
-    if (!itemName) return false;
+  addRareLootEntry({ accountId = '', username = '', charName = '', kind = '', itemName = '', source = '', vnDate = '', at = Date.now() } = {}) {
+    const cleanName = String(itemName || '').trim();
+    const cleanKind = String(kind || '').trim();
+    if (!cleanName) return false;
+    // Bỏ qua đồ Hoàng Kim bộ chung; chỉ giữ Đồ Phổ, Đồ HKMP và Nhẫn +Kỹ năng
+    if (cleanKind === 'Trang Bị Hoàng Kim') return false;
     if (!Array.isArray(this.data.rareLootHistory)) this.data.rareLootHistory = [];
+    const nowTs = Number(at) || Date.now();
+    const accKey = String(accountId || '');
+    const dupIdx = this.data.rareLootHistory.findIndex((it) =>
+      it &&
+      it.accountId === accKey &&
+      String(it.itemName || '').toLowerCase() === cleanName.toLowerCase() &&
+      Math.abs(nowTs - (Number(it.at) || 0)) <= 15_000
+    );
+    if (dupIdx >= 0) {
+      if (source && !this.data.rareLootHistory[dupIdx].source) {
+        this.data.rareLootHistory[dupIdx].source = String(source).trim();
+        this.save();
+      }
+      return false;
+    }
     this.data.rareLootHistory.unshift({
-      at: Number(at) || Date.now(),
+      at: nowTs,
       vnDate: String(vnDate || this._currentVnDate()),
-      accountId: String(accountId || ''),
+      accountId: accKey,
       username: String(username || ''),
       charName: String(charName || ''),
-      kind: String(kind || ''),
-      itemName: String(itemName || '').trim()
+      kind: cleanKind,
+      itemName: cleanName,
+      source: String(source || '').trim()
     });
     if (this.data.rareLootHistory.length > 120) {
       this.data.rareLootHistory.length = 120;
@@ -1393,7 +1415,46 @@ export class ConfigStore {
   }
 
   listRareLootHistory() {
-    return Array.isArray(this.data.rareLootHistory) ? this.data.rareLootHistory : [];
+    if (!Array.isArray(this.data.rareLootHistory)) return [];
+    return this.data.rareLootHistory.filter((it) => it && it.kind !== 'Trang Bị Hoàng Kim');
+  }
+
+  rolloverDailyStatsIfNeeded(vnDate = '') {
+    const d = String(vnDate || this._currentVnDate()).trim();
+    if (!d) return false;
+    if (this.data.lastStatsVnDate === d) return false;
+    this.data.lastStatsVnDate = d;
+    for (const acc of this.data.accounts) {
+      if (!acc.stats) {
+        acc.stats = {
+          totalGoldSent: 0, totalKnbSent: 0, totalItemsSent: 0, totalTransfers: 0,
+          lastTransferAt: null, dailyDate: d, knbSentToday: 0, itemsSentToday: 0,
+          transfersToday: 0, runDate: d, runSecondsToday: 0, totalRunSeconds: 0
+        };
+      } else {
+        acc.stats.dailyDate = d;
+        acc.stats.knbSentToday = 0;
+        acc.stats.itemsSentToday = 0;
+        acc.stats.transfersToday = 0;
+        acc.stats.runDate = d;
+        acc.stats.runSecondsToday = 0;
+      }
+      const dp = acc.dailyProgress || {};
+      acc.dailyProgress = {
+        ...dp,
+        farmDoneDate: '',
+        towerDoneDate: '',
+        towerFloorToday: 0,
+        bossHkSlotsDone: [],
+        bossHkKillsDate: d,
+        bossHkKillsToday: 0,
+        lbstBossHkDate: d,
+        lbstBossHkKillsToday: 0,
+        bossHkMissReasons: {}
+      };
+    }
+    this.save();
+    return true;
   }
 
   clearRareLootHistory() {

@@ -1125,3 +1125,62 @@ test('KEEP_ALL_RUNNING persists setting, keeps completed & MAIN accounts queued 
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('RareLoot filters generic gold, keeps DP with source, HKMP & skill rings, and rolloverDailyStatsIfNeeded resets daily stats while preserving totals', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'clone-pc-rare-rollover-'));
+  try {
+    const store = new ConfigStore(dir);
+    store.load();
+    const acc = store.upsertAccount({ username: 'c1', password: 'p1', role: 'CLONE' });
+    const d1 = '2026-12-15';
+    const d2 = '2026-12-16';
+    store.data.lastStatsVnDate = d1;
+
+    // 1. Generic Trang Bị Hoàng Kim must be rejected
+    assert.equal(store.addRareLootEntry({ accountId: acc.id, username: 'c1', kind: 'Trang Bị Hoàng Kim', itemName: 'Đồ HK chung', vnDate: d1 }), false);
+    // 2. Đồ Phổ with source + dedupe within 15s + source backfill
+    const t0 = 1_765_800_000_000;
+    assert.equal(store.addRareLootEntry({ accountId: acc.id, username: 'c1', kind: 'Đồ Phổ', itemName: 'Đồ Phổ Vũ Khí', source: '', vnDate: d1, at: t0 }), true);
+    assert.equal(store.addRareLootEntry({ accountId: acc.id, username: 'c1', kind: 'Đồ Phổ', itemName: 'Đồ Phổ Vũ Khí', source: 'Boss HK (LBST)', vnDate: d1, at: t0 + 3000 }), false);
+    assert.equal(store.addRareLootEntry({ accountId: acc.id, username: 'c1', kind: 'Đồ HKMP', itemName: 'Định Quốc Kiếm', source: 'Boss HK (giờ)', vnDate: d1, at: t0 + 20000 }), true);
+    assert.equal(store.addRareLootEntry({ accountId: acc.id, username: 'c1', kind: 'Nhẫn +Kỹ năng', itemName: 'Vô Danh Chỉ (+1 Tất cả KN)', source: 'Dã Tẩu', vnDate: d1, at: t0 + 40000 }), true);
+
+    const list = store.listRareLootHistory();
+    assert.equal(list.length, 3);
+    assert.equal(list[2].source, 'Boss HK (LBST)');
+
+    // 3. Record daily stats on d1, then rollover to d2
+    store.recordTransferStats(acc.id, { knb: 5000, items: 4, vnDate: d1 });
+    store.markAccountBossSlotDone(acc.id, `${d1}_720`, d1);
+    store.recordAccountLbstBossKill(acc.id, d1, 2);
+    store.addAccountRunSeconds(acc.id, 900, d1);
+    store.updateAccountTowerMetrics(acc.id, { speedFpm: 18.5, speedDate: d1, floorToday: 300 });
+    store.updateAccountSmartTgd(acc.id, { tgdUntilMs: t0 + 86_400_000 });
+
+    assert.equal(store.rolloverDailyStatsIfNeeded(d1), false);
+    assert.equal(store.rolloverDailyStatsIfNeeded(d2), true);
+    assert.equal(store.rolloverDailyStatsIfNeeded(d2), false);
+
+    const after = store.getAccount(acc.id);
+    assert.equal(after.stats.knbSentToday, 0);
+    assert.equal(after.stats.itemsSentToday, 0);
+    assert.equal(after.stats.runSecondsToday, 0);
+    assert.equal(after.stats.totalKnbSent, 5000);
+    assert.equal(after.dailyProgress.bossHkKillsToday, 0);
+    assert.equal(after.dailyProgress.lbstBossHkKillsToday, 0);
+    assert.deepEqual(after.dailyProgress.bossHkSlotsDone, []);
+    assert.equal(after.dailyProgress.towerFloorToday, 0);
+    assert.equal(after.dailyProgress.towerSpeedFpm, 18.5);
+    assert.equal(after.dailyProgress.tgdUntilMs, t0 + 86_400_000);
+
+    // 4. Verify UI anti-click-swallow, template rare classifier & mail clamp
+    const uiJs = fs.readFileSync(path.join(process.cwd(), 'src', 'ui', 'app.js'), 'utf8');
+    const tplJs = fs.readFileSync(path.join(process.cwd(), 'src', 'inject', 'autopilot-template.js'), 'utf8');
+    const mailJs = fs.readFileSync(path.join(process.cwd(), 'src', 'inject', 'transfer-mail-market.js'), 'utf8');
+    assert.ok(uiJs.includes('scheduleSseRender') && uiJs.includes('pointerDownActive') && uiJs.includes('classList.toggle'));
+    assert.ok(tplJs.includes('classifyRareLootItem') && tplJs.includes('inferRareLootSource') && tplJs.includes('scanNewRareLootItems'));
+    assert.ok(mailJs.includes('Math.min(knbToSend, Math.max(0, knbBefore - knbNow))'));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

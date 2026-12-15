@@ -526,7 +526,8 @@
       var ve = (h5st && h5st.ve && typeof h5st.ve === 'object') ? h5st.ve : null;
       var now = Date.now();
       var activeSlot = (typeof getActiveBossHkSlot === 'function') ? (getActiveBossHkSlot() || '') : '';
-      if (ve && ve.kind === 'gb' && !activeSlot) {
+      var isLbstGb = !!(ve && ve.kind === 'gb' && (!activeSlot || ve.lbst || ve.fromLbst || !ve.slot));
+      if (isLbstGb) {
         var veKey = String(ve.key || ve.id || ve.ten || 'gb') + '_' + (ve.ts || ve.at || '');
         if (A.activeLbstBossKey !== veKey) {
           A.activeLbstBossKey = veKey;
@@ -534,27 +535,23 @@
         }
       } else if (A.activeLbstBossKey) {
         var elapsed = now - (A.activeLbstBossAt || 0);
-        if (elapsed > 15 * 60000 || activeSlot) {
+        if (elapsed > 15 * 60000) {
           A.activeLbstBossKey = '';
           A.activeLbstBossAt = 0;
         } else {
           var runLast = (h5st && h5st.runLast && typeof h5st.runLast === 'object') ? h5st.runLast : null;
-          var wonByRunLast = !!(runLast && runLast.end === 'won' && (!runLast.kind || runLast.kind === 'gb'));
-          var wonByChat = false;
-          if (!wonByRunLast && typeof collectBossHkChatLines === 'function') {
-            var lines = collectBossHkChatLines();
-            for (var i = 0; i < lines.length; i++) {
-              var ln = lines[i];
-              if (ln.indexOf('ha boss hoang kim') >= 0 || ln.indexOf('ha trum hoang kim') >= 0) {
-                wonByChat = true;
-                break;
-              }
-            }
-          }
-          if (wonByRunLast || wonByChat) {
+          var runLastTs = Number(runLast && (runLast.ts || runLast.at || runLast.endAt) || 0);
+          var wonByRunLast = !!(
+            runLast &&
+            runLast.end === 'won' &&
+            (!runLast.kind || runLast.kind === 'gb') &&
+            (!runLastTs || runLastTs >= (A.activeLbstBossAt - 5000))
+          );
+          if (wonByRunLast) {
             var uniqueKill = A.activeLbstBossKey + '_' + A.activeLbstBossAt;
             if (A.lbstBossCountedKey !== uniqueKill) {
               A.lbstBossCountedKey = uniqueKill;
+              A.lastLbstBossKillAt = now;
               dayAdd('lbstBossHk', 1);
               note('🎲 Hạ Boss Hoàng Kim ngẫu nhiên từ LBST (+1 tổng Boss HK ngày)');
             }
@@ -565,6 +562,104 @@
       }
     } catch (eLbst) {}
     return dayGet('lbstBossHk');
+  }
+
+  function classifyRareLootItem(item) {
+    if (!item || typeof item !== 'object') return null;
+    var nm = String(item.n || item.name || '').trim();
+    if (!nm) return null;
+    var na = noAccent(nm);
+    if (item.dp || na.indexOf('do pho') >= 0) {
+      return { kind: 'Đồ Phổ', itemName: nm };
+    }
+    if (item.set && item.set.kind === 'gold') {
+      var reqs = Array.isArray(item.req) ? item.req : [];
+      var facReq = -1;
+      for (var ri = 0; ri < reqs.length; ri++) {
+        if (Array.isArray(reqs[ri]) && reqs[ri][0] === 39) {
+          facReq = Number(reqs[ri][1]);
+          break;
+        }
+      }
+      if (facReq >= 0) {
+        return { kind: 'Đồ HKMP', itemName: nm };
+      }
+      return null;
+    }
+    if (item.d === 3) {
+      var attrs = [].concat(
+        Array.isArray(item.mag) ? item.mag : [],
+        Array.isArray(item.ext) ? item.ext : [],
+        Array.isArray(item.a) ? item.a : []
+      );
+      var skillNotes = [];
+      for (var ai = 0; ai < attrs.length; ai++) {
+        var at = attrs[ai];
+        if (!at || typeof at !== 'object') continue;
+        var aKey = String(at.a || '');
+        var p0 = Array.isArray(at.p) ? Number(at.p[0] || 0) : 0;
+        if (aKey === 'allskill_v' && p0 > 0) {
+          var skId = Array.isArray(at.p) ? Number(at.p[2] || 0) : 0;
+          skillNotes.push(skId > 0 ? ('+' + Math.round(p0) + ' KN #' + skId) : ('+' + Math.round(p0) + ' Tất cả KN'));
+        }
+      }
+      if (skillNotes.length > 0) {
+        return { kind: 'Nhẫn +Kỹ năng', itemName: nm + ' (' + skillNotes.join(', ') + ')' };
+      }
+    }
+    return null;
+  }
+
+  function inferRareLootSource(activeBossSlot, truth) {
+    var now = Date.now();
+    var hObj = h5Get('h');
+    if ((A.activeLbstBossAt && (now - A.activeLbstBossAt) <= 90000) || (A.lastLbstBossKillAt && (now - A.lastLbstBossKillAt) <= 90000) || (hObj && hObj.sat)) {
+      return 'Boss HK (LBST)';
+    }
+    if (activeBossSlot && (A.bossHkClearedSlot === activeBossSlot || (truth && truth.gb && truth.gb.killed) || (hObj && hObj.enemies && hObj.enemies.some && hObj.enemies.some(function (e) { return e && e.goldBoss; })))) {
+      return 'Boss HK (giờ)';
+    }
+    var curMode = String((hObj && hObj.mode) || A._actualMode || A.lastMode || '').toLowerCase();
+    if (curMode === 'quest' || curMode === 'dt' || (A.dtLastDoneAt && (now - A.dtLastDoneAt) <= 20000)) {
+      return 'Dã Tẩu';
+    }
+    if (hObj && hObj.dg) {
+      return hObj.dg.kind === 'wb' ? 'Boss Tuần' : 'Phó Bản';
+    }
+    if (activeBossSlot) return 'Boss HK (giờ)';
+    return 'Nhặt được';
+  }
+
+  function scanNewRareLootItems(activeBossSlot, truth) {
+    var out = [];
+    try {
+      var S = h5Get('S');
+      if (!S || typeof S !== 'object') return out;
+      var pools = [];
+      if (Array.isArray(S.inv)) pools.push(S.inv);
+      if (Array.isArray(S.box)) pools.push(S.box);
+      if (!pools.length) return out;
+      if (!A._rareSeenIds) A._rareSeenIds = {};
+      var isInit = !!A._rareInvInit;
+      var src = isInit ? inferRareLootSource(activeBossSlot, truth) : '';
+      for (var pi = 0; pi < pools.length; pi++) {
+        var list = pools[pi];
+        for (var ii = 0; ii < list.length; ii++) {
+          var it = list[ii];
+          if (!it || typeof it !== 'object') continue;
+          var key = String(it.id || it.uid || ((it.n || '') + '_' + (it.d || 0) + '_' + (it.dp ? 1 : 0) + '_' + ii));
+          if (A._rareSeenIds[key]) continue;
+          A._rareSeenIds[key] = 1;
+          if (!isInit) continue;
+          var cls = classifyRareLootItem(it);
+          if (cls) {
+            out.push({ kind: cls.kind, itemName: cls.itemName, source: src });
+          }
+        }
+      }
+      A._rareInvInit = true;
+    } catch (eScan) {}
+    return out;
   }
 
   function applyStandardGamePrefsOnce(I) {
@@ -639,6 +734,7 @@
       var bossHkDone = getBossHkKillCountToday();
       var lbstBossDone = checkLbstRandomBossKill();
       var clearedBossSlot = A.bossHkClearedSlot || ((typeof bossHkClearedGet === 'function') ? bossHkClearedGet() : '') || '';
+      var newRareLoots = scanNewRareLootItems(activeBossSlot, truth);
 
       var twSnap = (typeof readExactTowerSnapshot === 'function') ? readExactTowerSnapshot() : null;
       var twTodayVal = (twSnap && twSnap.today >= 0)
@@ -759,6 +855,7 @@
         towerEffectiveMode: towerEffModeNow,
         towerCombatStyle: towerStyleNow,
         eventRecipes: evRecipesOut,
+        newRareLoots: newRareLoots,
         inGameAutoTgd: (typeof readInGameAutoTgd === 'function') ? readInGameAutoTgd() : null
       };
       window.AndroidBridge.onLiveTelemetry(TAB, JSON.stringify(payload));
