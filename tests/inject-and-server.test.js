@@ -1982,3 +1982,90 @@ test('Coordinator runs per-IP login queues in parallel, skips click-probe on tit
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('UI renderTableAndSummary and renderSummaryTab render accounts without ReferenceError', () => {
+  const appJs = fs.readFileSync(path.join(process.cwd(), 'src/ui/app.js'), 'utf8');
+  const mkEl = () => ({
+    innerHTML: '',
+    textContent: '',
+    value: '',
+    checked: false,
+    disabled: false,
+    style: {},
+    dataset: {},
+    children: [],
+    classList: { toggle() {}, add() {}, remove() {}, contains() { return false; } },
+    addEventListener() {},
+    getBoundingClientRect: () => ({ height: 800, width: 1200, top: 0, left: 0 }),
+    querySelectorAll() { return []; },
+    querySelector() { return null; },
+    closest() { return null; },
+    contains() { return false; }
+  });
+  const els = new Map();
+  const getEl = (id) => {
+    if (!els.has(id)) els.set(id, mkEl());
+    return els.get(id);
+  };
+  const sandbox = {
+    console,
+    Date,
+    Math,
+    Number,
+    String,
+    Boolean,
+    Array,
+    Object,
+    Map,
+    Set,
+    JSON,
+    Promise,
+    setTimeout: () => 0,
+    clearTimeout: () => {},
+    localStorage: { getItem: () => null, setItem() {} },
+    fetch: () => new Promise(() => {}),
+    EventSource: function EventSource() { this.addEventListener = () => {}; },
+    document: {
+      documentElement: { style: { setProperty() {} } },
+      body: mkEl(),
+      activeElement: null,
+      getElementById: getEl,
+      querySelectorAll: () => [],
+      querySelector: () => null,
+      addEventListener() {}
+    },
+    window: { addEventListener() {}, innerHeight: 800, innerWidth: 1200 }
+  };
+  const ctx = vm.createContext(sandbox);
+  vm.runInContext(appJs, ctx);
+  vm.runInContext(`
+    state = {
+      accounts: [{
+        id: 'a1',
+        username: 'clone01',
+        charName: 'TieuLongNu',
+        role: 'CLONE',
+        enabled: true,
+        proxyGroupId: 'direct',
+        autoConfig: {},
+        transferConfig: { targetMainCharName: 'Main01' },
+        stats: { dailyDate: '2026-12-16', knbSentToday: 500, itemsSentToday: 2, totalKnbSent: 1500, totalItemsSent: 5, totalTransfers: 2 },
+        dailyProgress: { farmDoneDate: '2026-12-16', towerFloorToday: 120 },
+        runtime: { status: 'RUNNING', knb: 100, gold: 50, heapMb: 80, telemetry: {} }
+      }],
+      proxyGroups: [{ id: 'direct', name: 'IP Goc', maxOnline: 8 }],
+      settings: { maxPerIp: 8 },
+      queueSummary: { vnDate: '2026-12-16', runningCount: 1, waitingCount: 0, doneTodayCount: 1, bossMissed: [] },
+      rareLootHistory: [{ at: Date.now(), charName: 'TieuLongNu', kind: 'Đồ Phổ', itemName: 'Đồ Phổ Cấp 1', source: 'Boss HK giờ' }]
+    };
+    renderTableAndSummary();
+    renderSummaryTab(document.getElementById('tabBody'));
+  `, ctx);
+  const tbodyHtml = els.get('accountsTbody').innerHTML;
+  assert.ok(tbodyHtml.includes('TieuLongNu'), 'rendered row should include character name');
+  assert.ok(tbodyHtml.includes('500'), 'rendered row should include knbSentToday');
+
+  const html = fs.readFileSync(path.join(process.cwd(), 'src/ui/index.html'), 'utf8');
+  assert.ok(html.includes('window.__vlmUiReady') && html.includes('vlm_boot_reload_cnt') && html.includes('location.reload()'), 'index.html boot watchdog must auto-reload');
+  assert.ok(appJs.includes('bootInitialState') && appJs.includes('window.__vlmUiReady = true') && appJs.includes('sseDisconnectedSince'), 'app.js must retry boot and auto-reload on prolonged SSE disconnect');
+});

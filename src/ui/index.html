@@ -681,6 +681,24 @@
   </div>
 </div>
 
+<script>
+(function () {
+  window.__vlmUiReady = false;
+  var KEY = 'vlm_boot_reload_cnt';
+  setTimeout(function () {
+    if (window.__vlmUiReady) return;
+    var cnt = 0;
+    try { cnt = Number(sessionStorage.getItem(KEY) || 0) || 0; } catch (e) {}
+    if (cnt < 3) {
+      try { sessionStorage.setItem(KEY, String(cnt + 1)); } catch (e) {}
+      location.reload();
+    } else {
+      var el = document.getElementById('statusBarLeft');
+      if (el) el.innerHTML = '<span style="color:#b42318;font-weight:600;">⚠ Không thể tải dữ liệu sau 3 lần thử.</span> <button type="button" onclick="try{sessionStorage.removeItem(\'vlm_boot_reload_cnt\')}catch(e){};location.reload()" style="margin-left:6px;padding:1px 8px;">🔄 Tải lại</button>';
+    }
+  }, 8000);
+})();
+</script>
 <script type="module" src="/app.js"></script>
 </body>
 </html>
