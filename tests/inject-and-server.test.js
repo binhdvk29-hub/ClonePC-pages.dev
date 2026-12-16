@@ -2069,3 +2069,50 @@ test('UI renderTableAndSummary and renderSummaryTab render accounts without Refe
   assert.ok(html.includes('window.__vlmUiReady') && html.includes('vlm_boot_reload_cnt') && html.includes('location.reload()'), 'index.html boot watchdog must auto-reload');
   assert.ok(appJs.includes('bootInitialState') && appJs.includes('window.__vlmUiReady = true') && appJs.includes('sseDisconnectedSince'), 'app.js must retry boot and auto-reload on prolonged SSE disconnect');
 });
+
+test('Tower stability: getLiveCombatBlocker and isInTowerNow block switching or orbit clicks while fighting Boss ST or active run', () => {
+  const autoSrc = buildAutoPilotInjectScript({ tabIndex: 0, autoConfig: { ...defaultAutoConfig('CLONE'), thapNeDon: true }, immediate: true });
+  const blkStart = autoSrc.indexOf('  function getLiveCombatBlocker(I) {');
+  const blkEnd = autoSrc.indexOf('\n  async function cheDo(I) {', blkStart);
+  const twStart = autoSrc.indexOf('  function isInTowerNow() {');
+  const twEnd = autoSrc.indexOf('\n  function isTowerOrbitEnabled() {', twStart);
+  assert.ok(blkStart > 0 && blkEnd > blkStart && twStart > 0 && twEnd > twStart);
+
+  const mswBtn = { textContent: 'Chế độ: Leo Tháp' };
+  const stageLbl = { textContent: 'Luyện Công' };
+  const A = { cfg: { on: true, thapNeDon: true }, st: { o: 'game', noi: '' }, stT: Date.now(), info: { ok: true, tower: false, sat: false, dg: false } };
+  const win = { H5: { busy: { run: 0 }, st: { run: null, ve: null }, tbkSt: null } };
+  const ctx = vm.createContext({
+    Date,
+    Math,
+    String,
+    window: win,
+    document: { getElementById: (id) => (id === 'mswBtn' ? mswBtn : (id === 'stageLbl' ? stageLbl : null)) },
+    A,
+    noAccent: (s) => String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/g, 'd').trim(),
+    readDomModeFallback: () => 'tower',
+    isInTbkNow: () => false,
+    isInWbNow: () => !!(win.H5.st.run && win.H5.st.run.mode === 'wb')
+  });
+  vm.runInContext(autoSrc.slice(blkStart, blkEnd) + '\n' + autoSrc.slice(twStart, twEnd), ctx);
+
+  // Even when #mswBtn says "Leo Thap", active Boss ST run/ve or busy.run must block tower entry and return false from isInTowerNow()
+  win.H5.st.run = { mode: 'st' };
+  assert.equal(ctx.getLiveCombatBlocker({ sat: false, dg: false }), 'run_st');
+  assert.equal(ctx.isInTowerNow(), false, 'must NOT treat Boss ST run as inside tower');
+
+  win.H5.st.run = null;
+  win.H5.st.ve = { kind: 'st', exp: Date.now() + 60_000 };
+  assert.equal(ctx.getLiveCombatBlocker({ sat: false, dg: false }), 'sat_ve');
+  assert.equal(ctx.isInTowerNow(), false, 'stale mswBtn=tower alone without server/stageLbl must NOT trigger orbit');
+
+  win.H5.st.ve = null;
+  win.H5.busy.run = 1;
+  assert.equal(ctx.getLiveCombatBlocker({ sat: false, dg: false }), 'busy_run');
+
+  win.H5.busy.run = 0;
+  win.H5.st.run = { mode: 'tw' };
+  assert.equal(ctx.getLiveCombatBlocker({ sat: false, dg: false }), '');
+  assert.equal(ctx.isInTowerNow(), true, 'real H5.st.run.mode=tw must be detected inside tower');
+  assert.ok(autoSrc.includes('satInProgressNow') && autoSrc.includes('blockerSettling'));
+});
