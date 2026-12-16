@@ -1379,8 +1379,8 @@ export class ConfigStore {
     const cleanName = String(itemName || '').trim();
     const cleanKind = String(kind || '').trim();
     if (!cleanName) return false;
-    // Bỏ qua đồ Hoàng Kim bộ chung; chỉ giữ Đồ Phổ, Đồ HKMP và Nhẫn +Kỹ năng
-    if (cleanKind === 'Trang Bị Hoàng Kim') return false;
+    // Bỏ qua đồ Hoàng Kim bộ chung và trang bị Đồ HKMP đang có sẵn; chỉ giữ Đồ Phổ HKMP, Đồ Phổ và Nhẫn +Kỹ năng
+    if (cleanKind === 'Trang Bị Hoàng Kim' || cleanKind === 'Đồ HKMP') return false;
     if (!Array.isArray(this.data.rareLootHistory)) this.data.rareLootHistory = [];
     const nowTs = Number(at) || Date.now();
     const accKey = String(accountId || '');
@@ -1416,7 +1416,7 @@ export class ConfigStore {
 
   listRareLootHistory() {
     if (!Array.isArray(this.data.rareLootHistory)) return [];
-    return this.data.rareLootHistory.filter((it) => it && it.kind !== 'Trang Bị Hoàng Kim');
+    return this.data.rareLootHistory.filter((it) => it && it.kind !== 'Trang Bị Hoàng Kim' && it.kind !== 'Đồ HKMP');
   }
 
   rolloverDailyStatsIfNeeded(vnDate = '') {

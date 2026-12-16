@@ -1136,13 +1136,14 @@ test('RareLoot filters generic gold, keeps DP with source, HKMP & skill rings, a
     const d2 = '2026-12-16';
     store.data.lastStatsVnDate = d1;
 
-    // 1. Generic Trang Bị Hoàng Kim must be rejected
+    // 1. Generic Trang Bị Hoàng Kim and equipped/bag Đồ HKMP must be rejected; Đồ Phổ HKMP, Đồ Phổ, and Nhẫn +Kỹ năng must be kept
     assert.equal(store.addRareLootEntry({ accountId: acc.id, username: 'c1', kind: 'Trang Bị Hoàng Kim', itemName: 'Đồ HK chung', vnDate: d1 }), false);
+    assert.equal(store.addRareLootEntry({ accountId: acc.id, username: 'c1', kind: 'Đồ HKMP', itemName: 'Định Quốc Kiếm', vnDate: d1 }), false);
     // 2. Đồ Phổ with source + dedupe within 15s + source backfill
     const t0 = 1_765_800_000_000;
     assert.equal(store.addRareLootEntry({ accountId: acc.id, username: 'c1', kind: 'Đồ Phổ', itemName: 'Đồ Phổ Vũ Khí', source: '', vnDate: d1, at: t0 }), true);
     assert.equal(store.addRareLootEntry({ accountId: acc.id, username: 'c1', kind: 'Đồ Phổ', itemName: 'Đồ Phổ Vũ Khí', source: 'Boss HK (LBST)', vnDate: d1, at: t0 + 3000 }), false);
-    assert.equal(store.addRareLootEntry({ accountId: acc.id, username: 'c1', kind: 'Đồ HKMP', itemName: 'Định Quốc Kiếm', source: 'Boss HK (giờ)', vnDate: d1, at: t0 + 20000 }), true);
+    assert.equal(store.addRareLootEntry({ accountId: acc.id, username: 'c1', kind: 'Đồ Phổ HKMP', itemName: 'Đồ Phổ Định Quốc Kiếm', source: 'Boss HK (giờ)', vnDate: d1, at: t0 + 20000 }), true);
     assert.equal(store.addRareLootEntry({ accountId: acc.id, username: 'c1', kind: 'Nhẫn +Kỹ năng', itemName: 'Vô Danh Chỉ (+1 Tất cả KN)', source: 'Dã Tẩu', vnDate: d1, at: t0 + 40000 }), true);
 
     const list = store.listRareLootHistory();

@@ -1859,7 +1859,7 @@ test('Tower AUTO mode (melee->NORMAL, ranged->ORBIT), CORNER (Om goc), hidden de
   assert.ok(autoJs.includes('resolveTowerCombatMode'));
   assert.ok(autoJs.includes("effTowerMode === 'CORNER'"));
   assert.ok(autoJs.includes('Ôm góc an toàn'));
-  assert.ok(autoJs.includes('koDeadElapsed >= 35000'));
+  assert.ok(autoJs.includes('koDeadElapsed >= 6000') && autoJs.includes('koDeadElapsed >= 75000'));
   assert.ok(autoJs.includes('wantSaver'));
   assert.ok(!autoJs.includes('rpcBlockedByDhb'));
   assert.doesNotThrow(() => new vm.Script(autoJs));
@@ -2161,4 +2161,49 @@ test('runAutoSellJunkIfDue calls sellUnmatched + save + refresh every 10m and fa
   vm.runInContext(autoSrc.slice(fnStart, fnEnd), ctxFb);
   assert.equal(ctxFb.runAutoSellJunkIfDue(), true, 'fallback to #tSellNo when sellUnmatched/sellByFilter absent');
   assert.equal(clicked, 1);
+});
+
+test('parseUnboundKnbText does not treat "KNB" as k=1000 and scanNewRareLootItems distinguishes Đồ Phổ HKMP without bag init spam', async () => {
+  const { parseUnboundKnbText } = await import('../src/inject/transfer-mail-market.js');
+  assert.equal(parseUnboundKnbText('Có: 300 KNB 🔒500'), 300);
+  assert.equal(parseUnboundKnbText('222k 🔒100'), 222000);
+  assert.equal(parseUnboundKnbText('1.5M 🔒500'), 1500000);
+  assert.equal(parseUnboundKnbText('2 vạn'), 20000);
+
+  const autoSrc = buildAutoPilotInjectScript({ tabIndex: 0, autoConfig: defaultAutoConfig('CLONE'), immediate: true });
+  const clsStart = autoSrc.indexOf('  function classifyRareLootItem(item) {');
+  const clsEnd = autoSrc.indexOf('\n  function applyStandardGamePrefsOnce(', clsStart);
+  assert.ok(clsStart > 0 && clsEnd > clsStart);
+
+  const invArr = [];
+  const win = { H5: { S: { inv: invArr, box: [] }, h: {} } };
+  const A = {};
+  const ctx = vm.createContext({
+    Date,
+    A,
+    window: win,
+    h5Get: (k) => win.H5[k],
+    noAccent: (s) => String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/g, 'd').trim()
+  });
+  vm.runInContext(autoSrc.slice(clsStart, clsEnd), ctx);
+
+  // Equipped/bag Đồ HKMP gear must be ignored; Đồ Phổ HKMP vs Đồ Phổ must be separated
+  assert.equal(ctx.classifyRareLootItem({ n: 'Cập Phong Bội', set: { kind: 'gold' }, req: [[39, 8]] }), null);
+  assert.equal(ctx.classifyRareLootItem({ n: 'Đồ Phổ Định Quốc', dp: 1, set: { kind: 'gold' }, req: [[39, 1]] }).kind, 'Đồ Phổ HKMP');
+  assert.equal(ctx.classifyRareLootItem({ n: 'Đồ Phổ Vũ Khí', dp: 1 }).kind, 'Đồ Phổ');
+
+  // Empty bag during boot (< 15s) must NOT arm baseline, so first server populate does NOT spam existing gear
+  assert.equal(ctx.scanNewRareLootItems('', null).length, 0);
+  assert.equal(Boolean(A._rareInvInit), false);
+  invArr.push({ uid: 'u1', n: 'Định Quốc Kiếm', set: { kind: 'gold' }, req: [[39, 1]] });
+  invArr.push({ uid: 'u2', n: 'Đồ Phổ Cũ', dp: 1 });
+  assert.equal(ctx.scanNewRareLootItems('', null).length, 0, 'initial populate sets baseline silently');
+  assert.equal(Boolean(A._rareInvInit), true);
+
+  // Truly new Đồ Phổ HKMP drop after baseline IS reported once
+  invArr.push({ uid: 'u3', n: 'Đồ Phổ HKMP Thiên Vương', dp: 1, req: [[39, 1]] });
+  const drops = ctx.scanNewRareLootItems('2026-12-16_1170', { gb: { killed: true } });
+  assert.equal(drops.length, 1);
+  assert.equal(drops[0].kind, 'Đồ Phổ HKMP');
+  assert.equal(ctx.scanNewRareLootItems('2026-12-16_1170', null).length, 0, 'must not repeat');
 });

@@ -17,7 +17,7 @@ const DEFAULT_CATEGORIES = ['dophotim'];
 export function parseUnboundKnbText(rawText) {
   const left = String(rawText || '').split('🔒')[0].trim();
   if (!left) return 0;
-  const m = left.match(/([\d.,]+)\s*(v[ạa]n|[kmb])?/i);
+  const m = left.match(/([\d.,]+)\s*(?:(v[ạa]n|[kmb])(?![a-zA-Z]))?/i);
   if (!m) return 0;
   const numStr = m[1];
   const unit = (m[2] || '').toLowerCase();
@@ -85,7 +85,7 @@ export function buildCloneSendMailScript({
   function parseUnboundKnb(raw) {
     var left = String(raw || '').split('🔒')[0].trim();
     if (!left) return 0;
-    var m = left.match(/([\\d.,]+)\\s*(v[ạa]n|[kmb])?/i);
+    var m = left.match(/([\\d.,]+)\\s*(?:(v[ạa]n|[kmb])(?![a-zA-Z]))?/i);
     if (!m) return 0;
     var numStr = m[1];
     var unit = (m[2] || '').toLowerCase();

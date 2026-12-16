@@ -569,21 +569,21 @@
     var nm = String(item.n || item.name || '').trim();
     if (!nm) return null;
     var na = noAccent(nm);
-    if (item.dp || na.indexOf('do pho') >= 0) {
-      return { kind: 'Đồ Phổ', itemName: nm };
+    var reqs = Array.isArray(item.req) ? item.req : [];
+    var facReq = -1;
+    for (var ri = 0; ri < reqs.length; ri++) {
+      if (Array.isArray(reqs[ri]) && reqs[ri][0] === 39) {
+        facReq = Number(reqs[ri][1]);
+        break;
+      }
     }
-    if (item.set && item.set.kind === 'gold') {
-      var reqs = Array.isArray(item.req) ? item.req : [];
-      var facReq = -1;
-      for (var ri = 0; ri < reqs.length; ri++) {
-        if (Array.isArray(reqs[ri]) && reqs[ri][0] === 39) {
-          facReq = Number(reqs[ri][1]);
-          break;
-        }
-      }
-      if (facReq >= 0) {
-        return { kind: 'Đồ HKMP', itemName: nm };
-      }
+    var isGoldSet = !!(item.set && item.set.kind === 'gold');
+    // Chỉ ghi nhận Đồ Phổ (phân biệt rõ Đồ Phổ HKMP vs Đồ Phổ thường) và Nhẫn +Kỹ năng; bỏ qua trang bị Đồ HKMP có sẵn/đang mặc
+    if (item.dp || na.indexOf('do pho') >= 0) {
+      var isHkmpDp = !!(na.indexOf('hkmp') >= 0 || na.indexOf('hoang kim mon phai') >= 0 || isGoldSet || facReq >= 0);
+      return { kind: isHkmpDp ? 'Đồ Phổ HKMP' : 'Đồ Phổ', itemName: nm };
+    }
+    if (isGoldSet) {
       return null;
     }
     if (item.d === 3) {
@@ -639,24 +639,52 @@
       if (Array.isArray(S.inv)) pools.push(S.inv);
       if (Array.isArray(S.box)) pools.push(S.box);
       if (!pools.length) return out;
+      if (!A._rareBootAt) A._rareBootAt = Date.now();
+      var totalItems = 0;
+      for (var tc = 0; tc < pools.length; tc++) totalItems += pools[tc].length;
+      // Không khởi tạo baseline khi túi còn rỗng trong 15s đầu load game để tránh báo nhầm đồ cũ vừa đồng bộ từ server
+      if (!A._rareInvInit && totalItems === 0 && (Date.now() - A._rareBootAt) < 15000) {
+        return out;
+      }
       if (!A._rareSeenIds) A._rareSeenIds = {};
+      if (!A._rareSeenCounts) A._rareSeenCounts = {};
       var isInit = !!A._rareInvInit;
       var src = isInit ? inferRareLootSource(activeBossSlot, truth) : '';
+      var curCounts = {};
+      var noIdQueue = [];
       for (var pi = 0; pi < pools.length; pi++) {
         var list = pools[pi];
         for (var ii = 0; ii < list.length; ii++) {
           var it = list[ii];
           if (!it || typeof it !== 'object') continue;
-          var key = String(it.id || it.uid || ((it.n || '') + '_' + (it.d || 0) + '_' + (it.dp ? 1 : 0) + '_' + ii));
-          if (A._rareSeenIds[key]) continue;
-          A._rareSeenIds[key] = 1;
-          if (!isInit) continue;
-          var cls = classifyRareLootItem(it);
-          if (cls) {
-            out.push({ kind: cls.kind, itemName: cls.itemName, source: src });
+          var rawId = it.uid || it.id;
+          if (rawId !== undefined && rawId !== null && String(rawId) !== '') {
+            var uidKey = String(rawId);
+            if (A._rareSeenIds[uidKey]) continue;
+            A._rareSeenIds[uidKey] = 1;
+            if (!isInit) continue;
+            var clsId = classifyRareLootItem(it);
+            if (clsId) {
+              out.push({ kind: clsId.kind, itemName: clsId.itemName, source: src });
+            }
+          } else {
+            var cntKey = String(it.n || it.name || '') + '_' + (it.d || 0) + '_' + (it.dp ? 1 : 0);
+            curCounts[cntKey] = (curCounts[cntKey] || 0) + 1;
+            if (isInit && curCounts[cntKey] > (A._rareSeenCounts[cntKey] || 0)) {
+              noIdQueue.push(it);
+            }
           }
         }
       }
+      if (isInit) {
+        for (var qi = 0; qi < noIdQueue.length; qi++) {
+          var clsNoId = classifyRareLootItem(noIdQueue[qi]);
+          if (clsNoId) {
+            out.push({ kind: clsNoId.kind, itemName: clsNoId.itemName, source: src });
+          }
+        }
+      }
+      A._rareSeenCounts = curCounts;
       A._rareInvInit = true;
     } catch (eScan) {}
     return out;
@@ -8696,7 +8724,13 @@
     } else {
       A.dtQuestSince = 0;
       if (dtDoneByApi) A.dtUnreach = false;
-    }    var dtStalled30m = !!(A.cfg.dt && !dtDoneByApi && ((A.dtLastProgressAt > 0 && (now - A.dtLastProgressAt > 30 * 60000)) || (A.cool.dt_stall_skip && now < A.cool.dt_stall_skip)));
+    }
+    var dtNoProg8m = !!(A.cfg.dt && !dtDoneByApi && A.dtLastProgressAt > 0 && (now - A.dtLastProgressAt > 8 * 60000));
+    if (dtNoProg8m && !(A.cool.dt_stall_skip && now < A.cool.dt_stall_skip)) {
+      A.cool.dt_stall_skip = now + 20 * 60000;
+      note('Dã Tẩu không tăng tiến độ > 8p -> tạm bỏ qua 20p để nhường lượt Leo Tháp');
+    }
+    var dtStalled30m = !!(A.cfg.dt && !dtDoneByApi && (dtNoProg8m || (A.cool.dt_stall_skip && now < A.cool.dt_stall_skip)));
 
     var inPbNow = !!(I.dg || (stFresh && A.st.noi === 'phoban') || mode === 'dg');
     if (inPbNow && !pbXong()) {
@@ -8881,15 +8915,28 @@
         note('💀 Nhân vật gục/trọng thương khi Leo Tháp' + twKoFl + ' -> đang chờ hồi sinh để vào lại Tháp ngay!');
       }
       if ((A._expectedMode === 'tower' || (A.towerMetric && A.towerMetric.wasInTower))) {
-        window.__vlmOrbitTowerActive = true;
-        if (koDeadElapsed >= 35000 && A.cfg.on && !isUserControlling(8000)) {
+        window.__vlmOrbitTowerActive = false;
+        if (koDeadElapsed >= 6000 && koDeadElapsed < 75000 && A.cfg.on && !isUserControlling(3500) && ready('ko_soft_revive', 12000)) {
+          try {
+            var h5Soft = window.H5;
+            var setPrefSoft = (h5Soft && typeof h5Soft.G === 'function') ? h5Soft.G('setUiPref') : null;
+            if (typeof setPrefSoft === 'function') setPrefSoft({ black: false, saver: false });
+          } catch (eSoft) {}
+          var revBtn = document.querySelector('#btnRevive, #bRevive, [data-revive]');
+          if (revBtn && isVis(revBtn) && !revBtn.disabled) {
+            try { revBtn.click(); } catch (eRev) {}
+          } else if (isInTowerNow()) {
+            await switchMode('farm');
+          }
+        }
+        if (koDeadElapsed >= 75000 && A.cfg.on && !isUserControlling(8000)) {
           A.koDetectedAt = now;
           try {
             var h5D = window.H5;
             var setPrefDead = (h5D && typeof h5D.G === 'function') ? h5D.G('setUiPref') : null;
             if (typeof setPrefDead === 'function') setPrefDead({ black: false, saver: false });
           } catch (eDp) {}
-          note('🔄 [Leo Tháp] Kẹt chết không hồi sinh > 35s ở chế độ ẩn -> tự tải lại cửa sổ acc để hồi phục!');
+          note('🔄 [Leo Tháp] Kẹt chết không hồi sinh > 75s ở chế độ ẩn -> tự tải lại cửa sổ acc để hồi phục!');
           setTimeout(function () { try { location.reload(); } catch (eRlDead) {} }, 350);
           return;
         }

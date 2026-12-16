@@ -1131,14 +1131,14 @@ function renderSummaryTab(body) {
       ${auditExpandAll ? '' : '<div id="auditResizer" class="audit-resizer" title="Kéo lên / xuống để chỉnh chiều cao Sổ Kiểm Toán (nhấp đúp để mặc định)"></div>'}`
     : '<div class="note">Chưa có tài khoản để kiểm toán.</div>';
 
-  // Chiến lợi phẩm hiếm (chỉ Đồ Phổ kèm nguồn, Nhẫn +Kỹ năng, Đồ HKMP; bỏ qua đồ Hoàng Kim chung)
-  const lootList = (Array.isArray(state.rareLootHistory) ? state.rareLootHistory : []).filter((it) => it && it.kind !== 'Trang Bị Hoàng Kim');
-  const lootKindIcon = (k) => (k === 'Đồ Phổ' ? '📜' : (k === 'Đồ HKMP' ? '👑' : (k === 'Nhẫn +Kỹ năng' ? '💍' : '🎁')));
+  // Chiến lợi phẩm hiếm (chỉ Đồ Phổ HKMP, Đồ Phổ kèm nguồn, Nhẫn +Kỹ năng; bỏ qua đồ Hoàng Kim / Đồ HKMP có sẵn)
+  const lootList = (Array.isArray(state.rareLootHistory) ? state.rareLootHistory : []).filter((it) => it && it.kind !== 'Trang Bị Hoàng Kim' && it.kind !== 'Đồ HKMP');
+  const lootKindIcon = (k) => (k === 'Đồ Phổ HKMP' ? '👑' : (k === 'Đồ Phổ' ? '📜' : (k === 'Nhẫn +Kỹ năng' ? '💍' : '🎁')));
   const lootHtml = lootList.length > 0
     ? `<div id="rareLootWrap" style="max-height:110px;overflow:auto;border:1px solid #dce6f2;background:#f8fbff;padding:4px 7px;">
         ${lootList.slice(0, 40).map((it) => `<div style="font-size:11px;line-height:1.45;"><span class="note" style="margin:0 5px 0 0;">[${esc(formatShortVnHm(it.at))}]</span><b>${esc(it.charName || it.username)}</b>: <span style="color:#0b5cad;font-weight:600;">${lootKindIcon(it.kind)} ${esc(it.kind)} — ${esc(it.itemName)}</span>${it.source ? ` <span class="badge-mini info">Nguồn: ${esc(it.source)}</span>` : ''}</div>`).join('')}
       </div>`
-    : '<div class="note">Chưa ghi nhận chiến lợi phẩm hiếm (Đồ Phổ / Nhẫn +Kỹ năng / Đồ HKMP) nào.</div>';
+    : '<div class="note">Chưa ghi nhận chiến lợi phẩm hiếm (Đồ Phổ HKMP / Đồ Phổ / Nhẫn +Kỹ năng) nào.</div>';
 
   body.innerHTML = `
     <fieldset><legend>Thống kê chuẩn 1 ngày (${esc(qSum.vnDate || 'Hôm nay')}) · Toàn phiên</legend>
