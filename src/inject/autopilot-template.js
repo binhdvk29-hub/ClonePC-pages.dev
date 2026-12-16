@@ -692,10 +692,32 @@
 
   function runAutoSellJunkIfDue() {
     try {
-      if (A.cfg.autoSellJunk === false || window.__pcVisibleInspect === true) return false;
+      if (A.cfg.autoSellJunk === false) return false;
       var now = Date.now();
       if (now - (A.lastSellJunkAt || 0) < 10 * 60000) return false;
       if (isModalLocked() || isAuthOrProtectedModalOpen()) return false;
+      if (typeof sellUnmatched === 'function') {
+        A.lastSellJunkAt = now;
+        var res = sellUnmatched();
+        if (res && res.n > 0) {
+          try { if (typeof save === 'function') save(); } catch (eSv) {}
+          try { if (typeof refresh === 'function') refresh(); } catch (eRf) {}
+          try { note('🗑️ Tự bán ' + res.n + ' món đồ thừa' + (res.gold ? (' (+' + res.gold + ' lượng)') : '')); } catch (eNt) {}
+          return true;
+        }
+        return false;
+      }
+      if (typeof sellByFilter === 'function') {
+        A.lastSellJunkAt = now;
+        var nSold = sellByFilter(true);
+        if (nSold > 0) {
+          try { if (typeof save === 'function') save(); } catch (eSv2) {}
+          try { if (typeof refresh === 'function') refresh(); } catch (eRf2) {}
+          try { note('🗑️ Tự bán ' + nSold + ' món đồ thừa'); } catch (eNt2) {}
+          return true;
+        }
+        return false;
+      }
       var sellBtn = document.getElementById('tSellNo');
       if (sellBtn && !sellBtn.disabled) {
         A.lastSellJunkAt = now;

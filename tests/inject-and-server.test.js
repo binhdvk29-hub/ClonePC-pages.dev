@@ -2116,3 +2116,49 @@ test('Tower stability: getLiveCombatBlocker and isInTowerNow block switching or 
   assert.equal(ctx.isInTowerNow(), true, 'real H5.st.run.mode=tw must be detected inside tower');
   assert.ok(autoSrc.includes('satInProgressNow') && autoSrc.includes('blockerSettling'));
 });
+
+test('runAutoSellJunkIfDue calls sellUnmatched + save + refresh every 10m and falls back to sellByFilter / #tSellNo', () => {
+  const autoSrc = buildAutoPilotInjectScript({ tabIndex: 0, autoConfig: { ...defaultAutoConfig('CLONE'), autoSellJunk: true }, immediate: true });
+  const fnStart = autoSrc.indexOf('  function runAutoSellJunkIfDue() {');
+  const fnEnd = autoSrc.indexOf('\n  function publishLiveTelemetry(', fnStart);
+  assert.ok(fnStart > 0 && fnEnd > fnStart);
+
+  let saved = 0;
+  let refreshed = 0;
+  const notes = [];
+  const A = { cfg: { autoSellJunk: true }, lastSellJunkAt: 0 };
+  const ctx = vm.createContext({
+    Date,
+    A,
+    isModalLocked: () => false,
+    isAuthOrProtectedModalOpen: () => false,
+    sellUnmatched: () => ({ n: 4, gold: 1200, kept: 1 }),
+    save: () => { saved += 1; },
+    refresh: () => { refreshed += 1; },
+    note: (m) => { notes.push(m); },
+    document: { getElementById: () => null }
+  });
+  vm.runInContext(autoSrc.slice(fnStart, fnEnd), ctx);
+
+  assert.equal(ctx.runAutoSellJunkIfDue(), true);
+  assert.equal(saved, 1);
+  assert.equal(refreshed, 1);
+  assert.ok(notes[0].includes('4 món đồ thừa'));
+  assert.equal(ctx.runAutoSellJunkIfDue(), false, 'must enforce 10m cooldown');
+
+  A.cfg.autoSellJunk = false;
+  A.lastSellJunkAt = 0;
+  assert.equal(ctx.runAutoSellJunkIfDue(), false, 'must respect autoSellJunk=false');
+
+  let clicked = 0;
+  const ctxFb = vm.createContext({
+    Date,
+    A: { cfg: { autoSellJunk: true }, lastSellJunkAt: 0 },
+    isModalLocked: () => false,
+    isAuthOrProtectedModalOpen: () => false,
+    document: { getElementById: (id) => (id === 'tSellNo' ? { disabled: false, click: () => { clicked += 1; } } : null) }
+  });
+  vm.runInContext(autoSrc.slice(fnStart, fnEnd), ctxFb);
+  assert.equal(ctxFb.runAutoSellJunkIfDue(), true, 'fallback to #tSellNo when sellUnmatched/sellByFilter absent');
+  assert.equal(clicked, 1);
+});
