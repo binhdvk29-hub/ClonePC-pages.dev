@@ -322,6 +322,7 @@ function buildActivitySummary(acc) {
   if (tel.daTauQuest) parts.push(`DT:${tel.daTauQuest}`);
   const pbVal = tel.pbSummary || (typeof tel.pbDone === 'boolean' ? (tel.pbDone ? 'Xong' : 'Chưa') : '');
   if (pbVal) parts.push(`PB:${pbVal}`);
+  if (acc.autoConfig?.pbMu && tel.pbMuSummary) parts.push(`MU:${tel.pbMuSummary}`);
   if (tel.knbSummary) parts.push(`KNB:${tel.knbSummary}`);
   if (tel.daiHongBao) parts.push(`ĐHB:${tel.daiHongBao}`);
   if (acc.autoConfig?.tbk && tel.tbkSummary) parts.push(`TBK:${tel.tbkSummary}`);
@@ -476,6 +477,14 @@ function captureActiveTabIntoDraft() {
       ck('aPd', 'pd');
       ck('aSt', 'st');
       ck('aPb', 'pb');
+      ck('aPbMu', 'pbMu');
+      const muFloorEl = document.getElementById('aPbMuFloor');
+      if (muFloorEl) ac.pbMuFloor = Math.max(0, Math.min(7, Number(muFloorEl.value || 0)));
+      const muClsEl = document.getElementById('aPbMuClass');
+      if (muClsEl) ac.pbMuClass = String(muClsEl.value || '').trim().toUpperCase();
+      ck('aPbMuAutoSell', 'pbMuAutoSell');
+      const muTierEl = document.getElementById('aPbMuSellTier');
+      if (muTierEl) ac.pbMuSellTier = Math.max(1, Math.min(5, Number(muTierEl.value || 1)));
       ck('aWb', 'wb');
       ck('aTbk', 'tbk');
       ck('aLienDau', 'lienDau');
@@ -701,6 +710,7 @@ function renderBasicTab(body, acc) {
     <fieldset><legend>Tình trạng hoạt động hôm nay</legend>
       <div class="grid-3">
         <div>Phó Bản: <b>${esc(tel.pbSummary || (tel.pbDone ? 'Xong' : 'Chưa quét'))}</b></div>
+        <div>Phó Bản MU: <b>${esc(tel.pbMuSummary || (acc.autoConfig?.pbMu ? 'Chờ' : 'Tắt'))}${tel.pbMuClass ? ` (${esc(tel.pbMuClass)})` : ''}</b></div>
         <div>Dã Tẩu: <b>${esc(tel.daTauQuest || 'Chưa quét')}</b></div>
         <div>Thiên Bảo Khố: <b>${esc(tel.tbkSummary || (acc.autoConfig?.tbk ? 'Chờ' : 'Tắt'))}</b></div>
         <div>Đại Hồng Bao: <b>${esc(tel.daiHongBao || (dhbOn ? 'Chờ' : 'Tắt'))}${Number(tel.dhbInBag || 0) > 0 ? ` (túi: ${tel.dhbInBag})` : ''}</b></div>
@@ -758,6 +768,28 @@ function renderAutoTab(body, acc) {
           <input type="number" id="aStMax" min="0" value="${ac.stUseMax || 0}" style="width:62px" title="0 = không giới hạn" />
         </div>
         <label class="ck"><input type="checkbox" id="aPb" ${ac.pb ? 'checked' : ''} /> Phó Bản hằng ngày</label>
+        <div style="border-left:2px solid #93c5fd;margin:4px 0 6px 6px;padding:3px 0 3px 8px;background:#f8fbff;">
+          <label class="ck" style="font-weight:600;color:#1e3a8a;"><input type="checkbox" id="aPbMu" ${ac.pbMu ? 'checked' : ''} /> 🛡️ Phó Bản MU (Quảng Trường Quỷ + Huyết Lâu)</label>
+          <div class="form-row" style="margin-top:2px;">
+            <span class="note" style="margin:0;">Tầng:</span>
+            <select id="aPbMuFloor" style="width:128px;">
+              <option value="0" ${(Number(ac.pbMuFloor || 0) === 0) ? 'selected' : ''}>Tự động (cao nhất)</option>
+              ${[1, 2, 3, 4, 5, 6, 7].map((t) => `<option value="${t}" ${Number(ac.pbMuFloor || 0) === t ? 'selected' : ''}>Tầng ${t}</option>`).join('')}
+            </select>
+            <span class="note" style="margin:0 0 0 6px;">Class:</span>
+            <select id="aPbMuClass" style="width:110px;">
+              <option value="" ${!ac.pbMuClass ? 'selected' : ''}>Giữ / Tự (DK)</option>
+              ${['DK', 'DW', 'ELF', 'MG', 'DL'].map((c) => `<option value="${c}" ${ac.pbMuClass === c ? 'selected' : ''}>${c}</option>`).join('')}
+            </select>
+          </div>
+          <div class="form-row" style="margin-top:2px;">
+            <label class="ck" style="margin:0"><input type="checkbox" id="aPbMuAutoSell" ${ac.pbMuAutoSell !== false ? 'checked' : ''} /> Auto bán đồ MU</label>
+            <span class="note" style="margin:0 0 0 6px;">Từ bậc:</span>
+            <select id="aPbMuSellTier" style="width:92px;">
+              ${[1, 2, 3, 4, 5].map((b) => `<option value="${b}" ${Number(ac.pbMuSellTier || 1) === b ? 'selected' : ''}>≤ Bậc ${b}</option>`).join('')}
+            </select>
+          </div>
+        </div>
         <label class="ck"><input type="checkbox" id="aWb" ${ac.wb ? 'checked' : ''} /> 🐉 Boss Tuần (đạt S/hết lượt nhận rương)</label>
         <label class="ck"><input type="checkbox" id="aTbk" ${ac.tbk ? 'checked' : ''} /> Thủ Bảo Khố</label>
         <div class="form-row">

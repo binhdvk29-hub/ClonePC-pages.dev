@@ -2161,6 +2161,164 @@ test('runAutoSellJunkIfDue calls sellUnmatched + save + refresh every 10m and fa
   vm.runInContext(autoSrc.slice(fnStart, fnEnd), ctxFb);
   assert.equal(ctxFb.runAutoSellJunkIfDue(), true, 'fallback to #tSellNo when sellUnmatched/sellByFilter absent');
   assert.equal(clicked, 1);
+
+  // Real-game IIFE scenario: window.sellUnmatched is undefined, only H5.G("sellUnmatched") exists!
+  let iifeSold = 0;
+  const h5Win = { H5: { inGame: false, G: (k) => (k === 'sellUnmatched' ? () => ({ n: 9, gold: 5000 }) : (k === 'save' || k === 'refresh' ? () => { iifeSold += 10; } : undefined)) } };
+  const A_iife = { cfg: { autoSellJunk: true }, lastSellJunkAt: 0 };
+  const ctxIife = vm.createContext({
+    Date,
+    A: A_iife,
+    window: h5Win,
+    h5Get: (k) => h5Win.H5.G(k),
+    isModalLocked: () => false,
+    isAuthOrProtectedModalOpen: () => false,
+    note: (m) => { if (String(m).includes('9 món đồ thừa')) iifeSold += 1; },
+    document: { getElementById: () => null }
+  });
+  vm.runInContext(autoSrc.slice(fnStart, fnEnd), ctxIife);
+  assert.equal(ctxIife.runAutoSellJunkIfDue(), false, 'must wait for H5.inGame=true without burning 10m timer');
+  assert.equal(A_iife.lastSellJunkAt, 0);
+  h5Win.H5.inGame = true;
+  assert.equal(ctxIife.runAutoSellJunkIfDue(), true, 'must invoke H5.G("sellUnmatched") when IIFE hides window globals');
+  assert.equal(iifeSold, 21);
+});
+
+test('Pho Ban MU runs separately from normal PB, enforces class/hien/floor, and safely auto-sells MU gear', async () => {
+  const autoSrc = buildAutoPilotInjectScript({
+    tabIndex: 0,
+    autoConfig: { ...defaultAutoConfig('CLONE'), pb: false, pbMu: true, pbMuFloor: 5, pbMuClass: 'DW', pbMuAutoSell: true, pbMuSellTier: 2 },
+    immediate: true
+  });
+  const muStart = autoSrc.indexOf('  var MU_FLOOR_LV = ');
+  const muEnd = autoSrc.indexOf('\n  function recordBossHkSlotDone(', muStart);
+  const truthStart = autoSrc.indexOf('  function readServerTruth(I) {');
+  const truthEnd = autoSrc.indexOf('\n  function checkLbstRandomBossKill(', truthStart);
+  assert.ok(muStart > 0 && muEnd > muStart && truthStart > 0 && truthEnd > truthStart);
+
+  const calls = [];
+  const started = [];
+  const notes = [];
+  let naps = 0;
+  const lsMap = new Map();
+  const gameR = { dg: null, dgSkip: {} };
+  const gameDG = { runs: { dvc: 0, tbk: 0, lal: 0, pdq: 0, kct: 0, mcb: 0, hsl: 0, mu_qq: 1, mu_hl: 0 } };
+  let serverDs = [
+    { id: 101, ma: 'mu_0_0', lv: 0, o: null },         // Tier 1, +0, unworn -> SELL
+    { id: 102, ma: 'mu_0_11', lv: 0, o: null },        // Tier 2, +0, unworn -> SELL
+    { id: 103, ma: 'mu_0_1', lv: 3, o: null },         // +3 upgraded -> KEEP
+    { id: 104, ma: 'mu_0_2', lv: 0, o: null, k: 1 },   // locked -> KEEP
+    { id: 105, ma: 'mu_0_3', lv: 0, o: null, m: { ELF: 1 } }, // preset worn -> KEEP
+    { id: 106, ma: 'mu_12_0', lv: 0, o: null },        // Wings -> KEEP
+    { id: 107, ma: 'mu_8_29', lv: 0, o: null }         // Tier 5 (> sellTier 2) -> KEEP
+  ];
+  let curLop = null;
+  let curHien = false;
+  const win = {
+    H5: {
+      inGame: true,
+      st: {
+        char: { lvl: 195, reborn: 1, gold: 500000 },
+        used: { dg: { dvc: 0, tbk: 0, lal: 0, pdq: 0, kct: 0, mcb: 0, hsl: 0, mu_qq: 1, mu_hl: 0 } }
+      },
+      G: (k) => {
+        if (k === 'R') return gameR;
+        if (k === 'DG') return () => gameDG;
+        if (k === 'DUNGEONS') return [{ id: 'dvc', lv: 20 }, { id: 'tbk', lv: 50 }];
+        if (k === 'DG_RUNS') return 2;
+        if (k === 'dgBusy') return () => !!gameR.dg;
+        if (k === 'dgStart') return (id) => { started.push(id); gameR.dg = { kind: 'dg', id }; };
+        return undefined;
+      },
+      call: async (cmd, arg) => {
+        calls.push([cmd, arg]);
+        if (cmd === 'ngt.xem') return { mo: 1, lop: curLop, hien: curHien, ds: serverDs };
+        if (cmd === 'ngt.lop') { curLop = arg.lop; return { mo: 1, lop: curLop, hien: curHien, ds: serverDs }; }
+        if (cmd === 'ngt.hien') { curHien = !!arg.on; return { mo: 1, lop: curLop, hien: curHien, ds: serverDs }; }
+        if (cmd === 'ngt.ban') {
+          const idSet = new Set(arg.ids || []);
+          serverDs = serverDs.filter((x) => !idSet.has(x.id));
+          return { mo: 1, lop: curLop, hien: curHien, ds: serverDs };
+        }
+        return {};
+      }
+    },
+    MUNT: { co: true, nap: async () => { naps += 1; } }
+  };
+  const A = {
+    cfg: { pb: false, pbMu: true, pbMuFloor: 5, pbMuClass: 'DW', pbMuAutoSell: true, pbMuSellTier: 2, doiNguyenLieu: [], k2k: 0, knbMua: 0, lbMua: 0 },
+    cool: {},
+    info: { lvl: 195, cs: 1, dg: false },
+    muLastState: null
+  };
+  const ctx = vm.createContext({
+    Date,
+    A,
+    window: win,
+    STATIC_DUNGEONS: [{ id: 'dvc', lv: 20 }, { id: 'tbk', lv: 50 }],
+    KNB_NGAY: 1000,
+    noAccent: (s) => String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/g, 'd').trim(),
+    localStorage: {
+      getItem: (k) => (lsMap.has(k) ? lsMap.get(k) : null),
+      setItem: (k, v) => lsMap.set(k, String(v))
+    },
+    ready: (k, ms) => { if ((A.cool[k] || 0) > Date.now()) return false; A.cool[k] = Date.now() + ms; return true; },
+    note: (m) => notes.push(m),
+    dayAdd: () => true,
+    dayGet: () => 0,
+    demKnb: () => 0,
+    sanKnb: () => 0,
+    countDhbInBagLegacy: () => 0,
+    readGuildMembershipStatus: () => ({ checked: false, inGuild: null, bangName: '' }),
+    getLienDauKnbkReserve: () => ({ holdAll: false, reserveKnbk: 0 }),
+    pbXong: () => false,
+    pbMuXong: () => false,
+    evaluateSmartTgdPolicy: () => ({ state: 'DISABLED' })
+  });
+  vm.runInContext(autoSrc.slice(muStart, muEnd) + '\n' + autoSrc.slice(truthStart, truthEnd), ctx);
+
+  // 1. Run MU dungeon when only pbMu=true
+  const truth1 = ctx.readServerTruth({ lvl: 195, cs: 1, dg: false });
+  assert.equal(truth1.pbMu.used, 1);
+  assert.equal(truth1.pbMu.rem, 5);
+  assert.equal(truth1.pbMu.done, false);
+
+  const okEnter1 = await ctx.runNextMuDungeonNow({ lvl: 195, cs: 1, dg: false }, truth1);
+  assert.equal(okEnter1, true);
+  assert.equal(started[0], 'mu_qq_5', 'must honor configured floor 5');
+  assert.equal(curLop, 'DW', 'must set configured MU class DW');
+  assert.equal(curHien, true, 'must enable hien');
+  assert.equal(naps, 1, 'must call MUNT.nap() after MU updates');
+  assert.deepEqual(serverDs.map((x) => x.id), [103, 104, 105, 106, 107], 'must auto-sell ONLY unlocked +0 <= tier2, keeping +3, locked, preset, wings, and tier5');
+
+  // Verify normal dungeons skipped while inside MU & readServerTruth separates normal vs MU
+  assert.equal(gameR.dgSkip.dvc, 1);
+  assert.equal(gameR.dgSkip.tbk, 1);
+  const truthInsideMu = ctx.readServerTruth({ lvl: 195, cs: 1, dg: true });
+  assert.equal(truthInsideMu.pb.done, false, 'normal PB has 4 remaining because dvc=0,tbk=0');
+  win.H5.st.used.dg.dvc = 2;
+  win.H5.st.used.dg.tbk = 2;
+  const truthNormDoneInsideMu = ctx.readServerTruth({ lvl: 195, cs: 1, dg: true });
+  assert.equal(truthNormDoneInsideMu.pb.done, true, 'normal PB must report done while running MU dungeon');
+  assert.equal(truthNormDoneInsideMu.pbMu.done, false, 'MU PB must remain in-progress while mu_qq=1');
+
+  // 2. Finish qq -> enters hl floor 5
+  gameR.dg = null;
+  win.H5.st.used.dg.mu_qq = 3;
+  delete A.cool.mu_enter_try;
+  const truth2 = ctx.readServerTruth({ lvl: 195, cs: 1, dg: false });
+  const okEnter2 = await ctx.runNextMuDungeonNow({ lvl: 195, cs: 1, dg: false }, truth2);
+  assert.equal(okEnter2, true);
+  assert.equal(started[1], 'mu_hl_5', 'must advance to Huyet Lau floor 5 after qq hits 3/3');
+
+  // 3. Turn pbMu OFF -> blocks all mu_qq_1..7 / mu_hl_1..7 in dgSkip and restores pb
+  A.cfg.pb = true;
+  A.cfg.pbMu = false;
+  ctx.syncMuDungeonSkipAndStorage(A.cfg, 7);
+  assert.equal(gameR.dgSkip.mu_qq_7, 1);
+  assert.equal(gameR.dgSkip.mu_hl_5, 1);
+  assert.equal(gameR.dgSkip.dvc, undefined);
+  assert.equal(JSON.parse(lsMap.get('mnt.giu')).pbA, 0);
 });
 
 test('parseUnboundKnbText does not treat "KNB" as k=1000 and scanNewRareLootItems distinguishes Đồ Phổ HKMP without bag init spam', async () => {

@@ -1181,6 +1181,55 @@ test('RareLoot filters generic gold, keeps DP with source, HKMP & skill rings, a
     assert.ok(uiJs.includes('scheduleSseRender') && uiJs.includes('pointerDownActive') && uiJs.includes('classList.toggle'));
     assert.ok(tplJs.includes('classifyRareLootItem') && tplJs.includes('inferRareLootSource') && tplJs.includes('scanNewRareLootItems'));
     assert.ok(mailJs.includes('Math.min(knbToSend, Math.max(0, knbBefore - knbNow))'));
+
+    // 5. Pho Ban MU store defaults/normalization, scheduler gate & UI controls
+    const muAcc = store.upsertAccount({
+      username: 'mu_clone_1',
+      password: '1',
+      role: 'CLONE',
+      autoConfig: { pb: false, pbMu: true, pbMuFloor: 9, pbMuClass: 'elf', pbMuAutoSell: false, pbMuSellTier: 8 }
+    });
+    assert.equal(muAcc.autoConfig.pbMu, true);
+    assert.equal(muAcc.autoConfig.pbMuFloor, 7);
+    assert.equal(muAcc.autoConfig.pbMuClass, 'ELF');
+    assert.equal(muAcc.autoConfig.pbMuAutoSell, false);
+    assert.equal(muAcc.autoConfig.pbMuSellTier, 5);
+    store.markAccountFarmDone(muAcc.id, d2);
+    store.upsertAccount({ id: muAcc.id, username: 'mu_clone_1', autoConfig: { pbMu: false } });
+    store.upsertAccount({ id: muAcc.id, username: 'mu_clone_1', autoConfig: { pbMu: true } });
+    assert.equal(store.getAccount(muAcc.id).dailyProgress.farmDoneDate, '', 'enabling pbMu must clear farmDoneDate');
+
+    const muWaitEval = evaluateAccountFarmDone({
+      account: store.getAccount(muAcc.id),
+      runtime: {
+        status: 'RUNNING',
+        autoInstalled: true,
+        startedAt: t0 - 180_000,
+        telemetry: {
+          level: 190,
+          dtDone: true,
+          pbDone: true,
+          pbMuDone: false,
+          pbMuRem: 4,
+          pbMuServerConfirmed: true,
+          knbDone: 0,
+          knbServerConfirmed: true,
+          dhbInBag: 0,
+          dhbBagServerConfirmed: true,
+          tbkDone: true,
+          stDone: true,
+          lienDauDone: true,
+          quaDone: true,
+          khanDone: true
+        }
+      },
+      settings: { maxMinutesPerAccount: 120 },
+      vnDate: d2,
+      nowMs: t0
+    });
+    assert.equal(muWaitEval.done, false);
+    assert.ok(muWaitEval.waitingFor.some((w) => w.includes('PB MU (còn 4)')));
+    assert.ok(uiJs.includes('id="aPbMu"') && uiJs.includes('id="aPbMuFloor"') && uiJs.includes('id="aPbMuClass"') && uiJs.includes('id="aPbMuAutoSell"') && uiJs.includes('id="aPbMuSellTier"'));
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

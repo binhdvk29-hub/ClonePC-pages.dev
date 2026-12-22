@@ -396,6 +396,11 @@ export function evaluateAccountFarmDone({ account, runtime, settings, vnDate, no
       ? (tel.pbDone === true && Number(tel.pbRem || 0) <= 0)
       : (tel.pbDone === true)
   );
+  const pbMuOk = onlyTower || !ac.pbMu || lowLevel || tel.pbMuNotOpen === true || (
+    tel.pbMuServerConfirmed === true
+      ? (tel.pbMuDone === true && Number(tel.pbMuRem || 0) <= 0)
+      : (tel.pbMuDone === true)
+  );
 
   const knbCap = Math.min(1000, Math.max(0, Number(ac.knbMua) || 0));
   const hasAffordableField = typeof tel.knbAffordable === 'number' && Number.isFinite(tel.knbAffordable);
@@ -453,16 +458,16 @@ export function evaluateAccountFarmDone({ account, runtime, settings, vnDate, no
   const quaOk = onlyTower || !ac.qua || tel.quaDone !== false;
   const khanOk = onlyTower || !ac.khan || lowLevel || tel.khanDone !== false;
 
-  const phase1Done = dtOk && pbOk && knbOk && dhbExchangedOk && dhbOpenedOk && ldOk && tbkOk && stOk && quaOk && khanOk;
+  const phase1Done = dtOk && pbOk && pbMuOk && knbOk && dhbExchangedOk && dhbOpenedOk && ldOk && tbkOk && stOk && quaOk && khanOk;
   const effectiveNeedTower = needsTower && !deferTower;
   const towerOk = !effectiveNeedTower || towerDonePersisted || tel.towerDone === true;
 
-  if (tgdWaitNoon && dtOk && pbOk && dhbExchangedOk && ldOk && tbkOk && stOk && quaOk && khanOk) {
+  if (tgdWaitNoon && dtOk && pbOk && pbMuOk && dhbExchangedOk && ldOk && tbkOk && stOk && quaOk && khanOk) {
     return {
       done: true,
       phase1Done: false,
       reason: 'DEFER_TGD_12H',
-      checks: { dtOk, pbOk, knbOk, dhbExchangedOk, dhbOpenedOk, ldOk, tbkOk, stOk, quaOk, khanOk, towerOk },
+      checks: { dtOk, pbOk, pbMuOk, knbOk, dhbExchangedOk, dhbOpenedOk, ldOk, tbkOk, stOk, quaOk, khanOk, towerOk },
       waitingFor: ['Chờ TGD 12:00']
     };
   }
@@ -470,6 +475,7 @@ export function evaluateAccountFarmDone({ account, runtime, settings, vnDate, no
   const waitingFor = [];
   if (!dtOk) waitingFor.push('DT');
   if (!pbOk) waitingFor.push(Number(tel.pbRem || 0) > 0 ? `PB (còn ${tel.pbRem})` : 'PB');
+  if (!pbMuOk) waitingFor.push(Number(tel.pbMuRem || 0) > 0 ? `PB MU (còn ${tel.pbMuRem})` : 'PB MU');
   if (!knbOk) waitingFor.push('KNB');
   if (!dhbExchangedOk) waitingFor.push('ĐHB');
   if (!dhbOpenedOk) waitingFor.push(Number(tel.dhbInBag || 0) > 0 ? `Mở ĐHB (${tel.dhbInBag})` : 'Mở ĐHB');
@@ -488,7 +494,7 @@ export function evaluateAccountFarmDone({ account, runtime, settings, vnDate, no
       done: true,
       phase1Done,
       reason: completeReason,
-      checks: { dtOk, pbOk, knbOk, dhbExchangedOk, dhbOpenedOk, ldOk, tbkOk, stOk, quaOk, khanOk, towerOk },
+      checks: { dtOk, pbOk, pbMuOk, knbOk, dhbExchangedOk, dhbOpenedOk, ldOk, tbkOk, stOk, quaOk, khanOk, towerOk },
       waitingFor
     };
   }
@@ -496,7 +502,7 @@ export function evaluateAccountFarmDone({ account, runtime, settings, vnDate, no
     done: false,
     phase1Done,
     reason: (phase1Done && afterTower && !towerOk && !deferTower) ? 'TOWER_CLIMBING' : 'IN_PROGRESS',
-    checks: { dtOk, pbOk, knbOk, dhbExchangedOk, dhbOpenedOk, ldOk, tbkOk, stOk, quaOk, khanOk, towerOk },
+    checks: { dtOk, pbOk, pbMuOk, knbOk, dhbExchangedOk, dhbOpenedOk, ldOk, tbkOk, stOk, quaOk, khanOk, towerOk },
     waitingFor
   };
 }
@@ -516,6 +522,9 @@ export function hasIncompleteServerConfirmedDaily(account, tel = {}) {
   }
   if (ac.pb !== false && !lowLevel && tel.pbServerConfirmed === true && (tel.pbDone === false || Number(tel.pbRem || 0) > 0)) {
     reasons.push(Number(tel.pbRem || 0) > 0 ? `PB (còn ${tel.pbRem})` : 'PB');
+  }
+  if (ac.pbMu && !lowLevel && tel.pbMuNotOpen !== true && tel.pbMuServerConfirmed === true && (tel.pbMuDone === false || Number(tel.pbMuRem || 0) > 0)) {
+    reasons.push(Number(tel.pbMuRem || 0) > 0 ? `PB MU (còn ${tel.pbMuRem})` : 'PB MU');
   }
   const knbCap = Math.min(1000, Math.max(0, Number(ac.knbMua) || 0));
   if (knbCap > 0 && !lowLevel && tel.knbServerConfirmed === true && Number(tel.knbDone || 0) < knbCap &&

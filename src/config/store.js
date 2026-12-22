@@ -87,6 +87,11 @@ export function defaultAutoConfig(role = 'CLONE') {
     tt2: true,
     tt2Mua: false,
     pb: true,
+    pbMu: false,
+    pbMuFloor: 0,
+    pbMuClass: '',
+    pbMuAutoSell: true,
+    pbMuSellTier: 1,
     wb: false,
     afterDailyEnabled: !isMain,
     afterDailyFarm: !isMain,
@@ -126,6 +131,11 @@ export function compactFarmPreset() {
     dt: true,
     ldtMua: true,
     pb: true,
+    pbMu: false,
+    pbMuFloor: 0,
+    pbMuClass: '',
+    pbMuAutoSell: true,
+    pbMuSellTier: 1,
     wb: false,
     knbMua: 1000,
     knbGiu: 0,
@@ -343,6 +353,14 @@ export function normalizeAccount(raw = {}, existing = null) {
   mergedAuto.treoMayToiManHinh = mergedAuto.treoMayToiManHinh !== false;
   mergedAuto.autoApplyGamePrefs = mergedAuto.autoApplyGamePrefs !== false;
   mergedAuto.autoSellJunk = mergedAuto.autoSellJunk !== false;
+  mergedAuto.pbMu = Boolean(mergedAuto.pbMu);
+  mergedAuto.pbMuFloor = Math.max(0, Math.min(7, Math.floor(Number(mergedAuto.pbMuFloor) || 0)));
+  {
+    const rawMuCls = String(mergedAuto.pbMuClass || '').toUpperCase().trim();
+    mergedAuto.pbMuClass = ['DK', 'DW', 'ELF', 'MG', 'DL'].includes(rawMuCls) ? rawMuCls : '';
+  }
+  mergedAuto.pbMuAutoSell = mergedAuto.pbMuAutoSell !== false;
+  mergedAuto.pbMuSellTier = Math.max(1, Math.min(5, Math.floor(Number(mergedAuto.pbMuSellTier) || 1)));
   mergedAuto.preferredServer = String(mergedAuto.preferredServer || '').trim();
   const normSect = normalizeSectInfo({
     sectShort: raw.sectShort ?? existing?.sectShort ?? '',
@@ -763,7 +781,7 @@ export class ConfigStore {
 
   _didEnableNewDailyActivity(prevAc = {}, nextAc = {}) {
     const fold = (s) => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[đĐ]/g, 'd').toLowerCase();
-    for (const key of ['dt', 'pb', 'tbk', 'st', 'lienDau']) {
+    for (const key of ['dt', 'pb', 'pbMu', 'tbk', 'st', 'lienDau', 'wb']) {
       if (!prevAc[key] && Boolean(nextAc[key])) return true;
     }
     if ((Number(nextAc.knbMua) || 0) > (Number(prevAc.knbMua) || 0)) return true;
@@ -983,6 +1001,14 @@ export class ConfigStore {
         merged.treoMayToiManHinh = merged.treoMayToiManHinh !== false;
         merged.autoApplyGamePrefs = merged.autoApplyGamePrefs !== false;
         merged.autoSellJunk = merged.autoSellJunk !== false;
+        merged.pbMu = Boolean(merged.pbMu);
+        merged.pbMuFloor = Math.max(0, Math.min(7, Math.floor(Number(merged.pbMuFloor) || 0)));
+        {
+          const rawMuCls = String(merged.pbMuClass || '').toUpperCase().trim();
+          merged.pbMuClass = ['DK', 'DW', 'ELF', 'MG', 'DL'].includes(rawMuCls) ? rawMuCls : '';
+        }
+        merged.pbMuAutoSell = merged.pbMuAutoSell !== false;
+        merged.pbMuSellTier = Math.max(1, Math.min(5, Math.floor(Number(merged.pbMuSellTier) || 1)));
         merged.preferredServer = String(merged.preferredServer || '').trim();
         acc.autoConfig = merged;
         if (acc.dailyProgress?.farmDoneDate && this._didEnableNewDailyActivity(prevAc, merged)) {
