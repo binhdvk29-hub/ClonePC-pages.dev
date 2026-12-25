@@ -910,6 +910,8 @@ export class Coordinator extends EventEmitter {
     rt.lastSeenAt = Date.now();
     if (msg.type === 'gameLog') {
       rt.lastTelemetryAt = Date.now();
+      rt.evalFailStreak = 0;
+      if (/CDP|timeout/i.test(String(rt.error || ''))) rt.error = '';
       this._log(accountId, msg.data);
     } else if (msg.type === 'charName') {
       this._onCharNameDetected(accountId, msg.data);
@@ -957,6 +959,8 @@ export class Coordinator extends EventEmitter {
       if (msg.data.ten) this._onCharNameDetected(accountId, msg.data.ten);
     } else if (msg.type === 'telemetry' && msg.data && typeof msg.data === 'object') {
       rt.lastTelemetryAt = Date.now();
+      rt.evalFailStreak = 0;
+      if (/CDP|timeout/i.test(String(rt.error || ''))) rt.error = '';
       rt.telemetry = msg.data;
       if (msg.data.actionStatus) rt.actionStatus = msg.data.actionStatus;
       if (typeof msg.data.goldNow === 'number' && Number.isFinite(msg.data.goldNow) && msg.data.goldNow >= 0) {
@@ -1255,6 +1259,7 @@ export class Coordinator extends EventEmitter {
         rt.status = 'RUNNING';
         rt.loadingSince = null;
         rt.retryingSince = null;
+        rt.evalFailStreak = 0;
         if (!rt.lastTelemetryAt) rt.lastTelemetryAt = Date.now();
         if (!probe.loginError) rt.error = '';
 

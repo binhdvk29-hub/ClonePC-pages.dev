@@ -2365,3 +2365,109 @@ test('parseUnboundKnbText does not treat "KNB" as k=1000 and scanNewRareLootItem
   assert.equal(drops[0].kind, 'Đồ Phổ HKMP');
   assert.equal(ctx.scanNewRareLootItems('2026-12-16_1170', null).length, 0, 'must not repeat');
 });
+
+test('Smart World-Space Tower Kite (ĐSTK) works headless without canvas, obeys Hit&Run, CORNER, and yields to user', () => {
+  const autoSrc = buildAutoPilotInjectScript({ tabIndex: 0, autoConfig: { ...defaultAutoConfig('CLONE'), thapNeDon: true }, immediate: true });
+  const start = autoSrc.indexOf('  // === Smart World-Space Tower Kite');
+  const end = autoSrc.indexOf('\n  function orbitTick() {', start);
+  assert.ok(start > 0 && end > start, 'Smart Tower Kite block must exist before orbitTick');
+
+  // Build a diamond walkable OBS grid (32x32 cells, 64px each -> 2048x2048 world)
+  const gw = 32;
+  const gh = 32;
+  const cw = 64;
+  const ch = 64;
+  const ok = new Uint8Array(gw * gh);
+  for (let r = 0; r < gh; r++) {
+    for (let c = 0; c < gw; c++) {
+      const dist = Math.abs(c - 15.5) + Math.abs(r - 15.5);
+      if (dist <= 13) ok[r * gw + c] = 1;
+    }
+  }
+  const obsWalk = (x, y) => {
+    const c = Math.floor(x / cw);
+    const r = Math.floor(y / ch);
+    if (c < 0 || r < 0 || c >= gw || r >= gh) return false;
+    return ok[r * gw + c] === 1;
+  };
+  const gameH = { x: 1024, y: 1024 };
+  const gameR = {
+    tower: true,
+    town: false,
+    dg: false,
+    deadT: 0,
+    stunT: 0,
+    clock: 10,
+    atkT: 0,
+    tgtHitT: 9.5,
+    P: { main: { melee: false, rad: 280 } },
+    enemies: [{ x: 1060, y: 1024, hp: 100, dead: false, r: 17, reach: 45 }]
+  };
+  const gameOBS = { key: 'tower_test', g: { gw, gh, cw, ch, ok } };
+  const gameINPUT = { active: false, moved: false, keys: {}, target: null, tmp: false };
+  const win = { H5: { R: gameR, H: gameH, OBS: gameOBS, INPUT: gameINPUT, obsWalk, JX_K: 1 }, __vlmOrbitTowerActive: false };
+  const ctx = vm.createContext({
+    Date,
+    Math,
+    Number,
+    String,
+    Array,
+    Infinity,
+    isFinite,
+    window: win,
+    O: { lastNoteAt: 0 },
+    h5Get: (k) => win.H5[k],
+    ensureGameAutoOn: () => {},
+    note: () => {},
+    document: { querySelectorAll: () => [] } // Zero visible canvases (hidden/black-screen)
+  });
+  vm.runInContext(autoSrc.slice(start, end), ctx);
+
+  // 1. Ranged danger kite picks a safe world target away from close enemy without any canvas
+  assert.equal(ctx.runSmartTowerKiteStep('ORBIT', 'ranged', 10000), true);
+  assert.ok(gameINPUT.__vlmAutoTarget && gameINPUT.target && gameINPUT.tmp === true, 'must set INPUT.target for ranged danger');
+  assert.ok(Math.hypot(gameINPUT.target.x - gameH.x, gameINPUT.target.y - gameH.y) > 80, 'target must be a meaningful kite stride');
+  assert.equal(obsWalk(gameINPUT.target.x, gameINPUT.target.y), true, 'target must be walkable on OBS grid');
+
+  // 2. Arriving at target sets Hit & Run gate -> won't immediately re-kite until tgtHitT advances (unless point-blank)
+  gameH.x = gameINPUT.target.x;
+  gameH.y = gameINPUT.target.y;
+  gameR.enemies[0].x = gameH.x + 120;
+  gameR.enemies[0].y = gameH.y;
+  gameR.clock = 10.5;
+  assert.equal(ctx.runSmartTowerKiteStep('ORBIT', 'ranged', 10500), true);
+  assert.equal(gameINPUT.target, null, 'arrived -> clears target');
+  gameR.clock = 10.8;
+  assert.equal(ctx.runSmartTowerKiteStep('ORBIT', 'ranged', 10800), true);
+  assert.equal(gameINPUT.target, null, 'waits for tgtHitT before next stride');
+  // Point-blank overrides Hit & Run wait immediately
+  gameR.enemies[0].x = gameH.x + 20;
+  gameR.clock = 11.0;
+  assert.equal(ctx.runSmartTowerKiteStep('ORBIT', 'ranged', 11000), true);
+  assert.ok(gameINPUT.target !== null, 'point-blank danger breaks Hit & Run wait immediately');
+
+  // 3. Melee Hit & Run clears target when atkT <= 0.08 so character strikes
+  gameR.P.main = { melee: true, rad: 95 };
+  gameR.atkT = 0.02;
+  assert.equal(ctx.runSmartTowerKiteStep('ORBIT', 'melee', 11200), true);
+  assert.equal(gameINPUT.target, null, 'melee clears target when ready to strike');
+
+  // 4. CORNER mode picks safest corner from OBS.g and releases when stray enemy is out of range > 4.5s
+  gameR.atkT = 0.5;
+  gameR.enemies[0].x = gameH.x + 90;
+  assert.equal(ctx.runSmartTowerKiteStep('CORNER', 'ranged', 11400), true);
+  assert.ok(gameINPUT.target !== null, 'CORNER moves to safe corner');
+  gameR.enemies[0].x = gameH.x + 800;
+  gameR.tgtHitT = 5.0;
+  assert.equal(ctx.runSmartTowerKiteStep('CORNER', 'ranged', 11600), true);
+  assert.equal(gameINPUT.target, null, 'CORNER releases corner when stray enemy out of range > 4.5s');
+
+  // 5. Yields immediately when user manually moves
+  gameINPUT.active = true;
+  gameINPUT.moved = true;
+  gameINPUT.target = { x: 1200, y: 1200 };
+  gameINPUT.__vlmAutoTarget = false;
+  assert.equal(ctx.runSmartTowerKiteStep('ORBIT', 'ranged', 11800), true);
+  assert.equal(gameINPUT.target.x, 1200, 'must preserve user manual target');
+  assert.equal(win.__vlmOrbitTowerActive, false);
+});

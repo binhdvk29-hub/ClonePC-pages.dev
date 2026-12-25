@@ -11295,6 +11295,10 @@
 
   function releaseOrbitKeys() {
     window.__vlmOrbitTowerActive = false;
+    try {
+      var envRel = readSmartKiteEnv();
+      if (envRel) clearOwnSmartMoveTarget(envRel.INPUT);
+    } catch (eRelSmart) {}
     pauseOrbitMovement();
     uninstallArenaCanvasSpy();
     O.active = false;
@@ -12505,6 +12509,536 @@
     O.stuckBeats = 0;
   }
 
+  // === Smart World-Space Tower Kite (học từ PC ĐSTK __vlmTowerKiteStep) ===
+  function readSmartKiteEnv() {
+    try {
+      var rObj = (typeof R !== 'undefined' && R && typeof R === 'object') ? R : h5Get('R');
+      var hObj = (typeof H !== 'undefined' && H && typeof H === 'object') ? H : h5Get('H');
+      var obsObj = (typeof OBS !== 'undefined' && OBS && typeof OBS === 'object') ? OBS : h5Get('OBS');
+      var inpObj = (typeof INPUT !== 'undefined' && INPUT && typeof INPUT === 'object') ? INPUT : h5Get('INPUT');
+      if (!rObj || !hObj || !inpObj) return null;
+      var obsWalkFn = (typeof obsWalk === 'function') ? obsWalk : h5Get('obsWalk');
+      var jxdEFn = (typeof jxdE === 'function') ? jxdE : h5Get('jxdE');
+      var jxKVal = (typeof JX_K === 'number' && JX_K > 0) ? JX_K : (Number(h5Get('JX_K')) || 1);
+      var distIso = (typeof jxdEFn === 'function')
+        ? jxdEFn
+        : function (a, b) { return Math.hypot((b.x || 0) - (a.x || 0), ((b.y || 0) - (a.y || 0)) * 2) / jxKVal; };
+      return {
+        R: rObj,
+        H: hObj,
+        OBS: obsObj || null,
+        INPUT: inpObj,
+        obsWalk: typeof obsWalkFn === 'function' ? obsWalkFn : null,
+        jxdE: distIso,
+        JX_K: jxKVal
+      };
+    } catch (eEnv) {
+      return null;
+    }
+  }
+
+  function clearOwnSmartMoveTarget(inp) {
+    if (inp && inp.__vlmAutoTarget) {
+      inp.target = null;
+      inp.tmp = false;
+      inp.__vlmAutoTarget = false;
+    }
+  }
+
+  function setOwnSmartMoveTarget(inp, x, y) {
+    if (!inp) return;
+    inp.target = { x: Math.round(x), y: Math.round(y) };
+    inp.tmp = true;
+    inp.__vlmAutoTarget = true;
+  }
+
+  function getSmartTowerArena(rObj, obsObj, jxKVal) {
+    var g = obsObj && obsObj.g ? obsObj.g : null;
+    var key = (obsObj && obsObj.key) || (g ? (g.gw + 'x' + g.gh) : 'default');
+    if (rObj.__vlmArenaCache && rObj.__vlmArenaCache.key === key) {
+      return rObj.__vlmArenaCache;
+    }
+    var cx = null;
+    var cy = null;
+    var wallIsoR = 900;
+    if (g && g.ok && g.gw > 0 && g.gh > 0) {
+      var sumX = 0;
+      var sumY = 0;
+      var cnt = 0;
+      for (var r = 0; r < g.gh; r++) {
+        var rowOff = r * g.gw;
+        var y = (r + 0.5) * g.ch;
+        for (var c = 0; c < g.gw; c++) {
+          if (g.ok[rowOff + c] !== 1) continue;
+          sumX += (c + 0.5) * g.cw;
+          sumY += y;
+          cnt++;
+        }
+      }
+      if (cnt > 0) {
+        cx = sumX / cnt;
+        cy = sumY / cnt;
+        var minWallIso = Infinity;
+        for (var r2 = 0; r2 < g.gh; r2++) {
+          var rowOff2 = r2 * g.gw;
+          var y2 = (r2 + 0.5) * g.ch;
+          for (var c2 = 0; c2 < g.gw; c2++) {
+            if (g.ok[rowOff2 + c2] === 1) continue;
+            var x2 = (c2 + 0.5) * g.cw;
+            var dIso = Math.hypot(x2 - cx, (y2 - cy) * 2) / (jxKVal || 1);
+            if (dIso < minWallIso) minWallIso = dIso;
+          }
+        }
+        if (isFinite(minWallIso) && minWallIso > 120) wallIsoR = minWallIso;
+      }
+    }
+    if (cx === null || cy === null) {
+      cx = 1536;
+      cy = 1536;
+    }
+    var arena = { key: key, cx: cx, cy: cy, wallIsoR: wallIsoR };
+    rObj.__vlmArenaCache = arena;
+    return arena;
+  }
+
+  function getSmartTowerCorners(rObj, obsObj, obsWalkFn) {
+    var g = obsObj && obsObj.g ? obsObj.g : null;
+    var key = (obsObj && obsObj.key) || (g ? (g.gw + 'x' + g.gh) : 'default');
+    if (rObj.__vlmCornerCache && rObj.__vlmCornerCache.key === key && rObj.__vlmCornerCache.corners.length === 4) {
+      return rObj.__vlmCornerCache.corners;
+    }
+    var canPlace = function (x, y) {
+      if (!obsWalkFn) return true;
+      return obsWalkFn(x, y) && obsWalkFn(x + 14, y) && obsWalkFn(x - 14, y) && obsWalkFn(x, y + 8) && obsWalkFn(x, y - 8);
+    };
+    var corners = [];
+    if (g && g.ok && g.gw > 0 && g.gh > 0) {
+      var sumX = 0, sumY = 0, cnt = 0;
+      var minY = 1e9, maxY = -1, minX = 1e9, maxX = -1;
+      var minSum = 1e9, maxSum = -1e9, minDiff = 1e9, maxDiff = -1e9;
+      var ptT = null, ptB = null, ptL = null, ptR = null;
+      var ptTL = null, ptTR = null, ptBL = null, ptBR = null;
+      for (var r = 0; r < g.gh; r++) {
+        var rowOff = r * g.gw;
+        var y = (r + 0.5) * g.ch;
+        for (var c = 0; c < g.gw; c++) {
+          if (g.ok[rowOff + c] !== 1) continue;
+          var x = (c + 0.5) * g.cw;
+          sumX += x; sumY += y; cnt++;
+          if (y < minY) { minY = y; ptT = { x: x, y: y }; }
+          if (y > maxY) { maxY = y; ptB = { x: x, y: y }; }
+          if (x < minX) { minX = x; ptL = { x: x, y: y }; }
+          if (x > maxX) { maxX = x; ptR = { x: x, y: y }; }
+          if (x + y < minSum) { minSum = x + y; ptTL = { x: x, y: y }; }
+          if (x + y > maxSum) { maxSum = x + y; ptBR = { x: x, y: y }; }
+          if (x - y < minDiff) { minDiff = x - y; ptBL = { x: x, y: y }; }
+          if (x - y > maxDiff) { maxDiff = x - y; ptTR = { x: x, y: y }; }
+        }
+      }
+      if (cnt > 0) {
+        var cx = sumX / cnt;
+        var cy = sumY / cnt;
+        var isDiamond = !!(ptT && ptB && ptL && ptR &&
+          Math.hypot(ptT.x - ptL.x, ptT.y - ptL.y) >= 200 &&
+          Math.hypot(ptB.x - ptR.x, ptB.y - ptR.y) >= 200 &&
+          Math.hypot(ptT.x - ptR.x, ptT.y - ptR.y) >= 200);
+        var rawPts = isDiamond ? [ptT, ptR, ptB, ptL] : [ptTL, ptTR, ptBR, ptBL];
+        for (var pi = 0; pi < rawPts.length; pi++) {
+          var p = rawPts[pi];
+          if (!p) continue;
+          var dx = cx - p.x;
+          var dy = cy - p.y;
+          var len = Math.hypot(dx, dy) || 1;
+          var ux = dx / len;
+          var uy = dy / len;
+          var placed = null;
+          var steps = [20, 32, 48, 64, 80];
+          for (var si = 0; si < steps.length; si++) {
+            var tx = p.x + ux * steps[si];
+            var ty = p.y + uy * steps[si];
+            if (canPlace(tx, ty)) {
+              placed = { x: Math.round(tx), y: Math.round(ty) };
+              break;
+            }
+          }
+          corners.push(placed || { x: Math.round(p.x + ux * 32), y: Math.round(p.y + uy * 32) });
+        }
+      }
+    }
+    if (corners.length < 4) {
+      corners = [
+        { x: 1536, y: 800 },
+        { x: 2272, y: 1536 },
+        { x: 1536, y: 2272 },
+        { x: 800, y: 1536 }
+      ];
+    }
+    rObj.__vlmCornerCache = { key: key, corners: corners };
+    return corners;
+  }
+
+  function isSafeSmartTowerPos(x, y, arena, obsWalkFn, jxdEFn) {
+    if (jxdEFn({ x: x, y: y }, { x: arena.cx, y: arena.cy }) > Math.max(220, arena.wallIsoR - 140)) return false;
+    if (obsWalkFn) {
+      if (!obsWalkFn(x, y)) return false;
+      if (!obsWalkFn(x + 26, y) || !obsWalkFn(x - 26, y) || !obsWalkFn(x, y + 16) || !obsWalkFn(x, y - 16)) return false;
+    }
+    return true;
+  }
+
+  function runSmartTowerKiteStep(effTowerMode, resolvedStyle, now) {
+    var env = readSmartKiteEnv();
+    if (!env) return false;
+    var rObj = env.R;
+    var hObj = env.H;
+    var obsObj = env.OBS;
+    var inp = env.INPUT;
+    var obsWalkFn = env.obsWalk;
+    var jxdEFn = env.jxdE;
+    var jxKVal = env.JX_K;
+
+    if (!rObj.tower || rObj.town || rObj.dg || (rObj.deadT || 0) > 0 || (rObj.stunT || 0) > 0) {
+      window.__vlmOrbitTowerActive = false;
+      clearOwnSmartMoveTarget(inp);
+      rObj.__vlmKiteGoal = null;
+      return true;
+    }
+
+    if (inp.__vlmAutoTarget && !inp.target) {
+      inp.tmp = false;
+      inp.__vlmAutoTarget = false;
+    }
+    var userMoving = (inp.active && inp.moved) ||
+      !!(inp.keys && (inp.keys.ArrowRight || inp.keys.d || inp.keys.ArrowLeft || inp.keys.a || inp.keys.ArrowDown || inp.keys.s || inp.keys.ArrowUp || inp.keys.w)) ||
+      (inp.target && !inp.__vlmAutoTarget && Math.hypot(inp.target.x - hObj.x, inp.target.y - hObj.y) >= 6);
+    if (userMoving) {
+      window.__vlmOrbitTowerActive = false;
+      inp.__vlmAutoTarget = false;
+      rObj.__vlmKiteGoal = null;
+      return true;
+    }
+
+    var allEn = Array.isArray(rObj.enemies) ? rObj.enemies : [];
+    var live = [];
+    for (var ei = 0; ei < allEn.length; ei++) {
+      var ee = allEn[ei];
+      if (ee && !ee.dead && (ee.hp || 0) > 0) live.push(ee);
+    }
+
+    var dt = Math.max(0.04, Math.min(0.35, (now - (rObj.__vlmKiteLastTickMs || now)) / 1000));
+    rObj.__vlmKiteLastTickMs = now;
+    var clockNow = (typeof rObj.clock === 'number' && isFinite(rObj.clock)) ? rObj.clock : (now / 1000);
+    var mainSkill = rObj.P && rObj.P.main ? rObj.P.main : null;
+    var rawReach = mainSkill
+      ? (mainSkill.geo && mainSkill.geo.k === 'self' ? (mainSkill.geo.r || mainSkill.rad) : mainSkill.rad)
+      : 140;
+
+    // KIỂU 3: ÔM GÓC (dùng 4 góc thật từ OBS.g)
+    if (effTowerMode === 'CORNER') {
+      window.__vlmOrbitTowerActive = false;
+      var corners = getSmartTowerCorners(rObj, obsObj, obsWalkFn);
+      if (!corners.length) return true;
+      var mapKey = (obsObj && obsObj.key) || 'tower';
+      if (rObj.__vlmCornerKey !== mapKey || rObj.__vlmCornerIdx === undefined || !corners[rObj.__vlmCornerIdx]) {
+        var bestIdx = 0;
+        var bestSc = Infinity;
+        for (var ci = 0; ci < corners.length; ci++) {
+          var cc = corners[ci];
+          var sc = Math.hypot(cc.x - hObj.x, cc.y - hObj.y);
+          for (var ej = 0; ej < live.length; ej++) {
+            if (Math.hypot(live[ej].x - cc.x, live[ej].y - cc.y) < 160) sc += 220;
+          }
+          if (sc < bestSc) { bestSc = sc; bestIdx = ci; }
+        }
+        rObj.__vlmCornerIdx = bestIdx;
+        rObj.__vlmCornerKey = mapKey;
+      }
+      var corner = corners[rObj.__vlmCornerIdx];
+      var distCorner = Math.hypot(corner.x - hObj.x, corner.y - hObj.y);
+      if (live.length > 0) {
+        var effSkillRC = Math.max(85, rawReach || 180);
+        var minDC = Infinity;
+        for (var ec = 0; ec < live.length; ec++) {
+          var dc = jxdEFn(hObj, live[ec]);
+          if (dc < minDC) minDC = dc;
+        }
+        if (minDC > effSkillRC * 0.96 && (clockNow - (rObj.tgtHitT || 0)) >= 4.5) {
+          clearOwnSmartMoveTarget(inp);
+          rObj.moveTo = null;
+          return true;
+        }
+      }
+      if (distCorner <= 18) {
+        clearOwnSmartMoveTarget(inp);
+        rObj.moveTo = null;
+      } else {
+        rObj.moveTo = null;
+        setOwnSmartMoveTarget(inp, corner.x, corner.y);
+      }
+      ensureGameAutoOn(false);
+      if (now - O.lastNoteAt > 25000) {
+        O.lastNoteAt = now;
+        note('📐 Leo Tháp (ĐSTK Corner): ôm góc an toàn thật từ lưới bản đồ');
+      }
+      return true;
+    }
+
+    // KIỂU 2: NÉ QUÁI (WORLD-SPACE SMART KITE)
+    window.__vlmOrbitTowerActive = live.length > 0;
+    var arena = getSmartTowerArena(rObj, obsObj, jxKVal);
+    var arenaCx = arena.cx;
+    var arenaCy = arena.cy;
+    var dCenterNow = jxdEFn(hObj, { x: arenaCx, y: arenaCy });
+
+    var isRanged = resolvedStyle === 'ranged';
+    if (mainSkill && resolvedStyle !== 'melee' && resolvedStyle !== 'ranged') {
+      isRanged = !mainSkill.melee && (rawReach || 0) >= 130;
+    }
+
+    // Cận chiến: Hit & Run — khi sắp ra chiêu thì dừng chạy để áp sát đánh ngay
+    if (live.length > 0 && !isRanged && (rObj.atkT || 0) <= 0.08) {
+      clearOwnSmartMoveTarget(inp);
+      rObj.__vlmKiteGoal = null;
+      return true;
+    }
+
+    // Theo dõi bước chạy hiện tại & tự chống kẹt (0.55s < 6px -> đảo chiều)
+    if (inp.__vlmAutoTarget && inp.target) {
+      var remOwn = Math.hypot(inp.target.x - hObj.x, inp.target.y - hObj.y);
+      var goalAge = clockNow - (rObj.__vlmKiteGoalAt || 0);
+      var staleBetweenFloors = !live.length && (dCenterNow <= 220 || Math.hypot(inp.target.x - arenaCx, inp.target.y - arenaCy) > 60);
+      if (remOwn < 14 || goalAge >= 2.4 || goalAge < -0.5 || staleBetweenFloors) {
+        clearOwnSmartMoveTarget(inp);
+        rObj.__vlmKiteGoal = null;
+        if (remOwn < 14 && live.length > 0) {
+          rObj.__vlmKiteLastEndAt = clockNow;
+          rObj.__vlmKiteLastHitRef = rObj.tgtHitT || 0;
+          return true;
+        }
+      } else {
+        if (rObj.__vlmKiteLastX === undefined || rObj.__vlmKiteLastX === null) {
+          rObj.__vlmKiteLastX = hObj.x;
+          rObj.__vlmKiteLastY = hObj.y;
+        }
+        rObj.__vlmKiteStuckT = (rObj.__vlmKiteStuckT || 0) + dt;
+        if (rObj.__vlmKiteStuckT >= 0.55) {
+          var movedS = Math.hypot(hObj.x - rObj.__vlmKiteLastX, hObj.y - rObj.__vlmKiteLastY);
+          rObj.__vlmKiteLastX = hObj.x;
+          rObj.__vlmKiteLastY = hObj.y;
+          rObj.__vlmKiteStuckT = 0;
+          if (movedS < 6) {
+            rObj.__vlmKiteDir = -(rObj.__vlmKiteDir || 1);
+            rObj.__vlmKiteFlipT = clockNow;
+            rObj.__vlmKiteEscapeT = 0.7;
+            clearOwnSmartMoveTarget(inp);
+            rObj.__vlmKiteGoal = null;
+          } else {
+            return true;
+          }
+        } else {
+          return true;
+        }
+      }
+    }
+
+    if ((rObj.__vlmKiteEscapeT || 0) > 0) rObj.__vlmKiteEscapeT = Math.max(0, rObj.__vlmKiteEscapeT - dt);
+
+    // Không còn quái -> quay về trung tâm thật chờ đợt mới
+    if (!live.length) {
+      if (dCenterNow > 220 && Math.hypot(arenaCx - hObj.x, arenaCy - hObj.y) >= 14) {
+        rObj.__vlmKiteGoal = { x: arenaCx, y: arenaCy, at: clockNow };
+        rObj.__vlmKiteGoalAt = clockNow;
+        rObj.__vlmKiteLastX = hObj.x;
+        rObj.__vlmKiteLastY = hObj.y;
+        rObj.__vlmKiteStuckT = 0;
+        setOwnSmartMoveTarget(inp, arenaCx, arenaCy);
+        return true;
+      }
+      clearOwnSmartMoveTarget(inp);
+      rObj.__vlmKiteGoal = null;
+      return true;
+    }
+
+    var sumX = 0, sumY = 0, minD = Infinity, nearest = live[0], maxMReach = 60;
+    for (var mi = 0; mi < live.length; mi++) {
+      var em = live[mi];
+      sumX += em.x;
+      sumY += em.y;
+      var dm = jxdEFn(hObj, em);
+      var mr = em.ranged ? (em.reach || 200) : Math.max(((em.r || 17) + 24) / jxKVal, Math.min(em.reach || 0, 90));
+      if (dm < minD) {
+        minD = dm;
+        nearest = em;
+        maxMReach = mr;
+      }
+    }
+    var focusTgt = (rObj.tgt && !rObj.tgt.dead && (rObj.tgt.hp || 0) > 0 && live.indexOf(rObj.tgt) >= 0) ? rObj.tgt : nearest;
+    var cx = sumX / live.length;
+    var cy = sumY / live.length;
+    var effSkillR = Math.max(135, rawReach || 220);
+    var orbitR = isRanged
+      ? Math.max(105, Math.min(effSkillR * 0.85, Math.max(maxMReach + 55, effSkillR * 0.72)))
+      : Math.max(95, Math.min(145, maxMReach + 42));
+    var safeMin = isRanged
+      ? Math.min(orbitR - 12, maxMReach + 34)
+      : Math.max(70, maxMReach + 22);
+    var ringR = isRanged
+      ? Math.min(arena.wallIsoR * 0.40, Math.max(290, Math.min(355, effSkillR * 1.25)))
+      : Math.min(arena.wallIsoR * 0.34, Math.max(210, Math.min(265, orbitR * 1.85)));
+    var homeMaxR = Math.min(arena.wallIsoR - 240, ringR + 115);
+    var chaseStray = (clockNow - (rObj.tgtHitT || 0)) >= 4.0 && jxdEFn(hObj, focusTgt) > effSkillR * 0.96;
+    var effHomeMaxR = chaseStray ? arena.wallIsoR - 180 : homeMaxR;
+
+    var ox, oy;
+    if (!chaseStray) {
+      var packX = focusTgt.x * 0.6 + cx * 0.4;
+      var packY = focusTgt.y * 0.6 + cy * 0.4;
+      var offX = (packX - arenaCx) * 0.15;
+      var offY = (packY - arenaCy) * 0.15;
+      var offIso = Math.hypot(offX, offY * 2) / jxKVal;
+      var maxOffIso = Math.min(85, arena.wallIsoR * 0.10);
+      if (offIso > maxOffIso && offIso > 0) {
+        var scOff = maxOffIso / offIso;
+        offX *= scOff;
+        offY *= scOff;
+      }
+      ox = arenaCx + offX;
+      oy = arenaCy + offY;
+    } else {
+      ox = (arenaCx + focusTgt.x) * 0.5;
+      oy = (arenaCy + focusTgt.y) * 0.5;
+    }
+
+    if (isRanged && rObj.moveTo && minD < safeMin && jxdEFn(hObj, focusTgt) <= effSkillR * 0.94) {
+      rObj.moveTo = null;
+    }
+
+    var dangerR = isRanged
+      ? (nearest.ranged
+        ? Math.min(effSkillR * 0.65, Math.max(115, safeMin * 0.72))
+        : Math.max(115, Math.min(155, maxMReach + 65)))
+      : safeMin;
+
+    // Hit & Run gate: đánh xa chờ ra ít nhất 1 chiêu rồi mới né tiếp (trừ khi quái áp sát quá gần)
+    if (isRanged) {
+      var sinceEnd = clockNow - (rObj.__vlmKiteLastEndAt || -99);
+      var hitSinceLastStride = (rObj.tgtHitT || 0) > (rObj.__vlmKiteLastHitRef || -1) + 0.01;
+      var pointBlank = minD < Math.max(62, maxMReach + 12);
+      if (!hitSinceLastStride && sinceEnd < 1.15 && !pointBlank && !chaseStray) {
+        clearOwnSmartMoveTarget(inp);
+        rObj.__vlmKiteGoal = null;
+        return true;
+      }
+    }
+    if (minD >= dangerR && dCenterNow <= homeMaxR && !chaseStray) {
+      clearOwnSmartMoveTarget(inp);
+      rObj.__vlmKiteGoal = null;
+      return true;
+    }
+
+    rObj.__vlmKiteDir = rObj.__vlmKiteDir || 1;
+    rObj.__vlmKiteFlipT = rObj.__vlmKiteFlipT || 0;
+    rObj.__vlmKiteStuckT = rObj.__vlmKiteStuckT || 0;
+
+    var ix = (hObj.x - ox) / jxKVal;
+    var iy = ((hObj.y - oy) * 2) / jxKVal;
+    var baseAng = Math.atan2(iy, ix);
+    var targetStepPx = isRanged ? 275 : 165;
+    var pxPerRad = ringR * jxKVal * Math.hypot(Math.sin(baseAng), 0.5 * Math.cos(baseAng));
+    var stepAng = Math.max(0.85, Math.min(1.60, targetStepPx / Math.max(70, pxPerRad)));
+    var outerR = Math.min(effHomeMaxR - 20, ringR + 65);
+    var desiredR = minD < safeMin ? Math.min(outerR, ringR + 35) : ringR;
+    var dir = rObj.__vlmKiteDir;
+
+    var toCx = arenaCx - hObj.x;
+    var toCy = arenaCy - hObj.y;
+    var toCDist = Math.hypot(toCx, toCy) || 1;
+    var retAng = Math.atan2(toCy, toCx) + dir * 0.35;
+    var retDist = Math.min(targetStepPx, Math.max(60, toCDist));
+
+    var candidates = [
+      { tx: ox + Math.cos(baseAng + dir * stepAng) * desiredR * jxKVal, ty: oy + Math.sin(baseAng + dir * stepAng) * desiredR * jxKVal * 0.5, dir: dir, bias: 22 },
+      { tx: ox + Math.cos(baseAng + dir * Math.min(1.75, stepAng * 1.15)) * outerR * jxKVal, ty: oy + Math.sin(baseAng + dir * Math.min(1.75, stepAng * 1.15)) * outerR * jxKVal * 0.5, dir: dir, bias: 14 },
+      { tx: ox + Math.cos(baseAng + dir * (stepAng * 0.78)) * desiredR * jxKVal, ty: oy + Math.sin(baseAng + dir * (stepAng * 0.78)) * desiredR * jxKVal * 0.5, dir: dir, bias: 8 },
+      { tx: ox + Math.cos(baseAng - dir * stepAng) * desiredR * jxKVal, ty: oy + Math.sin(baseAng - dir * stepAng) * desiredR * jxKVal * 0.5, dir: -dir, bias: 2 },
+      { tx: ox + Math.cos(baseAng - dir * Math.min(1.75, stepAng * 1.15)) * outerR * jxKVal, ty: oy + Math.sin(baseAng - dir * Math.min(1.75, stepAng * 1.15)) * outerR * jxKVal * 0.5, dir: -dir, bias: -2 },
+      { tx: hObj.x + Math.cos(retAng) * retDist, ty: hObj.y + Math.sin(retAng) * retDist, dir: dir, bias: (dCenterNow > homeMaxR || (rObj.__vlmKiteEscapeT || 0) > 0) ? 36 : -8 }
+    ];
+
+    var best = null;
+    var bestScore = -1e9;
+    var maxSkillCap = isRanged ? effSkillR * 0.95 : orbitR * 1.3;
+    var fracs = [0.35, 0.65, 1.0];
+    for (var ki = 0; ki < candidates.length; ki++) {
+      var cand = candidates[ki];
+      var tx = cand.tx;
+      var ty = cand.ty;
+      if (obsWalkFn && !obsWalkFn(tx, ty)) continue;
+      var score = cand.bias;
+      if (isSafeSmartTowerPos(tx, ty, arena, obsWalkFn, jxdEFn)) score += 45;
+      else score -= 60;
+
+      var segMinD = Infinity;
+      for (var fi = 0; fi < fracs.length; fi++) {
+        var f = fracs[fi];
+        var px = hObj.x + (tx - hObj.x) * f;
+        var py = hObj.y + (ty - hObj.y) * f;
+        for (var li = 0; li < live.length; li++) {
+          var ds = jxdEFn({ x: px, y: py }, live[li]);
+          if (ds < segMinD) segMinD = ds;
+        }
+      }
+      if (segMinD >= safeMin) score += 48;
+      else score -= (safeMin - segMinD) * 2.2;
+
+      var dCandCenter = jxdEFn({ x: tx, y: ty }, { x: arenaCx, y: arenaCy });
+      if (dCandCenter <= effHomeMaxR) score += 65 - Math.abs(dCandCenter - ringR) * 0.12;
+      else score -= 130 + (dCandCenter - effHomeMaxR) * 1.4;
+
+      var stepPx = Math.hypot(tx - hObj.x, ty - hObj.y);
+      if (stepPx >= targetStepPx * 0.72) score += 24;
+      else if (stepPx < targetStepPx * 0.45) score -= 40;
+
+      var dFoc = jxdEFn({ x: tx, y: ty }, focusTgt);
+      if (dFoc <= maxSkillCap) score += 12;
+      else score -= Math.min(35, (dFoc - maxSkillCap) * 0.15);
+
+      if (score > bestScore) {
+        bestScore = score;
+        best = { tx: tx, ty: ty, dir: cand.dir };
+      }
+    }
+
+    var goalX, goalY;
+    if (best) {
+      if (best.dir !== rObj.__vlmKiteDir && (clockNow - rObj.__vlmKiteFlipT) > 0.7) {
+        rObj.__vlmKiteDir = best.dir;
+        rObj.__vlmKiteFlipT = clockNow;
+      }
+      goalX = best.tx;
+      goalY = best.ty;
+    } else {
+      var pullDist = Math.min(targetStepPx, toCDist);
+      goalX = hObj.x + (toCx / toCDist) * pullDist;
+      goalY = hObj.y + (toCy / toCDist) * pullDist;
+    }
+
+    if (Math.hypot(goalX - hObj.x, goalY - hObj.y) >= 14) {
+      rObj.__vlmKiteGoal = { x: goalX, y: goalY, at: clockNow };
+      rObj.__vlmKiteGoalAt = clockNow;
+      rObj.__vlmKiteLastX = hObj.x;
+      rObj.__vlmKiteLastY = hObj.y;
+      rObj.__vlmKiteStuckT = 0;
+      setOwnSmartMoveTarget(inp, goalX, goalY);
+    }
+    ensureGameAutoOn(false);
+    if (now - O.lastNoteAt > 25000) {
+      O.lastNoteAt = now;
+      note('🌀 Leo Tháp (ĐSTK Kite): ' + (isRanged ? 'Đánh xa Hit & Run' : 'Cận chiến áp sát-né') + ' · lưới OBS thật');
+    }
+    return true;
+  }
+
   function orbitTick() {
     if (!isTowerOrbitEnabled() || !isOrbitEligible()) {
       if (O.active || O.moving || O.wasInTower || window.__vlmOrbitCanvasSpyInstalled || window.__vlmOrbitSpyActive) {
@@ -12513,15 +13047,28 @@
       return false;
     }
 
+    var now = Date.now();
+    var effTowerModeSmart = resolveTowerCombatMode(A.info);
+    var resolvedSmart = resolveOrbitStyle();
+    if (runSmartTowerKiteStep(effTowerModeSmart, resolvedSmart.style || 'ranged', now)) {
+      uninstallArenaCanvasSpy();
+      window.__vlmOrbitSpyActive = false;
+      O.active = true;
+      O.wasInTower = true;
+      O.style = resolvedSmart.style || 'ranged';
+      O.skillName = resolvedSmart.skill || '';
+      return true;
+    }
+
     var stage = findPrimaryGameCanvas();
     if (!stage) {
       if (O.active || O.moving || window.__vlmOrbitCanvasSpyInstalled || window.__vlmOrbitTowerActive) releaseOrbitKeys();
       return false;
     }
 
-    var rDirectH5 = h5Get('R');
+    var hDirectH5 = h5Get('H');
     window.__vlmOrbitTowerActive = true;
-    if (rDirectH5 && typeof rDirectH5.x === 'number' && typeof rDirectH5.y === 'number') {
+    if (hDirectH5 && typeof hDirectH5.x === 'number' && typeof hDirectH5.y === 'number') {
       uninstallArenaCanvasSpy();
       window.__vlmOrbitSpyActive = false;
     } else {
@@ -12530,7 +13077,6 @@
     }
     O.targetEl = stage.canvas;
 
-    var now = Date.now();
     if (!O.wasInTower) {
       O.wasInTower = true;
       O.towerEnteredAt = now;
